@@ -23,20 +23,14 @@ pnpm install
 # Create database
 createdb gadget_bidding
 
-# Run schema
-psql gadget_bidding < packages/backend/src/database/schema.sql
+# Apply every Prisma migration (the only schema source; set DATABASE_URL in packages/backend/.env first)
+cd packages/backend && pnpm db:migrate
 
 # Generate Prisma client (required after schema changes)
-pnpm --filter backend prisma:generate
-
-# If upgrading an existing database, apply sync migration:
-# psql gadget_bidding < packages/backend/src/database/migrations/001_sync_prisma_schema.sql
-
-# Verify tables were created
-psql gadget_bidding -c "\dt"
+pnpm prisma:generate
 ```
 
-You should see 15 tables created.
+Don't load `src/database/schema.sql` or the SQL files in `src/database/migrations/`; they're legacy and miss most tables.
 
 ### 3. Set Up Redis
 
@@ -61,9 +55,9 @@ redis-cli ping
 cp packages/backend/.env.example packages/backend/.env
 ```
 
-Edit `packages/backend/.env` with your configuration:
+Edit `packages/backend/.env` with your configuration. Every variable is explained in [docs/ai/ENV.md](docs/ai/ENV.md).
 
-> **Security:** See [docs/SECURITY.md](../docs/SECURITY.md) for secrets, rate limits, and production checklist. Never commit `.env` files.
+> **Security:** See [docs/SECURITY.md](docs/SECURITY.md) for secrets, rate limits, and production checklist. Never commit `.env` files.
 
 ```env
 # Minimum required for local development:
@@ -84,9 +78,9 @@ JWT_REFRESH_SECRET=your_super_secret_refresh_key_here
 TERMII_API_KEY=your_termii_api_key
 TERMII_SENDER_ID=GadgetBid
 
-# For payments (get test keys from Paystack/Flutterwave)
+# For payments (Paystack TEST keys only outside production)
 PAYSTACK_SECRET_KEY=sk_test_your_key_here
-FLUTTERWAVE_SECRET_KEY=FLWSECK_TEST-your_key_here
+PAYSTACK_PUBLIC_KEY=pk_test_your_key_here
 
 # For image uploads (get from Cloudinary)
 CLOUDINARY_CLOUD_NAME=your_cloud_name

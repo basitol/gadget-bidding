@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma';
+import type { Prisma } from '../../generated/prisma';
 import {
   BID_COMMITMENT_AMOUNT,
   Bid,
@@ -30,6 +31,26 @@ const transformBid = (bid: any): Bid => ({
   status: bid.status as BidStatus,
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Row lock on the auction for the rest of the transaction, so two bids (or a bid and buy-now, or
+ * a bid and the end-of-auction job) on the same auction run one after the other instead of both
+ * reading the same current price.
+ */
+export const lockAuction = async (tx: Prisma.TransactionClient, auctionId: string) => {
+  if (!UUID_RE.test(auctionId)) throw new Error('Auction not found');
+  await tx.$queryRaw`SELECT id FROM auctions WHERE id = ${auctionId}::uuid FOR UPDATE`;
+};
+
+/** endAuction found the end time moved (a late bid extended it): leave it for a later tick. */
+export class AuctionNotDueError extends Error {
+  constructor(auctionId: string) {
+    super(`Auction ${auctionId} was extended and hasn't ended yet`);
+    this.name = 'AuctionNotDueError';
+  }
+}
+
 /**
  * Place a bid on an auction
  */
@@ -41,6 +62,7 @@ export const placeBid = async (
   const result = await prisma.$transaction(async tx => {
     // Maintenance pauses all bidding (REST, socket and auto-bids all come through here).
     await assertBiddingOpen(tx);
+    await lockAuction(tx, data.auction_id);
 
     // Get auction with gadget
     const auction = await tx.auction.findUnique({
@@ -69,7 +91,14 @@ export const placeBid = async (
     }
 
     // After repeated missed payments, bidding pauses for a while.
-    const bidder = await tx.user.findUnique({ where: { id: bidderId }, select: { biddingPausedUntil: true, role: true } });
+    const bidder = await tx.user.findUnique({
+      where: { id: bidderId },
+      select: { biddingPausedUntil: true, role: true, isActive: true },
+    });
+    // A socket opened before a suspension stays connected, so check here too.
+    if (!bidder || bidder.isActive === false) {
+      throw new Error('This account is suspended. Please contact support.');
+    }
     // Store staff accounts can't bid (it would let a store bid up its own listings).
     if (bidder?.role === 'staff') {
       throw new Error("Store staff accounts can't bid.");
@@ -252,14 +281,21 @@ export const placeBid = async (
 /**
  * Buy now - instantly win the auction
  */
-export const buyNow = async (
+export const buyNow = async <T = undefined>(
   buyerId: string,
-  auctionId: string
-): Promise<Bid> => {
+  auctionId: string,
+  /**
+   * Runs inside the same transaction once the winning bid exists (the controller creates the
+   * order here), so a failure rolls the whole purchase back instead of leaving an ended auction
+   * with no order.
+   */
+  afterBid?: (tx: Prisma.TransactionClient, bid: Bid) => Promise<T>
+): Promise<{ bid: Bid; after?: T }> => {
   logger.info(`BuyNow: Starting for buyer=${buyerId}, auction=${auctionId}`);
 
   return prisma.$transaction(async tx => {
     await assertBiddingOpen(tx);
+    await lockAuction(tx, auctionId);
 
     // Get auction with gadget
     const auction = await tx.auction.findUnique({
@@ -362,7 +398,9 @@ export const buyNow = async (
       `Buy now executed: ${bid.id} - ₦${buyNowPrice} on auction ${auctionId} by ${buyerId}`
     );
 
-    return transformBid(bid);
+    const won = transformBid(bid);
+    const after = afterBid ? await afterBid(tx, won) : undefined;
+    return { bid: won, after };
   });
 };
 
@@ -554,6 +592,9 @@ export const endAuction = async (
   reserveMet: boolean;
 }> => {
   return prisma.$transaction(async tx => {
+    // Waits for any bid in flight, so a last-second bid's anti-snipe extension is seen below.
+    await lockAuction(tx, auctionId);
+
     // Get auction
     const auction = await tx.auction.findUnique({
       where: { id: auctionId },
@@ -566,6 +607,10 @@ export const endAuction = async (
     // Only end active auctions
     if (auction.status !== 'active') {
       throw new Error('Auction is not active');
+    }
+
+    if (auction.endTime > new Date()) {
+      throw new AuctionNotDueError(auctionId);
     }
 
     // Get winning bid
@@ -619,7 +664,7 @@ export const endAuction = async (
 
         for (const hold of otherBidHolds) {
           if (hold.bid?.id) {
-            await walletService.releaseHold(hold.bid.id);
+            await walletService.releaseHold(hold.bid.id, tx);
           }
         }
 
@@ -651,7 +696,7 @@ export const endAuction = async (
 
         for (const hold of allBidHolds) {
           if (hold.bid?.id) {
-            await walletService.releaseHold(hold.bid.id);
+            await walletService.releaseHold(hold.bid.id, tx);
           }
         }
 

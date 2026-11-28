@@ -6,7 +6,7 @@
 - Order Paystack payment: initialize from unpaid order, verify payment, release bid commitment hold, move order to processing, and notify buyer, seller, and backoffice.
 - Wallet order payment: require full order balance, deduct total amount once, release bid commitment hold, and reject locked wallets.
 - Refunds: cancel paid order, credit buyer wallet once, prevent duplicate refund transactions, and hold seller payout.
-- Seller payout: delivered paid order moves to ready payout, admin payout paid credits seller once, and duplicate payout attempts are blocked.
+- Seller payout: a paid order moves to ready payout only after the buyer confirms delivery (or 48 hours pass with no case); admin payout paid credits seller once, and duplicate payout attempts are blocked.
 - Paystack sandbox: complete `docs/paystack-sandbox-runbook.md` for wallet funding, order payment, duplicate webhook replay, invalid signature rejection, and Paystack delivery logs.
 
 ## Backoffice Operations
@@ -19,12 +19,12 @@
 
 ## Bid Commitment Rules
 
-- Bidder must have at least ₦1,000 available wallet balance before placing a bid.
-- Current winning bidder has ₦1,000 held as a commitment deposit.
-- If outbid, the ₦1,000 hold is released.
+- Bidder must have at least ₦1,000 available wallet balance before their first bid on an auction.
+- Each bidder has one ₦1,000 commitment hold per auction. It reduces their available balance, not their balance.
+- When the auction ends, every losing bidder's hold is released. The winner's hold is released when they pay.
 - Winner must pay within 24 hours.
-- Missed payment forfeits the ₦1,000 hold, suspends the account, creates a pending ₦5,000 penalty, and offers the order to the second-place bidder.
-- Admin reactivates the suspended account only after verifying the ₦5,000 penalty payment.
+- Missed payment keeps the ₦1,000 and records a missed payment. The account is not suspended and there is no extra penalty. 3 missed payments in 90 days pause bidding for 30 days.
+- The order is offered to the next bidder for 12 hours (saying no is free). If they accept, they have 24 hours to pay.
 
 ## Production Readiness
 

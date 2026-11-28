@@ -286,60 +286,67 @@ export const createOrderFromAuction = async (
   auctionId: string,
   winnerId: string,
   finalPrice: number
+): Promise<Order> =>
+  prisma.$transaction(tx => createOrderFromAuctionInTx(tx, auctionId, winnerId, finalPrice));
+
+/** Same as createOrderFromAuction, inside the caller's transaction (buy-now uses this). */
+export const createOrderFromAuctionInTx = async (
+  tx: Prisma.TransactionClient,
+  auctionId: string,
+  winnerId: string,
+  finalPrice: number
 ): Promise<Order> => {
-  return prisma.$transaction(async tx => {
-    // Get auction with gadget
-    const auction = await tx.auction.findUnique({
-      where: { id: auctionId },
-      include: { gadget: true },
-    });
-
-    if (!auction) {
-      throw new Error('Auction not found');
-    }
-
-    // Check if order already exists
-    const existingOrder = await tx.order.findUnique({
-      where: { auctionId },
-    });
-
-    if (existingOrder) {
-      logger.info(`Order already exists for auction ${auctionId}`);
-      return transformOrder(existingOrder);
-    }
-
-    // Fee by price band (seller agreement): taken from the seller's payout.
-    const platformFee = platformFeeFor(finalPrice);
-    const sellerPayout = finalPrice - platformFee;
-
-    // Create order: winning bid + flat delivery (delivery goes to the platform, not the seller)
-    const deliveryFee = config.deliveryFee;
-    const order = await tx.order.create({
-      data: {
-        auctionId,
-        buyerId: winnerId,
-        sellerId: auction.gadget?.sellerId,
-        orderNumber: generateOrderNumber(),
-        totalAmount: finalPrice + deliveryFee,
-        deliveryFee,
-        platformFee,
-        sellerPayout,
-        payoutStatus: 'pending',
-        paymentStatus: 'pending',
-        fulfillmentStatus: 'pending',
-      },
-    });
-
-    // Ensure auction points to the winner even when order creation is retried
-    await tx.auction.update({
-      where: { id: auctionId },
-      data: { status: 'ended', winnerId },
-    });
-
-    logger.info(`Order created: ${order.orderNumber} for auction ${auctionId}`);
-
-    return transformOrder(order);
+  // Get auction with gadget
+  const auction = await tx.auction.findUnique({
+    where: { id: auctionId },
+    include: { gadget: true },
   });
+
+  if (!auction) {
+    throw new Error('Auction not found');
+  }
+
+  // Check if order already exists
+  const existingOrder = await tx.order.findUnique({
+    where: { auctionId },
+  });
+
+  if (existingOrder) {
+    logger.info(`Order already exists for auction ${auctionId}`);
+    return transformOrder(existingOrder);
+  }
+
+  // Fee by price band (seller agreement): taken from the seller's payout.
+  const platformFee = platformFeeFor(finalPrice);
+  const sellerPayout = finalPrice - platformFee;
+
+  // Create order: winning bid + flat delivery (delivery goes to the platform, not the seller)
+  const deliveryFee = config.deliveryFee;
+  const order = await tx.order.create({
+    data: {
+      auctionId,
+      buyerId: winnerId,
+      sellerId: auction.gadget?.sellerId,
+      orderNumber: generateOrderNumber(),
+      totalAmount: finalPrice + deliveryFee,
+      deliveryFee,
+      platformFee,
+      sellerPayout,
+      payoutStatus: 'pending',
+      paymentStatus: 'pending',
+      fulfillmentStatus: 'pending',
+    },
+  });
+
+  // Ensure auction points to the winner even when order creation is retried
+  await tx.auction.update({
+    where: { id: auctionId },
+    data: { status: 'ended', winnerId },
+  });
+
+  logger.info(`Order created: ${order.orderNumber} for auction ${auctionId}`);
+
+  return transformOrder(order);
 };
 
 /**

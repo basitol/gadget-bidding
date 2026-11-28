@@ -39,13 +39,10 @@ The approved dependency list. If a package is not here, don't add it without ask
 ## Approved lists by workspace
 
 ### backend (`@gadget-bidding/backend`)
-Runtime: `@gadget-bidding/shared`, `@prisma/adapter-pg`, `@prisma/client`, `@prisma/client-runtime-utils`, `@socket.io/redis-adapter`, `axios`, `bcrypt`, `bull`, `cloudinary`, `cors`, `dotenv`, `express`, `express-rate-limit`, `express-validator`, `helmet`, `jsonwebtoken`, `morgan`, `multer`, `pg`, `redis`, `resend`, `socket.io`, `winston`.
+Runtime: `@gadget-bidding/shared`, `@prisma/adapter-pg`, `@prisma/client`, `@prisma/client-runtime-utils`, `@socket.io/redis-adapter`, `axios`, `bcrypt`, `cloudinary`, `cors`, `dotenv`, `express`, `express-rate-limit`, `express-validator`, `helmet`, `jsonwebtoken`, `morgan`, `multer`, `pg`, `redis`, `resend`, `socket.io`, `winston`.
 Dev: `prisma`, `jest`, `ts-jest`, `ts-node`, `nodemon`, `typescript`, `@types/*`.
 
-Installed but unused (don't start using them casually — each needs a design decision):
-- `bull` — no queues exist; all background work is the `auction.job.ts` interval.
-- `@socket.io/redis-adapter` — sockets run on one instance with in-memory maps; Redis is only pinged for health.
-- `crypto@^1.0.1` — deprecated npm placeholder; `require('crypto')` resolves to Node's built-in.
+Installed but unused: `@socket.io/redis-adapter` — kept for the multi-instance task (ROADMAP #14); sockets run on one instance today and Redis is only pinged for health. (`bull` and the `crypto` npm placeholder were removed on 2026-11-28.)
 
 ### mobile
 Expo SDK `~54.0.33`, `react-native 0.81.5`, `react 19.1.0`.

@@ -115,6 +115,10 @@ const processExpiredAuctions = async (): Promise<void> => {
 
         logger.info(`Processed expired auction: ${auction.id}`);
       } catch (error) {
+        if (error instanceof biddingService.AuctionNotDueError) {
+          logger.info(error.message);
+          continue;
+        }
         logger.error(`Failed to process auction ${auction.id}:`, error);
       }
     }

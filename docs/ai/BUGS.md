@@ -6,26 +6,26 @@ Regressions, edge cases and AI mistakes — what broke, why, and the guard that 
 
 | Found | Area | Issue | Notes |
 | --- | --- | --- | --- |
-| 2026-11-28 | backend lint | 2 eslint errors: `no-useless-escape` in `services/buyer/case.service.ts` (~l.847), `ban-types` `{}` in `services/seller/sellerApplication.service.ts` (~l.69). | Baseline; don't add more. Fix in a cleanup pass. |
-| 2026-11-28 | testing | No automated tests anywhere (`jest --passWithNoTests`). | Money and auction logic are the first candidates. |
-| 2026-11-28 | tooling | Mobile has no `type-check` script, so `pnpm -r type-check` silently skips it. | Run `npx tsc --noEmit` in `packages/mobile` (CHECKLIST.md). |
-| 2026-11-28 | docs | Stale docs: `SETUP.md` says to load `src/database/schema.sql` (use Prisma migrations); `README.md` lists Redux/Railway (it's zustand/Render); `docs/launch-checklist.md` describes the old missed-payment penalty (suspend + ₦5,000). | DECISIONS.md is current. |
-| 2026-11-28 | mobile config | Root `app.json` / `eas.json` are stale stubs (different EAS projectId and package). Real ones are in `packages/mobile/`. | Don't edit the root copies thinking they're live. |
+| 2026-11-28 | testing | No unit tests yet (`pnpm test` is `jest --passWithNoTests`). Database-backed coverage lives in the payment E2E harness (`pnpm test:payments:e2e`, 10 checks). The 6 pm payout run (`runDuePayouts`) has no test yet. | Next candidates: `runDuePayouts`, auto-bids, hub refunds. |
+| 2026-11-28 | mobile config | Root `app.json` / `eas.json` are stale stubs (different EAS projectId and package). Real ones are in `packages/mobile/`. | Waiting on the owner to confirm nothing builds from the root, then delete. |
 | 2026-11-27 | payouts | Live seller payouts are off (`SELLER_PAYOUTS_LIVE=false`): Paystack transfer webhooks don't settle withdrawals yet. Buyer withdraw returns 503. | Known gap, not a regression. |
-| 2026-11-28 | missed payment | Spec vs code: decision says "3 misses in 365 days", code uses `MISSED_PAYMENT_LOOKBACK_DAYS = 90` (`order.service.ts`; a nearby comment says "in a year"). | Needs a product call, then align code or docs. |
-| 2026-11-28 | payments (risk) | `paystack.service.ts` l.43 and l.209 convert naira→kobo with `amount * 100` and no `Math.round` (others round). Float amounts like 1234.56 can produce non-integer kobo. | Wrap in `Math.round` in a focused fix. |
-| 2026-11-28 | bidding (risk) | `placeBid` takes no row lock on the auction; two simultaneous bids rely on transaction isolation only. | Candidate for `SELECT … FOR UPDATE`. |
-| 2026-11-28 | buy-now (risk) | Buy-now ends the auction in one transaction, then creates the order **outside** it (`bid.controller.ts`). A failure leaves an ended auction with no order (only logged). | |
-| 2026-11-28 | holds (risk) | `endAuction` calls `walletService.releaseHold`, which opens its own transaction — releases aren't atomic with ending the auction. | |
-| 2026-11-28 | scaling (risk) | Single-instance assumptions: in-memory socket user map, auto-bid lock, payout `running` flag, in-memory rate limits, and the job interval would run on every instance. Don't scale the backend horizontally until fixed. | |
-| 2026-11-28 | sockets (risk) | Socket auth only verifies the JWT; it doesn't check `isActive`. `bid:place` over socket skips the app-version gate (maintenance and staff checks still run inside `placeBid`). | |
-| 2026-11-28 | admin live updates | Admin dashboard listens for socket `order:updated`, but the backend never emits it — orders pages don't live-update. | |
-| 2026-11-28 | tooling | `migrate:create`, `migrate:up`, `migrate:down` scripts point at `scripts/create-migration.js` / `run-migrations.js`, which don't exist. | Use Prisma (`pnpm db:migrate`). |
+| 2026-11-28 | missed payment | Spec vs code: an older decision says "3 misses in 365 days"; code (`MISSED_PAYMENT_LOOKBACK_DAYS = 90`) and the app's Help/Terms copy say 90 days. A comment in `expirePendingOrders` still says "in a year". | Owner to confirm 90; then fix the comment. |
+| 2026-11-28 | scaling (risk) | Single-instance assumptions: in-memory socket user map, auto-bid lock, payout `running` flag, in-memory rate limits, and the job interval would run on every instance. Don't scale the backend horizontally until fixed. | `order:updated` already works across instances (Postgres NOTIFY). |
 
 ## Fixed
 
 | Date | Area | What went wrong | Root cause | Guard now |
 | --- | --- | --- | --- | --- |
+| 2026-11-28 | bidding | Two simultaneous equal bids could both succeed (two "winning" bids). Confirmed by test: without a lock, both went through. | No row lock; both transactions read the same current price. | `lockAuction()` (`SELECT … FOR UPDATE`) in `placeBid`, `buyNow`, `endAuction`; E2E test "Simultaneous equal bids". |
+| 2026-11-28 | auction end | The end job could close an auction a last-second bid had just extended. | `endAuction` didn't re-check `end_time`. | Lock + `AuctionNotDueError` (job skips it until the new end). |
+| 2026-11-28 | buy-now | Order created outside the buy-now transaction; a failure left an ended auction with no order. | Two separate transactions. | `buyNow(…, afterBid)` creates the order via `createOrderFromAuctionInTx` in the same transaction; E2E test. |
+| 2026-11-28 | holds | Losers' hold releases ran in separate transactions inside `endAuction` (a rollback left holds released). | `releaseHold` always opened its own transaction. | `releaseHold(bidId, tx)`; E2E test. |
+| 2026-11-28 | payments | Two Paystack calls sent `amount * 100` unrounded (non-integer kobo for amounts like 1234.56). | Missing `Math.round`. | All naira→kobo conversions rounded. |
+| 2026-11-28 | sockets | Suspended accounts could keep connecting; socket `bid:place` skipped the app-version gate; `placeBid` didn't check `isActive`. | Socket auth only verified the JWT. | Handshake checks `isActive`; socket bids call `checkAppVersion`; `placeBid` refuses inactive accounts. |
+| 2026-11-28 | admin live updates | Admin listened for `order:updated`, which was never emitted. | No emitter. | Trigger `orders_notify_update` → `pg_notify` on commit → `services/socket/orderUpdates.ts` LISTEN → `admins` room. |
+| 2026-11-28 | tooling | Backend lint had 2 errors; mobile was skipped by `pnpm -r type-check`; `migrate:*` scripts pointed at missing files; `bull` and `crypto` were unused deps. | Drift. | Lint clean; mobile `type-check` script; dead scripts and deps removed. |
+| 2026-11-28 | tests | Payment E2E harness asserted the old rules (payout on admin "delivered"; suspend + ₦5,000 penalty on missed payment) and failed. | Policy changed, harness didn't. | Harness updated to current rules. |
+| 2026-11-28 | docs | `SETUP.md`, `README.md`, `docs/launch-checklist.md` described the old schema setup, stack and missed-payment rules. | Drift. | Rewritten to match the code. |
 | 2026-11-28 | seller stats | Store card said 7 sales, Insights said 4. | Refunded orders counted as sales. | One "sale" rule (delivered + paid + not refunded) shared by all counts. |
 | 2026-11-28 | mobile docs viewer | PDF showed a black frame and took ~20 s to load on iOS. | WKWebView PDF rendering. | One-page PDFs render as Cloudinary page-1 JPG. |
 | 2026-11-28 | mobile layout | Footers and chat composers hidden behind the keyboard. | Bare `KeyboardAvoidingView` inside `GlassScreen` under-measured by ~60 pt. | `GlassKeyboardView`. |

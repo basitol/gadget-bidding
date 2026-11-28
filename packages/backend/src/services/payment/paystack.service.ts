@@ -40,7 +40,7 @@ export const initializePayment = async (
       `${PAYSTACK_BASE_URL}/transaction/initialize`,
       {
         email,
-        amount: amount * 100, // Convert Naira to kobo
+        amount: Math.round(amount * 100), // Naira to whole kobo (floats like 1234.56 * 100 aren't exact)
         currency: 'NGN',
         reference,
         callback_url: `${config.backendUrl}/wallet/verify?reference=${encodeURIComponent(
@@ -206,7 +206,7 @@ export const initiateTransfer = async (
       {
         source: 'balance',
         reason: reason || 'Withdrawal',
-        amount: amount * 100, // Convert to kobo
+        amount: Math.round(amount * 100), // Naira to whole kobo
         recipient: recipientCode,
         reference,
       },

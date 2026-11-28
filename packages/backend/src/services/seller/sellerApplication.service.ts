@@ -2,6 +2,7 @@ import fs from 'fs';
 import zlib from 'zlib';
 import prisma from '../../config/prisma';
 import { Prisma } from '../../generated/prisma';
+import type { SellerApplication } from '../../generated/prisma';
 import { isSellerRole } from '@gadget-bidding/shared';
 import { hashPassword } from '../../utils/password';
 import { isOTPExpired } from '../../utils/otp';
@@ -66,7 +67,7 @@ type DocEntry = {
   reviewed_at?: string | null;
 };
 type Docs = Partial<Record<DocumentKind, DocEntry>>;
-type Application = Prisma.SellerApplicationGetPayload<{}>;
+type Application = SellerApplication;
 
 const docsOf = (app: Pick<Application, 'documents'>): Docs => (app.documents ?? {}) as Docs;
 export const isDocumentKind = (k: string): k is DocumentKind => (DOCUMENT_KINDS as readonly string[]).includes(k);

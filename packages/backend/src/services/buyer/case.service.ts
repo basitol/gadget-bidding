@@ -844,7 +844,7 @@ const cleanFileName = (raw: unknown, kind: SellerFile['kind']) => {
   const base = String(raw ?? '')
     .split(/[\\/]/)
     .pop()!
-    .replace(/[^\w .()\-]+/g, '')
+    .replace(/[^\w .()-]+/g, '')
     .trim()
     .slice(0, 80);
   return base || (kind === 'pdf' ? 'Receipt.pdf' : kind === 'video' ? 'Video' : 'Photo');
