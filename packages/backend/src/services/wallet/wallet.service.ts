@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import axios from 'axios';
 import prisma from '../../config/prisma';
+import type { Prisma } from '../../generated/prisma';
 import config from '../../config';
 import { Wallet, WalletTransaction } from '@gadget-bidding/shared';
 import { applyBalanceDelta } from '../../utils/wallet-balance';
@@ -586,10 +587,11 @@ export const holdAmount = async (
 };
 
 /**
- * Release held amount
+ * Release held amount. Pass the caller's transaction to release it together with the rest of
+ * that work (endAuction does); without one it runs in its own transaction.
  */
-export const releaseHold = async (bidId: string): Promise<void> => {
-  return prisma.$transaction(async tx => {
+export const releaseHold = async (bidId: string, outerTx?: Prisma.TransactionClient): Promise<void> => {
+  const run = async (tx: Prisma.TransactionClient) => {
     // Get bid hold
     const hold = await tx.bidHold.findFirst({
       where: { bidId, status: 'held' },
@@ -622,7 +624,8 @@ export const releaseHold = async (bidId: string): Promise<void> => {
     });
 
     logger.info(`Hold released for bid: ${bidId}`);
-  });
+  };
+  return outerTx ? run(outerTx) : prisma.$transaction(run);
 };
 
 /**

@@ -57,7 +57,8 @@ sequenceDiagram
   B->>API: { auction_id, amount } + X-App-Version
   API->>API: biddingGate (426 old app, 503 maintenance), rate limit
   API->>TX: begin
-  TX->>TX: assertBiddingOpen, auction active, not own listing, not staff, not bidding-paused
+  TX->>TX: assertBiddingOpen, lockAuction (row lock: concurrent bids queue)
+  TX->>TX: auction active, not own listing, account active, not staff, not bidding-paused
   TX->>TX: amount ≥ current + increment
   TX->>TX: previous winning bid → outbid
   TX->>TX: first bid here? create ₦1,000 BidHold (needs available balance)
@@ -68,16 +69,17 @@ sequenceDiagram
 ```
 
 - Available balance = wallet balance − held holds. Holds never change the balance.
-- Buy-now: `biddingService.buyNow` ends the auction in one transaction; the order is created right after in `bid.controller.ts`.
+- Socket `bid:place` also runs `checkAppVersion` with the version sent at connect.
+- Buy-now: `biddingService.buyNow(buyer, auction, afterBid)` locks the auction, ends it and runs `afterBid` (the controller's `createOrderFromAuctionInTx`) in the same transaction — no ended auction without an order.
 - Files: `services/bidding/bidding.service.ts`, `services/buyer/autobid.service.ts`, `api/middlewares/appGate.middleware.ts`.
 
 ## 4. Auction end → order → payment
 
 ```mermaid
 flowchart TD
-  E[auction.job tick: processExpiredAuctions] --> F{Reserve met and bids?}
+  E[auction.job tick: processExpiredAuctions<br/>endAuction locks the row; extended by a late bid → skip] --> F{Reserve met and bids?}
   F -- no --> N[auction cancelled<br/>no-sale alerts, auto-bids off, holds released]
-  F -- yes --> W[winning bid won, auction ended, gadget sold<br/>losers' holds released]
+  F -- yes --> W[winning bid won, auction ended, gadget sold<br/>losers' holds released in the same transaction]
   W --> O[createOrderFromAuction<br/>total = price + delivery fee<br/>sellerPayout = price − platformFeeFor]
   O --> P{Buyer pays within 24 h?}
   P -- card / bank transfer / USSD --> PS[Paystack charge → webhook charge.success<br/>processOrderPayment]

@@ -6,15 +6,11 @@ Prove a change works before it's approved. "It compiles" is step one, not the fi
 
 Run from the repo root.
 
-- [ ] **Type-check backend, admin, web, shared:**
+- [ ] **Type-check every package** (backend, mobile, admin, web, shared):
   ```bash
   pnpm -r type-check
   ```
-- [ ] **Type-check mobile** — it has no `type-check` script, so `pnpm -r` skips it:
-  ```bash
-  cd packages/mobile && npx tsc --noEmit
-  ```
-- [ ] **Lint backend** (baseline 2026-11-28: 2 known errors, see [BUGS.md](BUGS.md) — don't add more):
+- [ ] **Lint backend** (clean as of 2026-11-28 — keep it at zero):
   ```bash
   pnpm --filter @gadget-bidding/backend lint
   ```
@@ -22,7 +18,14 @@ Run from the repo root.
 - [ ] **No secrets** in the diff (keys, passwords, QA credentials, real phone numbers/emails).
 - [ ] **[CONSTRAINTS.md](CONSTRAINTS.md)** — nothing on the blacklist was touched.
 
-There are **no automated tests** (`jest --passWithNoTests`). Behaviour must be checked by running it (§3–§5).
+Automated tests: the database-backed **payment E2E harness** (10 checks: funding, order payment, refunds, payout release, missed payment, simultaneous bids, buy-now, auction end, order notify). Run it for any money, bidding, order or payout change:
+```bash
+createdb gadget_bidding_payment_e2e
+```
+```bash
+cd packages/backend && PAYMENT_E2E_DATABASE_URL="postgresql://localhost:5432/gadget_bidding_payment_e2e" pnpm test:payments:e2e
+```
+There are no unit tests yet (`pnpm test` passes with none). Everything else is checked by running it (§3–§5).
 
 ## 2. If you touched…
 
@@ -31,7 +34,7 @@ There are **no automated tests** (`jest --passWithNoTests`). Behaviour must be c
 | `packages/shared` | `pnpm --filter @gadget-bidding/shared build`, then re-run both type-checks (backend and mobile consume `dist/`). |
 | `schema.prisma` | New migration folder in `prisma/migrations` (never edit an applied one) → `cd packages/backend && pnpm exec prisma validate && pnpm prisma:generate && pnpm db:migrate` locally. For risky ones: `pnpm db:validate:empty` against a `_migration_test` DB. |
 | A DB CHECK-constrained column (statuses, verification types) | Confirm the value is allowed by the constraint in the migration SQL, not just the Prisma enum/string. |
-| Money (wallet, holds, orders, payouts, refunds, webhooks) | Walk the flow in [FLOW.md](FLOW.md); confirm it's inside a transaction, idempotent on replay, and can't go negative. Run `pnpm test:payments:e2e` (throwaway DB) for wallet/order payment changes. Paystack: `docs/paystack-sandbox-runbook.md`. |
+| Money (wallet, holds, orders, payouts, refunds, webhooks) | Walk the flow in [FLOW.md](FLOW.md); confirm it's inside a transaction, idempotent on replay, and can't go negative. Run the payment E2E harness (§1) and add a check for the new behaviour. Paystack: `docs/paystack-sandbox-runbook.md`. |
 | Anything returned to buyers or sellers | Identity masking still holds: buyers see seller CV code only; sellers never see buyer name/address; device identifier never leaves admin. |
 | Raw SQL with timestamps | UTC-vs-Lagos session TZ handled (see DECISIONS.md › Auctions). |
 | Mobile native module / `app.json` / config plugin | Needs a new dev build; confirm the JS still loads on an old build (lazy require). |

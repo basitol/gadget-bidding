@@ -87,9 +87,10 @@ Route files live in `api/routes/*.routes.ts`; mount order in `app.ts` matters (e
 - Admin: same login; every non-GET admin call is audited and rate-limited. Create admins with `pnpm create-admin`.
 
 ### Realtime (`services/socket/socket.service.ts`)
-One namespace, JWT handshake, rooms `auction:{id}` and `support:{threadId}`, per-user delivery via an in-memory map. No Redis adapter → single instance only.
+One namespace. Handshake verifies the JWT **and** that the account exists and is active; it also reads an optional `appVersion` (auth field or `x-app-version` header). Rooms: `auction:{id}`, `support:{threadId}`, and `admins` (every admin socket). Per-user delivery via an in-memory map. No Redis adapter → user/auction rooms are single-instance.
 - Client → server: `auction:join|leave`, `bid:place`, `support:join|leave`.
-- Server → client: `auction:state`, `bid:placed`, `bid:outbid`, `bid:confirmed`, `bid:error`, `auction:ended`, `auction:won`, `auction:ending_soon`, `auction:extended` (maintenance give-back only), `notification`, `support:message`, `error`. (The admin dashboard also listens for `order:updated`, which the backend never emits.)
+- Server → client: `auction:state`, `bid:placed`, `bid:outbid`, `bid:confirmed`, `bid:error`, `auction:ended`, `auction:won`, `auction:ending_soon`, `auction:extended` (maintenance give-back only), `notification`, `support:message`, `order:updated` (to `admins`), `error`.
+- `order:updated` comes from Postgres: trigger `orders_notify_update` calls `pg_notify('order_updated', id)` on commit when an order is created or its payment/fulfilment/payout status changes; `services/socket/orderUpdates.ts` keeps one LISTEN connection (auto-reconnect) and forwards to admins. Works across instances.
 
 ### Background work (`jobs/auction.job.ts`)
 One `setInterval`, every 30 s (no Bull, no cron). Each tick, in order:

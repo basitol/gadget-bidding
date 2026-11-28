@@ -6,6 +6,7 @@ import { connectDatabase, disconnectDatabase } from './config/prisma';
 import { connectRedis, disconnectRedis } from './config/redis';
 import logger from './utils/logger';
 import { initializeSocket } from './services/socket/socket.service';
+import { startOrderUpdateListener, stopOrderUpdateListener } from './services/socket/orderUpdates';
 import { startAuctionJob, stopAuctionJob } from './jobs/auction.job';
 
 // Create HTTP server
@@ -29,6 +30,7 @@ async function startServer() {
     // Initialize Socket.io
     initializeSocket(server);
     logger.info('Socket.io initialized');
+    startOrderUpdateListener();
 
     // Start background jobs
     startAuctionJob();
@@ -82,6 +84,7 @@ async function gracefulShutdown(signal: string) {
     try {
       // Stop background jobs
       stopAuctionJob();
+      await stopOrderUpdateListener();
       logger.info('Background jobs stopped');
 
       // Close Redis connection

@@ -97,21 +97,12 @@ export const buyNow = async (req: Request, res: Response) => {
       `Buy now attempt: user=${req.user.user_id}, auction=${auctionId}`
     );
 
-    const bid = await biddingService.buyNow(req.user.user_id, auctionId);
-
-    // Create order for the buy now purchase
-    let order;
-    try {
-      order = await orderService.createOrderFromAuction(
-        auctionId,
-        req.user.user_id,
-        bid.amount
-      );
-      logger.info(`Order created for buy now: ${order.order_number}`);
-    } catch (orderError: any) {
-      // Log but don't fail the buy now - order can be created later
-      logger.error(`Failed to create order for buy now: ${orderError.message}`);
-    }
+    // The order is created in the same transaction: if it fails, the purchase rolls back.
+    const buyerId = req.user.user_id;
+    const { bid, after: order } = await biddingService.buyNow(buyerId, auctionId, (tx, won) =>
+      orderService.createOrderFromAuctionInTx(tx, auctionId, buyerId, won.amount)
+    );
+    logger.info(`Order created for buy now: ${order?.order_number}`);
 
     // Emit socket event for auction ended to all watchers
     emitToAuction(auctionId, 'auction:ended', {

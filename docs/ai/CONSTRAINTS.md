@@ -44,7 +44,8 @@ Changing any of these needs the user's sign-off and an entry in [DECISIONS.md](D
 - Escrow release: only buyer confirm or `autoConfirmDeliveries` after 48 h releases payout, never while a case is open or `refund_pending` is set.
 
 ### Auctions and bidding
-- `placeBid` stays one interactive transaction including `assertBiddingOpen(tx)`; auto-bids go through `placeBid`.
+- `placeBid`, `buyNow` and `endAuction` each stay one interactive transaction that starts with `lockAuction(tx, id)` (row lock) — `placeBid`/`buyNow` after `assertBiddingOpen(tx)`. Auto-bids go through `placeBid`. Anything else that changes an auction's price, end time or status must take the same lock.
+- Buy-now's order is created inside the buy-now transaction (`createOrderFromAuctionInTx`); hold releases inside `endAuction` pass its `tx`.
 - ₦1,000 commitment hold rules (shared `BID_COMMITMENT_AMOUNT`).
 - One open (scheduled/active) auction per gadget — partial unique index `auctions_one_open_per_gadget`.
 - Maintenance time give-back stays a single conditional SQL update.

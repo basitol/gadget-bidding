@@ -2,14 +2,17 @@ import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import config from '../../config';
+import prisma from '../../config/prisma';
 import logger from '../../utils/logger';
 import { bidderLabel } from '../../utils/bidderLabel';
+import { APP_VERSION_HEADER, checkAppVersion } from '../app/appConfig.service';
 import * as biddingService from '../bidding/bidding.service';
 import * as auctionService from '../auction/auction.service';
 import * as supportService from '../support/support.service';
 import type { JwtPayload } from '../../utils/jwt';
 
 let io: Server;
+const ADMINS_ROOM = 'admins';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -42,7 +45,18 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       }
 
       const decoded = jwt.verify(token, config.jwt.secret) as JwtPayload;
+      // Same rule as the HTTP authenticate(): a suspended or deleted account can't connect.
+      const user = await prisma.user.findUnique({
+        where: { id: decoded.user_id },
+        select: { isActive: true },
+      });
+      if (!user || user.isActive === false) {
+        return next(new Error('Account suspended'));
+      }
       socket.data.user = decoded;
+      // Optional, like the X-App-Version header: only clients that send it can be gated by it.
+      const version = socket.handshake.auth.appVersion ?? socket.handshake.headers[APP_VERSION_HEADER];
+      socket.data.appVersion = typeof version === 'string' ? version : undefined;
       next();
     } catch (error) {
       logger.error('Socket authentication error:', error);
@@ -62,6 +76,11 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       connectedUsers.get(userId)!.add(socket.id);
 
       logger.info(`User connected: ${userId} (socket: ${socket.id})`);
+    }
+
+    // Admins share a room for back-office signals (e.g. 'order:updated' from orderUpdates.ts).
+    if (socket.data.user?.role === 'admin') {
+      socket.join(ADMINS_ROOM);
     }
 
     // Join support thread room: only the thread's owner (buyer or seller) or an admin.
@@ -148,6 +167,9 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             return;
           }
 
+          // Same minimum-version gate as POST /bids (maintenance is re-checked inside placeBid).
+          await checkAppVersion(socket.data.appVersion);
+
           const { bid, previousHighBidderId } = await biddingService.placeBid(
             userId,
             { auction_id: data.auctionId, amount: data.amount }
@@ -197,6 +219,8 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             message: error.message || 'Failed to place bid',
             // MAINTENANCE → the app shows the maintenance screen.
             ...(error?.code === 'MAINTENANCE' && { code: error.code, maintenance: error.maintenance }),
+            // APP_UPDATE_REQUIRED → "Time to update".
+            ...(error?.code === 'APP_UPDATE_REQUIRED' && { code: error.code, min_version: error.release?.min_version }),
           });
         }
       }
@@ -243,6 +267,14 @@ export const emitToUser = (userId: string, event: string, data: any): void => {
       io.to(socketId).emit(event, data);
     });
   }
+};
+
+/**
+ * Emit event to every connected admin
+ */
+export const emitToAdmins = (event: string, data: any): void => {
+  if (!io) return;
+  io.to(ADMINS_ROOM).emit(event, data);
 };
 
 /**
