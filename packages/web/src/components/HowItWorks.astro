@@ -3,14 +3,14 @@ import { iconSrc, steps } from '../data/landing';
 ---
 
 <section id="how" style="border-bottom: 1px solid #E6EAF2">
-  <div data-reveal style="max-width: 1200px; margin: 0 auto; padding: 88px 24px 0; display: flex; flex-direction: column; gap: 14px">
+  <div data-reveal class="hw-head">
     <span style="font: 500 12px 'JetBrains Mono', monospace; letter-spacing: 0.14em; color: #5E6B8C">02 · HOW IT WORKS</span>
     <h2 style="margin: 0 0 40px; font-family: 'Sora', sans-serif; font-size: clamp(2rem, 3.6vw, 3rem); line-height: 1.08; letter-spacing: -0.035em; font-weight: 500">Checked three times<br /><span style="color: #9AA6C0">before it's yours.</span></h2>
   </div>
-  <div style="max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); border-top: 1px solid #E6EAF2">
+  <div class="hw-grid">
     {
       steps.map((s, si) => (
-        <div data-reveal style={`--i: ${si}; padding: 32px 24px 40px; border-right: 1px solid #E6EAF2; display: flex; flex-direction: column; gap: 18px`}>
+        <div data-reveal class="hw-step" style={`--i: ${si}`}>
           <div style="display: flex; justify-content: space-between; align-items: flex-start"><span style="font: 500 12px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #3366FF">{s.n}</span><img src={iconSrc(s.kind)} alt="" width="64" height="64" loading="lazy" /></div>
           <h3 style="margin: 0; font-family: 'Sora', sans-serif; font-size: 22px; font-weight: 500; letter-spacing: -0.02em">{s.title}</h3>
           <p style="margin: 0; font-size: 15px; line-height: 1.6; color: #4A5878">{s.body}</p>
@@ -28,3 +28,62 @@ import { iconSrc, steps } from '../data/landing';
     }
   </div>
 </section>
+
+<style>
+  .hw-head {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 88px 24px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .hw-grid {
+    max-width: 1200px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    border-top: 1px solid #e6eaf2;
+  }
+  .hw-step {
+    padding: 32px 24px 40px;
+    border-right: 1px solid #e6eaf2;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* Tablet: two per row, the third step takes the full row. */
+  @media (min-width: 600px) and (max-width: 899px) {
+    .hw-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .hw-step:nth-child(2n) {
+      border-right: 0;
+    }
+    .hw-step:nth-child(n + 3) {
+      border-top: 1px solid #e6eaf2;
+    }
+    .hw-step:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+      border-right: 0;
+    }
+  }
+
+  /* Phones: stacked, lines between steps. */
+  @media (max-width: 599px) {
+    .hw-head {
+      padding-top: 64px;
+    }
+    .hw-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .hw-step {
+      padding: 28px 24px 32px;
+      border-right: 0;
+    }
+    .hw-step + .hw-step {
+      border-top: 1px solid #e6eaf2;
+    }
+  }
+</style>

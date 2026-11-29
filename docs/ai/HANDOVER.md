@@ -6,15 +6,21 @@ _Last updated: 2026-11-29_
 
 ## Where things are
 
-- **Branch:** `feat/buyer-app-revamp`. Pushed to `origin` through `2ebdf48`. Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).
-- **Uncommitted:** the work under "Just finished", the admin Settings/roles work below, and seller hub screens. Commit them separately.
+- **Branch:** `feat/buyer-app-revamp`. Pushed to `origin`: `c4d4e52` (admin roles, missed-payment fee, money/realtime fixes — one commit), then the landing responsive commit; PR basitol/gadget-bidding#2 open against `main`. Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).
+- **Uncommitted:** nothing from these sessions. `.claude/launch.json` has a `web` entry (port 4321) for the landing dev server.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261128210000_missed_payment_fee`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
 ## In progress (another session)
 
 Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.ts`, admin `lib/hubApi.ts`, `BackofficePage`). Backend hub routes are wired. Check `git status` before editing these files.
 
-## Just finished (uncommitted, 2026-11-28)
+## Just finished: landing page responsive (committed, 2026-11-29)
+
+- `packages/web` now works at 320/375/768: mobile menu in `Nav.astro` (below 900px), smaller hero type and full-width CTAs on phones, the hero bid card fits at 320, Guarantees 2×2 on tablet / stacked on phones, How it works 2 + full-width third step on tablet, the web mock in ProductShowcase drops its sidebar on phones, Live auctions shows categories first when stacked, 44px touch targets (nav, hero bid, footer links), 64px phone section spacing everywhere. `motion.ts`: the lone Get-the-app phone no longer slides in from off-centre on phones. See DECISIONS › Platform.
+- Checked: no element past the viewport at 320/375/768; desktop element boxes, colours and type identical at 1024/1280/1440; `pnpm type-check` (web) and ESLint on `motion.ts` pass. Prettier already failed on `motion.ts` / `global.css` before this change.
+- The running dev server on 4321 serves a stale Vite dep cache (504 on Astro's dev toolbar only); restart it to clear that console error. Before/after 375px screenshots are in the session notes folder.
+
+## Just finished (committed in `c4d4e52`, 2026-11-28)
 
 - **₦5,000 fee after a missed payment** (owner's rule): migration `20261128210000_missed_payment_fee`, `assertCanBid` in `placeBid`/`buyNow`, `POST /me/missed-payments/fee` (wallet, locked, once), Account screen pay button, all copy (app, terms, help, landing).
 - **Money fixes from the review:** order row lock on every payment/expiry path, extra or late charges refunded and reported, wallet lock in `placeBid`, expiry idempotent, job ticks can't overlap.
@@ -23,7 +29,7 @@ Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.
 - **Tests:** payment E2E harness at 15 checks, all passing. Proposal doc for a price-scaled deposit (Claude Docs).
 - Earlier today (committed): auction locks, atomic buy-now, live `order:updated`, docs.
 
-## Just finished: admin Settings, team roles (uncommitted, 2026-11-28)
+## Just finished: admin Settings, team roles (committed in `c4d4e52`, 2026-11-28)
 
 - Pasted Settings board built: `/settings/team` (stats, Active/Invited/Suspended), `/settings/team/:id` (Access/Activity/Sign-ins; sign out everywhere, reset 2-step, suspend, remove), `/settings/invite` (role picker, role summary, real email preview), `/settings/roles` (role cards, None/View/Manage per area, create/delete role, Members, Approvals), `/settings/account` (profile, password, authenticator + backup codes, devices). `/invite/:token` accepts invites. App versions/maintenance moved to Fees & rules. Old `/admins` redirects to Team.
 - Backend: migration `20261128220000_admin_team_roles` (applied locally; existing admins → Super admin), `services/admin/permissions.ts` (route → area, enforced in `adminOnly`), `team.service.ts`, `adminTeam.routes.ts`, `auth/backupCodes.ts`, `auth/sessions.ts`; access tokens carry `sid`. See DECISIONS › Admin.

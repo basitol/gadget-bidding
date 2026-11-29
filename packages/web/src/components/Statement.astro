@@ -56,6 +56,17 @@
   [data-scene].is-3d [data-scene-fallback] {
     opacity: 0;
   }
+  @media (max-width: 600px) {
+    .scene-pin {
+      padding: 64px 24px;
+      gap: 32px;
+    }
+    .scene-stage {
+      height: 360px;
+      min-height: 0;
+      border-radius: 24px;
+    }
+  }
   /* Pinned on large screens: the scene plays while the section holds still. */
   @media (min-width: 900px) {
     .scene-pin {

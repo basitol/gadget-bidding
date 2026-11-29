@@ -3,7 +3,7 @@ import { deviceSrc, hero, webCards } from '../data/landing';
 ---
 
 <section aria-label="The app" style="border-bottom: 1px solid #E6EAF2">
-  <div style="max-width: 1200px; margin: 0 auto; padding: 88px 24px; display: flex; flex-direction: column; gap: 36px">
+  <div class="ps-inner">
     <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 20px">
       <div data-reveal style="display: flex; flex-direction: column; gap: 14px">
         <span style="font: 500 12px 'JetBrains Mono', monospace; letter-spacing: 0.14em; color: #5E6B8C">THE PRODUCT</span>
@@ -11,21 +11,21 @@ import { deviceSrc, hero, webCards } from '../data/landing';
       </div>
       <p data-reveal="right" style="--i: 1; margin: 0; max-width: 380px; font-size: 16px; line-height: 1.6; color: #4A5878">Bid from the app with live alerts and auto-bid, or browse every auction on the web. Your bids, wins and orders stay in sync.</p>
     </div>
-    <div data-reveal="zoom" style="border-radius: 28px; background: #EEF3FF; padding: 40px 32px 0; display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-end; justify-content: center; overflow: hidden">
+    <div data-reveal="zoom" class="ps-panel">
       <div data-reveal="lid" style="--i: 1; flex: 1 1 560px; min-width: 0; max-width: 760px; border-radius: 16px 16px 0 0; border: 1px solid #E2E8F3; border-bottom: 0; background: #FFFFFF; overflow: hidden">
         <div style="height: 40px; border-bottom: 1px solid #E6EAF2; display: flex; align-items: center; gap: 8px; padding: 0 14px">
           <span style="width: 10px; height: 10px; border-radius: 50%; background: #E2E8F3"></span><span style="width: 10px; height: 10px; border-radius: 50%; background: #E2E8F3"></span><span style="width: 10px; height: 10px; border-radius: 50%; background: #E2E8F3"></span>
-          <span style="flex: 1; margin: 0 40px; height: 24px; border-radius: 8px; background: #F7F8FB; font: 500 11px 'JetBrains Mono', monospace; color: #5E6B8C; display: flex; align-items: center; justify-content: center">gadgetsbidding · live auctions</span>
+          <span class="ps-url">gadgetsbidding · live auctions</span>
         </div>
         <div style="display: flex">
-          <div style="width: 150px; flex-shrink: 0; border-right: 1px solid #E6EAF2; padding: 14px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 13px">
+          <div class="ps-side">
             <span style="height: 32px; border-radius: 8px; background: #EEF3FF; color: #1F4FE6; font-weight: 700; display: flex; align-items: center; padding: 0 10px">All live</span>
             <span style="height: 32px; display: flex; align-items: center; padding: 0 10px; color: #4A5878">Phones</span>
             <span style="height: 32px; display: flex; align-items: center; padding: 0 10px; color: #4A5878">Laptops</span>
             <span style="height: 32px; display: flex; align-items: center; padding: 0 10px; color: #4A5878">Audio</span>
             <span style="height: 32px; display: flex; align-items: center; padding: 0 10px; color: #4A5878">Gaming</span>
           </div>
-          <div style="flex: 1; min-width: 0; padding: 14px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
+          <div class="ps-grid">
             {
               webCards.map((w) => (
                 <div style="border: 1px solid #E2E8F3; border-radius: 12px; overflow: hidden">
@@ -37,8 +37,8 @@ import { deviceSrc, hero, webCards } from '../data/landing';
           </div>
         </div>
       </div>
-      <div data-reveal="phone3d" style="--i: 2; margin-bottom: -60px">
-        <div style="width: 250px; height: 520px; flex-shrink: 0; box-sizing: border-box; border-radius: 40px; border: 8px solid #0B1220; background: #050A18; overflow: hidden; position: relative; display: flex; flex-direction: column">
+      <div data-reveal="phone3d" class="ps-phone-wrap" style="--i: 2">
+        <div class="ps-phone" style="height: 520px; flex-shrink: 0; box-sizing: border-box; border-radius: 40px; border: 8px solid #0B1220; background: #050A18; overflow: hidden; position: relative; display: flex; flex-direction: column">
           <span style="position: absolute; top: 8px; left: 50%; margin-left: -36px; width: 72px; height: 20px; border-radius: 999px; background: #0B1220"></span>
           <div style="padding: 38px 14px 12px; display: flex; flex-direction: column; gap: 10px; color: #F2F5FF; font-family: Manrope, sans-serif">
             <span style="font-size: 10px; color: #7E8DB5">Good evening</span>
@@ -61,3 +61,96 @@ import { deviceSrc, hero, webCards } from '../data/landing';
     </div>
   </div>
 </section>
+
+<style>
+  .ps-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 88px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 36px;
+  }
+  .ps-panel {
+    border-radius: 28px;
+    background: #eef3ff;
+    padding: 40px 32px 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 28px;
+    align-items: flex-end;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .ps-url {
+    flex: 1;
+    margin: 0 40px;
+    height: 24px;
+    border-radius: 8px;
+    background: #f7f8fb;
+    font: 500 11px 'JetBrains Mono', monospace;
+    color: #5e6b8c;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ps-side {
+    width: 150px;
+    flex-shrink: 0;
+    border-right: 1px solid #e6eaf2;
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .ps-grid {
+    flex: 1;
+    min-width: 0;
+    padding: 14px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .ps-phone-wrap {
+    margin-bottom: -60px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .ps-phone {
+    width: 250px;
+    max-width: 100%;
+  }
+
+  /* Phones: the web mock drops its sidebar and shows two cards per row. */
+  @media (max-width: 600px) {
+    .ps-inner {
+      padding: 64px 24px;
+    }
+    .ps-panel {
+      border-radius: 24px;
+      padding: 24px 16px 0;
+      gap: 24px;
+    }
+    .ps-url {
+      display: block;
+      min-width: 0;
+      margin: 0 12px;
+      padding: 0 8px;
+      font-size: 10px;
+      line-height: 24px;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ps-side {
+      display: none;
+    }
+    .ps-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      padding: 12px;
+      gap: 8px;
+    }
+  }
+</style>

@@ -1,20 +1,203 @@
 ---
 import { site } from '../data/site';
+
+const links = [
+  ['#live', 'Live auctions'],
+  ['#how', 'How it works'],
+  ['#protection', 'Protection'],
+  ['#sell', 'Sell'],
+  ['#faq', 'FAQ'],
+];
 ---
 
-<nav aria-label="Main" style="border-bottom: 1px solid #E6EAF2">
-  <div style="max-width: 1200px; margin: 0 auto; padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px">
-    <a href="/" aria-label="Gadgets Bidding home" style="display: flex; align-items: center; text-decoration: none"><img src="/img/brand/logo-wordmark.svg" alt="Gadgets Bidding" style="height: 37px; width: auto" /></a>
-    <div style="display: flex; flex-wrap: wrap; gap: 28px; font-size: 15px; font-weight: 500">
-      <a href="#live" style="color: #4A5878; text-decoration: none">Live auctions</a>
-      <a href="#how" style="color: #4A5878; text-decoration: none">How it works</a>
-      <a href="#protection" style="color: #4A5878; text-decoration: none">Protection</a>
-      <a href="#sell" style="color: #4A5878; text-decoration: none">Sell</a>
-      <a href="#faq" style="color: #4A5878; text-decoration: none">FAQ</a>
+<nav class="nav" aria-label="Main" data-nav>
+  <div class="bar">
+    <a class="logo" href="/" aria-label="Gadgets Bidding home"><img src="/img/brand/logo-wordmark.svg" alt="Gadgets Bidding" /></a>
+    <div class="links" id="nav-menu">
+      {links.map(([href, label]) => <a href={href}>{label}</a>)}
+      <div class="menu-ctas">
+        <a class="pill outline" href={site.signInUrl}>Sign in</a>
+        <a class="pill primary" href="#get-app">Get the app</a>
+      </div>
     </div>
-    <div style="display: flex; gap: 8px">
-      <a href={site.signInUrl} style="height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid #E6EAF2; display: inline-flex; align-items: center; color: #0B1220; text-decoration: none; font-weight: 600; font-size: 14px">Sign in</a>
-      <a href="#get-app" style="height: 40px; padding: 0 16px; border-radius: 10px; background: #3366FF; display: inline-flex; align-items: center; color: #FFFFFF; text-decoration: none; font-weight: 600; font-size: 14px">Get the app</a>
+    <div class="actions">
+      <a class="pill outline" href={site.signInUrl}>Sign in</a>
+      <a class="pill primary" href="#get-app">Get the app</a>
+      <button type="button" class="toggle" aria-expanded="false" aria-controls="nav-menu" aria-label="Open menu" data-nav-toggle>
+        <svg class="icon-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+        <svg class="icon-close" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
     </div>
   </div>
 </nav>
+
+<style>
+  /* Desktop: the design export's single row. */
+  .nav {
+    border-bottom: 1px solid #e6eaf2;
+  }
+
+  .bar {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 16px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+  }
+
+  .logo img {
+    height: 37px;
+    width: auto;
+  }
+
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 28px;
+    font-size: 15px;
+    font-weight: 500;
+  }
+
+  .links > a {
+    color: #4a5878;
+  }
+
+  .actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .pill {
+    height: 40px;
+    padding: 0 16px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: 14px;
+  }
+
+  .outline {
+    border: 1px solid #e6eaf2;
+    color: #0b1220;
+  }
+
+  .primary {
+    background: #3366ff;
+    color: #ffffff;
+  }
+
+  .menu-ctas,
+  .toggle,
+  .icon-close {
+    display: none;
+  }
+
+  /* Below 900px the links fold into a menu (only with JS; without it they wrap as before). */
+  @media (max-width: 899px) {
+    .logo {
+      min-height: 44px;
+    }
+
+    .pill {
+      height: 44px;
+    }
+
+    :global(.js) .toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border: 1px solid #e6eaf2;
+      border-radius: 10px;
+      background: #ffffff;
+      color: #0b1220;
+      cursor: pointer;
+    }
+
+    :global(.js) .links {
+      display: none;
+      order: 3;
+      flex-basis: 100%;
+      flex-direction: column;
+      gap: 0;
+      font-size: 16px;
+    }
+
+    :global(.js) .nav.open .links {
+      display: flex;
+      animation: gv-in 250ms ease-out;
+    }
+
+    :global(.js) .links > a {
+      display: flex;
+      align-items: center;
+      min-height: 48px;
+      border-top: 1px solid #e6eaf2;
+    }
+
+    :global(.js) .nav.open .icon-open {
+      display: none;
+    }
+
+    :global(.js) .nav.open .icon-close {
+      display: block;
+    }
+  }
+
+  /* Phones: only the logo and menu button stay in the bar; Sign in / Get the app move into the menu. */
+  @media (max-width: 599px) {
+    :global(.js) .actions .pill {
+      display: none;
+    }
+
+    :global(.js) .menu-ctas {
+      display: flex;
+      gap: 8px;
+      padding-top: 16px;
+      border-top: 1px solid #e6eaf2;
+    }
+
+    :global(.js) .menu-ctas .pill {
+      flex: 1 1 0;
+      height: 48px;
+      font-size: 16px;
+    }
+  }
+</style>
+
+<script>
+  const nav = document.querySelector<HTMLElement>('[data-nav]');
+  const toggle = nav?.querySelector<HTMLButtonElement>('[data-nav-toggle]');
+
+  if (nav && toggle) {
+    const setOpen = (open: boolean) => {
+      nav.classList.toggle('open', open);
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    };
+
+    toggle.addEventListener('click', () => setOpen(!nav.classList.contains('open')));
+    nav.querySelectorAll('#nav-menu a').forEach((a) => a.addEventListener('click', () => setOpen(false)));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && nav.classList.contains('open')) {
+        setOpen(false);
+        toggle.focus();
+      }
+    });
+    window.matchMedia('(min-width: 900px)').addEventListener('change', (e) => {
+      if (e.matches) setOpen(false);
+    });
+  }
+</script>

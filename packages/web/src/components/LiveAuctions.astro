@@ -6,7 +6,7 @@ const initial = categories[0].name;
 ---
 
 <section id="live" style="border-bottom: 1px solid #E6EAF2" data-live>
-  <div style="max-width: 1200px; margin: 0 auto; padding: 88px 24px; display: flex; flex-direction: column; gap: 36px">
+  <div class="la-inner">
     <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 20px">
       <div data-reveal style="display: flex; flex-direction: column; gap: 14px">
         <span style="font: 500 12px 'JetBrains Mono', monospace; letter-spacing: 0.14em; color: #5E6B8C">01 · LIVE AUCTIONS</span>
@@ -15,15 +15,15 @@ const initial = categories[0].name;
       <p data-reveal="right" style="--i: 1; margin: 0; max-width: 380px; font-size: 16px; line-height: 1.6; color: #4A5878">Pick a category to see what's closing soon. Bids in the final minute add time, so nobody gets sniped.</p>
     </div>
 
-    <div data-reveal="zoom" style="border-radius: 24px; background: #EEF3FF; padding: 20px; display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
-      <div style="flex: 999 1 560px; min-width: 0; background: #FFFFFF; border: 1px solid #E2E8F3; border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 16px">
+    <div data-reveal="zoom" class="la-panel">
+      <div class="la-results">
         <label style="display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid #E2E8F3">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5E6B8C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
           <input data-search aria-label="Search auctions" placeholder="Search iPhone 15, PS5, MacBook…" style="flex: 1; border: 0; outline: none; background: transparent; font: 500 15px Manrope, sans-serif; color: #0B1220" />
         </label>
-        <div style="display: flex; justify-content: space-between; align-items: baseline">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 12px">
           <span data-cat-title style="font-family: 'Sora', sans-serif; font-size: 18px; font-weight: 500">{initial} ending soon</span>
-          <span data-cat-count style="font-size: 13px; color: #5E6B8C">{categories[0].live} live</span>
+          <span data-cat-count style="flex-shrink: 0; font-size: 13px; color: #5E6B8C">{categories[0].live} live</span>
         </div>
         <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px">
           {
@@ -53,7 +53,7 @@ const initial = categories[0].name;
         <p data-empty hidden style="margin: 0; padding: 12px 0; font-size: 15px; color: #4A5878">No live auctions match that search.</p>
       </div>
 
-      <nav data-reveal="right" aria-label="Categories" style="--i: 2; flex: 1 1 260px; background: #FFFFFF; border: 1px solid #E2E8F3; border-radius: 18px; overflow: hidden; display: flex; flex-direction: column">
+      <nav data-reveal="right" aria-label="Categories" class="la-cats" style="--i: 2">
         {
           categories.map((k) => (
             <button type="button" data-cat={k.name} data-live-count={k.live} aria-pressed={String(k.name === initial)} style={catStyle(k.name === initial)}>
@@ -66,6 +66,67 @@ const initial = categories[0].name;
     </div>
   </div>
 </section>
+
+<style>
+  .la-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 88px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 36px;
+  }
+  .la-panel {
+    border-radius: 24px;
+    background: #eef3ff;
+    padding: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    align-items: flex-start;
+  }
+  .la-results {
+    flex: 999 1 560px;
+    min-width: 0;
+    background: #ffffff;
+    border: 1px solid #e2e8f3;
+    border-radius: 18px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .la-cats {
+    flex: 1 1 260px;
+    background: #ffffff;
+    border: 1px solid #e2e8f3;
+    border-radius: 18px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Once the categories no longer fit beside the results, list them first: pick, then browse. */
+  @media (max-width: 940px) {
+    .la-cats {
+      order: -1;
+    }
+  }
+
+  @media (max-width: 600px) {
+    .la-inner {
+      padding: 64px 24px;
+    }
+    .la-panel {
+      padding: 12px;
+      gap: 12px;
+      border-radius: 20px;
+    }
+    .la-results {
+      padding: 14px;
+    }
+  }
+</style>
 
 <script>
   import { catStyle } from '../data/landing';

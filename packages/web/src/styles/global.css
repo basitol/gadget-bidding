@@ -298,6 +298,13 @@ p {
   }
 }
 
+/* Small phones: stacked buttons share one width instead of ragged rows. */
+@media (max-width: 480px) {
+  .ctas > .btn {
+    flex: 1 1 100%;
+  }
+}
+
 /* Entrance used by the design export (new bid rows, selected category description) */
 .gv-in {
   animation: gv-in 250ms ease-out;

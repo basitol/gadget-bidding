@@ -169,7 +169,9 @@ export function startMotion() {
   if (back && front) {
     const st = { trigger: '.get-app', start: 'top 80%', end: 'bottom 60%', scrub: 0.8 };
     gsap.fromTo(back, { rotationY: 0, rotation: 0, x: 60, transformPerspective: 1000 }, { rotationY: 18, rotation: -6, x: 0, ease: 'none', scrollTrigger: st });
-    gsap.fromTo(front, { rotationY: 0, rotation: 0, x: -60, transformPerspective: 1000 }, { rotationY: -14, rotation: 4, x: 0, ease: 'none', scrollTrigger: { ...st } });
+    // On phones the back one is hidden; the front one then stays centred instead of sliding in from the left.
+    const alone = getComputedStyle(back).display === 'none';
+    gsap.fromTo(front, { rotationY: 0, rotation: 0, x: alone ? 0 : -60, transformPerspective: 1000 }, { rotationY: -14, rotation: 4, x: 0, ease: 'none', scrollTrigger: { ...st } });
   }
 
   // Fonts and images change heights; re-measure once everything is in.
