@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { User } from '../types';
-import { authService } from '../services';
+import { authService, socketService } from '../services';
 import { unregisterPush } from '../services/pushNotifications';
 import { useWatchStore } from './watchStore';
 import { AppInterfaceType, validateInterfaceAccess } from '../utils/roles';
@@ -216,6 +216,8 @@ export const useAuthStore = create<AuthState>(set => ({
       useWatchStore.getState().clear();
       await authService.logout();
     } finally {
+      // The next account must not inherit this one's live connection.
+      socketService.disconnect();
       set({
         user: null,
         interfaceType: null,

@@ -507,10 +507,13 @@ export const riderOptions = async (sellerId: string, orderId: string, now = new 
     ...(user ? [{ name: user.fullName, phone: user.phoneNumber, role: 'owner' as const }] : []),
     ...staff.map(s => ({ name: s.fullName, phone: s.phone, role: 'staff' as const })),
   ]
-    .map(c => ({
+    // Only numbers a Lagos rider can call; the seller can type another on the screen.
+    .map(c => ({ ...c, local: localPhone(c.phone) }))
+    .filter((c): c is typeof c & { local: string } => !!c.local)
+    .map(({ local, ...c }) => ({
       ...c,
-      phone: localPhone(c.phone) ?? c.phone,
-      label: `${c.name.split(' ')[0]} · ${spacedPhone(c.phone)}`,
+      phone: local,
+      label: `${c.name.split(' ')[0]} · ${spacedPhone(local)}`,
     }))
     .filter((c, i, all) => all.findIndex(x => x.phone === c.phone) === i);
   const rider = readRider(o.riderPickup);

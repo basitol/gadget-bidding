@@ -90,7 +90,8 @@ export const HELP_ARTICLES: HelpArticle[] = [
     body: [
       "When you win, you have 24 hours to pay. We remind you when there are 6 hours left.",
       "If time runs out, the gadget is offered to the next highest bidder and it counts as a missed payment. The ₦1,000 held when you bid is kept.",
-      '3 missed payments in 90 days pauses bidding for 30 days. You can still sign in, pay for orders and use the rest of the app.',
+      'To bid again, pay a ₦5,000 fee from your wallet (one for each missed payment). You can pay it from Account in a few taps.',
+      '3 missed payments in 90 days also pause bidding for 30 days. You can still sign in, pay for orders and use the rest of the app.',
     ],
     note: 'Each missed payment shows in My orders, with what happened next.',
   },

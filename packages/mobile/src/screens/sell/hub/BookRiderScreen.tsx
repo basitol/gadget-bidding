@@ -11,6 +11,7 @@ import {
   FooterBar,
 } from '../../../components/glass';
 import { BottomSheet } from '../../../components/motion';
+import { Field, TextField } from '../../../components/auth/GlassAuthKit';
 import { fonts } from '../../../constants';
 import { LoadingScreen } from '../store/shared';
 import { IconImage, Label, Note } from '../onboarding/kit';
@@ -32,6 +33,9 @@ export const BookRiderScreen: React.FC<{ navigation: any; route: { params?: { or
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const [slot, setSlot] = useState<string | null>(null);
   const [contact, setContact] = useState<number>(0);
+  // "Someone else": a name and Nigerian mobile number typed here (e.g. the shop's own line).
+  const [other, setOther] = useState({ name: '', phone: '' });
+  const [phoneTouched, setPhoneTouched] = useState(false);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -74,7 +78,15 @@ export const BookRiderScreen: React.FC<{ navigation: any; route: { params?: { or
     );
   }
 
-  const who = options.contacts[contact] ?? null;
+  const someoneElse = contact >= options.contacts.length;
+  // Same rule as the server and Store details: 0803…, +234 803…, 234803… or 803….
+  const otherPhone = other.phone.replace(/[\s-]/g, '');
+  const otherOk = other.name.trim().length > 1 && /^(\+?234|0)[789][01]\d{8}$/.test(otherPhone);
+  const who = someoneElse
+    ? otherOk
+      ? { name: other.name.trim(), phone: other.phone.trim(), label: `${other.name.trim().split(' ')[0]} · ${other.phone.trim()}` }
+      : null
+    : (options.contacts[contact] ?? null);
   const ready = !!slot && !!who && !!options.pickup_from;
 
   const book = async () => {
@@ -140,14 +152,42 @@ export const BookRiderScreen: React.FC<{ navigation: any; route: { params?: { or
         <Text style={[hs.question, styles.ask]}>Who should the rider ask for?</Text>
         <Pressable
           onPress={() => setPicking(true)}
-          disabled={options.contacts.length < 2}
           style={({ pressed }) => [styles.field, pressed && hs.pressed]}
           accessibilityRole="button"
-          accessibilityLabel={`Rider asks for ${who?.label ?? 'nobody yet'}. Change`}
+          accessibilityLabel={`Rider asks for ${someoneElse ? 'someone else' : (who?.label ?? 'nobody yet')}. Change`}
         >
-          <Text style={styles.fieldText}>{who?.label ?? 'Add someone in Store staff'}</Text>
-          {options.contacts.length > 1 ? <Ionicons name="chevron-down" size={18} color={G.faint} /> : null}
+          <Text style={styles.fieldText}>{someoneElse ? 'Someone else' : (who?.label ?? 'Someone else')}</Text>
+          <Ionicons name="chevron-down" size={18} color={G.faint} />
         </Pressable>
+        {someoneElse ? (
+          <View style={[styles.other, hs.gap]}>
+            <Field label="Their name">
+              <TextField
+                value={other.name}
+                onChangeText={v => setOther(o => ({ ...o, name: v }))}
+                placeholder="Who will hand it over"
+                autoCapitalize="words"
+                maxLength={60}
+                accessibilityLabel="Name the rider should ask for"
+              />
+            </Field>
+            <Field
+              label="Their phone"
+              error={phoneTouched && other.phone && !/^(\+?234|0)[789][01]\d{8}$/.test(otherPhone) ? 'Enter a Nigerian mobile number, like 0803 000 4521.' : undefined}
+            >
+              <TextField
+                value={other.phone}
+                onChangeText={v => setOther(o => ({ ...o, phone: v }))}
+                onBlur={() => setPhoneTouched(true)}
+                placeholder="0803 000 4521"
+                keyboardType="phone-pad"
+                textContentType="telephoneNumber"
+                maxLength={20}
+                accessibilityLabel="Phone number the rider should call"
+              />
+            </Field>
+          </View>
+        ) : null}
 
         <GlassCard style={[hs.rows, hs.gap]}>
           <KeyRow k="Pickup to hub" v={naira(options.fee)} />
@@ -173,6 +213,15 @@ export const BookRiderScreen: React.FC<{ navigation: any; route: { params?: { or
               }}
             />
           ))}
+          <RadioCard
+            on={someoneElse}
+            title="Someone else"
+            sub="Type their name and number"
+            onPress={() => {
+              setContact(options.contacts.length);
+              setPicking(false);
+            }}
+          />
         </View>
       </BottomSheet>
     </GlassScreen>
@@ -181,6 +230,7 @@ export const BookRiderScreen: React.FC<{ navigation: any; route: { params?: { or
 
 const styles = StyleSheet.create({
   options: { gap: 10 },
+  other: { gap: 12 },
   storeTile: {
     width: 44,
     height: 44,

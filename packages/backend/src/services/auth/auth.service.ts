@@ -23,6 +23,8 @@ import {
 import * as socialAuth from './socialAuth.service';
 import { readTotpStore, verifyTotp, writeTotpStore } from './totp';
 import { forgetTrustedDevices, hashDeviceId, isTrustedDevice, trustDevice } from './trustedDevices';
+import { clearBackupCodes, looksLikeBackupCode, useBackupCode } from './backupCodes';
+import type { ClientInfo } from './sessions';
 import logger from '../../utils/logger';
 
 export const USER_SELECT: {
@@ -91,7 +93,9 @@ export const toPublicUser = (user: Record<string, any>): User =>
  */
 export async function issueTokensForUser(
   user: Record<string, any>,
-  db: Pick<typeof prisma, 'refreshToken'> = prisma
+  db: Pick<typeof prisma, 'refreshToken'> = prisma,
+  /** The browser or phone signing in, for "Where you're signed in". */
+  client?: ClientInfo
 ) {
   const tokenPayload = {
     user_id: user.id,
@@ -100,7 +104,9 @@ export async function issueTokensForUser(
     full_name: user.fullName,
   };
 
-  const access_token = generateAccessToken(tokenPayload);
+  // The session's id goes in the access token, so signing out a device ends it straight away.
+  const sid = randomUUID();
+  const access_token = generateAccessToken({ ...tokenPayload, sid });
   const refresh_token = generateRefreshToken(tokenPayload);
 
   const expiresAt = new Date();
@@ -108,9 +114,12 @@ export async function issueTokensForUser(
 
   await db.refreshToken.create({
     data: {
+      id: sid,
       userId: user.id,
       token: refresh_token,
       expiresAt,
+      lastUsedAt: new Date(),
+      ...(client && (client.ip || client.user_agent) ? { deviceInfo: { ...client } } : {}),
     },
   });
 
@@ -311,7 +320,7 @@ export const verifyOTP = async (data: OTPVerification): Promise<AuthTokens> => {
  * Login user with an email address or phone number
  */
 export const loginUser = async (
-  data: UserLogin & { device_id?: string; device_label?: string }
+  data: UserLogin & { device_id?: string; device_label?: string; client?: ClientInfo }
 ): Promise<AuthTokens> => {
   const identifier = data.identifier.trim();
 
@@ -339,6 +348,11 @@ export const loginUser = async (
 
   if (!isPasswordValid) {
     throw new Error('Invalid email/phone number or password');
+  }
+
+  // Taken off the team in Settings › Team.
+  if (user.role === 'admin' && user.teamRemovedAt) {
+    throw new Error("You're no longer on the Gadgets Bidding team. Ask a Super admin to invite you again.");
   }
 
   // Switched off. Team members see who paused them, when and why.
@@ -380,7 +394,7 @@ export const loginUser = async (
     }
   }
 
-  const { access_token, refresh_token } = await issueTokensForUser(user);
+  const { access_token, refresh_token } = await issueTokensForUser(user, prisma, data.client);
 
   logger.info(`User logged in: ${user.id} (${user.phoneNumber})`);
 
@@ -534,6 +548,7 @@ export const completeTwoFactorLogin = async (data: {
   account_type?: 'buyer' | 'seller';
   device_id?: string;
   device_label?: string;
+  client?: ClientInfo;
 }): Promise<AuthTokens> => {
   const v = await prisma.userVerification.findFirst({
     where: { id: data.verification_id, verificationType: TWO_FACTOR, ...LOGIN_ROWS },
@@ -553,7 +568,13 @@ export const completeTwoFactorLogin = async (data: {
   }
   if (challenge.method !== method) throw new Error(SIGN_IN_EXPIRED);
 
-  if (method === 'totp') {
+  if (looksLikeBackupCode(data.otp)) {
+    // A backup code instead of the app (Settings › My account makes them). Each works once.
+    if (!(await useBackupCode(user.id, data.otp))) {
+      throw new Error("That backup code didn't work. It may have been used already. Try another one.");
+    }
+    logger.info(`User ${user.id} signed in with a backup code`);
+  } else if (method === 'totp') {
     const store = readTotpStore(user.totpSecret);
     const step = verifyTotp(store.s!, data.otp, { afterStep: store.ls });
     if (step === null) {
@@ -582,7 +603,7 @@ export const completeTwoFactorLogin = async (data: {
     await trustDevice(user.id, challenge.deviceHash, data.device_label?.trim().slice(0, 100) || challenge.label);
   }
 
-  const { access_token, refresh_token } = await issueTokensForUser(user);
+  const { access_token, refresh_token } = await issueTokensForUser(user, prisma, data.client);
   logger.info(`User logged in with 2-step (${method}): ${user.id}`);
   return { access_token, refresh_token, user: toPublicUser(user) };
 };
@@ -605,10 +626,13 @@ export const setTwoFactor = async (userId: string, enabled: boolean, password: s
       data: {
         twoFactorEnabled: enabled,
         twoFactorMethod: next,
+        ...(enabled && was !== next ? { twoFactorEnabledAt: new Date() } : {}),
+        ...(enabled ? {} : { twoFactorEnabledAt: null }),
         ...(reset ? { totpSecret: null, twoFactorPhone: null } : {}),
       },
     }),
     ...(reset ? [forgetTrustedDevices(userId)] : []),
+    ...(enabled ? [] : [clearBackupCodes(userId)]),
   ]);
   return { two_factor_enabled: enabled, two_factor_method: next };
 };
@@ -641,13 +665,17 @@ export const refreshAccessToken = async (
 
   const user = tokenRecord.user;
 
-  // Generate new access token
+  // Generate new access token (for the same session)
   const access_token = generateAccessToken({
     user_id: user.id,
     phone_number: user.phoneNumber,
     role: normalizeUserRole(user.role),
     full_name: user.fullName,
+    sid: tokenRecord.id,
   });
+  prisma.refreshToken
+    .update({ where: { id: tokenRecord.id }, data: { lastUsedAt: new Date() } })
+    .catch(() => {});
 
   return { access_token, refresh_token: refreshToken };
 };

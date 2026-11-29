@@ -248,7 +248,7 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
   return (
     <SafeAreaView
       style={[styles.container, { backgroundColor: colors.background }]}
-      edges={['top']}
+      edges={['top', 'left', 'right']}
     >
       <View style={styles.header}>
         <TouchableOpacity

@@ -256,7 +256,7 @@ export const SignUpFlowScreen: React.FC<Props> = ({ navigation }) => {
       <View style={styles.root}>
         <StatusBar style="dark" />
         <Image source={require('../../../assets/backgrounds/glass-bg.jpg')} style={styles.bg} />
-        <SafeAreaView style={styles.safe} edges={['top']}>
+        <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
           <View style={styles.welcome}>
             <PopIn>
               <View style={styles.bellTile}>
@@ -321,7 +321,7 @@ export const SignUpFlowScreen: React.FC<Props> = ({ navigation }) => {
     <View style={styles.root}>
       <StatusBar style="dark" />
       <Image source={require('../../../assets/backgrounds/glass-bg.jpg')} style={styles.bg} />
-      <SafeAreaView style={styles.safe} edges={['top']}>
+      <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
         <KeyboardAvoidingView style={styles.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.header}>
             <Pressable

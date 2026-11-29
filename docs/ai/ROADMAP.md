@@ -9,12 +9,26 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | # | Task | Status | Done when |
 | --- | --- | --- | --- |
 | 1 | Finish seller hub (mobile screens) and verify listing-manage / hub / listing-pause (backend committed in `fab1297`) | doing | Hub screens registered in `screens/sell/hub`; migrations apply on a clean DB (`pnpm db:validate:empty`); manage and hub flows walked on a device. |
-| 2 | Decide missed-payment window: 90 days (code) vs 365 days (decision) | needs decision | One value in `MISSED_PAYMENT_LOOKBACK_DAYS`, comment, DECISIONS.md and app copy agree. |
+| 2 | Missed-payment rules: ₦1,000 kept + ₦5,000 fee to bid again + 3 misses in 90 days → 30-day pause | done | Built and tested; app, terms, help and landing copy match. |
 | 3 | Round kobo conversions in `paystack.service.ts` (l.43, l.209) | done | All `* 100` wrapped in `Math.round`; wallet funding + order payment verified in Paystack sandbox. |
 | 4 | Fix the 2 backend lint errors | done | `pnpm --filter @gadget-bidding/backend lint` exits 0. |
 | 5 | Add a `type-check` script to `packages/mobile` | done | `pnpm -r type-check` covers mobile. |
 
-## Next — correctness risks (from BUGS.md)
+## Next — from the 2026-11-28 reviews (see BUGS.md › Open)
+
+| # | Task | Status | Done when |
+| --- | --- | --- | --- |
+| 20 | Social login: same 2-step challenge as password login; fail closed when Google/Apple client IDs are unset | todo (auth files: coordinate with the session reworking auth) | Social sign-in on a 2-step account asks for the code; missing client IDs refuse sign-in. |
+| 21 | Failed-attempt limit on every 6-digit code | todo (same) | 5 wrong codes delete the code; tested. |
+| 22 | Re-authenticate for email/phone change, 2-step change, account delete | todo (same) | Each asks for the password (and code when 2-step is on). |
+| 23 | Price-scaled deposit (incl. buy-now) and account linking | needs decision | Owner signs off the proposal doc. |
+| 24 | Case window + clawback when refunding after payout; refund to original method | needs decision | Refund after payout creates a SellerCharge; no wallet refunds for card payers. |
+| 25 | Idempotency keys on money POSTs (withdraw, pay, fund, bid) | todo | A replayed request never charges or pays twice. |
+| 26 | DB pool: one pool, acquire timeout, no `process.exit` on idle errors; stagger the admin overview queries | todo | No P2028 under the load test. |
+| 27 | Stop requiring Redis until a second instance needs it | todo | Backend starts and `/api/v1/health` is 200 with no Redis. |
+| 28 | Load test (k6) on staging: browsing, hot auction, mass ending, admin polling | todo | p95 targets in the performance review met. |
+
+## Earlier — correctness risks
 
 | # | Task | Status | Done when |
 | --- | --- | --- | --- |

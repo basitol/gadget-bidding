@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { adminApi, type AttentionItem } from '@/api';
 import { AttentionTable, SectionCard } from '@/components/attention';
+import { TablePager, usePageOf } from '@/components/TablePager';
 import { ErrorAlert, PageHeader } from '@/components/shared';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
@@ -38,6 +39,7 @@ export function TasksPage() {
   }, []);
 
   const shown = useMemo(() => (items ?? []).filter(i => filter === 'all' || i.kind === filter), [items, filter]);
+  const pager = usePageOf(shown, 20, filter);
   const countOf = (k: string) => (items ?? []).filter(i => k === 'all' || i.kind === k).length;
 
   return (
@@ -70,7 +72,10 @@ export function TasksPage() {
         {items === null ? (
           error ? <p className="px-6 py-8 text-[15px] text-slate">Tasks didn't load. Refresh the page to try again.</p> : <Skeleton className="m-6 h-40" />
         ) : shown.length ? (
-          <AttentionTable items={shown} now={now} />
+          <>
+            <AttentionTable items={pager.rows!} now={now} />
+            <TablePager pager={pager} />
+          </>
         ) : (
           <p className="px-6 py-8 text-[15px] text-slate">Nothing waiting here. This queue is clear.</p>
         )}

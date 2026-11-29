@@ -4,6 +4,8 @@ import { auctionService, socketService } from '../services';
 
 // Store unsubscribe functions outside of zustand state
 const socketUnsubscribers: Map<string, (() => void)[]> = new Map();
+/** How many screens are watching each auction live. */
+const subscriberCounts = new Map<string, number>();
 
 interface AuctionState {
   auctions: Auction[];
@@ -203,17 +205,24 @@ export const useAuctionStore = create<AuctionState>((set, get) => ({
   },
 
   subscribeToAuction: auctionId => {
-    // First, clean up any existing subscriptions for this auction
-    const existingUnsubs = socketUnsubscribers.get(auctionId);
-    if (existingUnsubs) {
-      existingUnsubs.forEach(unsub => unsub());
-      socketUnsubscribers.delete(auctionId);
-    }
+    // Several screens can watch one auction (Auction → Place bid → back). Count them so the
+    // first sets up the live listeners and only the last one to leave tears them down.
+    const watchers = (subscriberCounts.get(auctionId) ?? 0) + 1;
+    subscriberCounts.set(auctionId, watchers);
+    if (watchers > 1 && socketUnsubscribers.has(auctionId)) return;
 
-    // Join the auction room
+    // Join the auction room (the socket re-joins it by itself after reconnects)
     socketService.joinAuction(auctionId);
 
     const unsubscribers: (() => void)[] = [];
+
+    // Back online after a drop: bids may have landed meanwhile, so reload what's on screen.
+    const unsubReconnected = socketService.on('reconnected', () => {
+      if (get().currentAuction?.id !== auctionId) return; // only the auction on screen
+      get().fetchAuction(auctionId);
+      get().fetchAuctionBids(auctionId);
+    });
+    unsubscribers.push(unsubReconnected);
 
     // Listen for new bids
     const unsubNewBid = socketService.on(
@@ -282,6 +291,13 @@ export const useAuctionStore = create<AuctionState>((set, get) => ({
   },
 
   unsubscribeFromAuction: auctionId => {
+    const watchers = (subscriberCounts.get(auctionId) ?? 1) - 1;
+    if (watchers > 0) {
+      subscriberCounts.set(auctionId, watchers);
+      return; // another screen still shows this auction live
+    }
+    subscriberCounts.delete(auctionId);
+
     // Clean up listeners
     const unsubs = socketUnsubscribers.get(auctionId);
     if (unsubs) {

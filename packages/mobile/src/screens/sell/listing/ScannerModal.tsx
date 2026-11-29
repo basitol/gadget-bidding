@@ -77,7 +77,7 @@ export const ScannerModal: React.FC<{
             }}
           />
         ) : null}
-        <SafeAreaView style={s.overlay} edges={['top', 'bottom']}>
+        <SafeAreaView style={s.overlay} edges={['top', 'bottom', 'left', 'right']}>
           <View style={s.top}>
             <Pressable onPress={onClose} style={s.close} hitSlop={8} accessibilityRole="button" accessibilityLabel="Close scanner">
               <Ionicons name="close" size={22} color="#FFFFFF" />

@@ -5,3 +5,4 @@ export * from './gadgetSpecs';
 export * from './mediaUrl';
 export * from './deviceProfiles';
 export * from './sellerPolicy';
+export * from './adminPermissions';

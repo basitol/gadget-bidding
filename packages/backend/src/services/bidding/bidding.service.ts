@@ -43,6 +43,70 @@ export const lockAuction = async (tx: Prisma.TransactionClient, auctionId: strin
   await tx.$queryRaw`SELECT id FROM auctions WHERE id = ${auctionId}::uuid FOR UPDATE`;
 };
 
+/**
+ * Why this account can't bid or buy right now. The app reads `code` (BIDDING_FEE_DUE and
+ * BIDDING_PAUSED open the Account screen, where the fee can be paid).
+ */
+export class BiddingBlockedError extends Error {
+  constructor(
+    message: string,
+    public code: 'ACCOUNT_SUSPENDED' | 'STAFF_CANNOT_BID' | 'BIDDING_PAUSED' | 'BIDDING_FEE_DUE',
+    public data: Record<string, unknown> = {}
+  ) {
+    super(message);
+    this.name = 'BiddingBlockedError';
+  }
+}
+
+/** Unpaid ₦5,000 fees after missed payments (see missedPayment.service payFees). */
+export const feeDueFor = async (
+  client: { missedPayment: Pick<Prisma.TransactionClient['missedPayment'], 'aggregate'> },
+  userId: string
+) => {
+  const due = await client.missedPayment.aggregate({
+    where: { userId, feeAmount: { gt: 0 }, feePaidAt: null },
+    _sum: { feeAmount: true },
+  });
+  return toNumber(due._sum.feeAmount);
+};
+
+/**
+ * Who may bid or buy now (placeBid and buyNow, so REST, socket and auto-bids all agree):
+ * active accounts that aren't store staff, aren't in a missed-payment pause, and owe no fee.
+ */
+const assertCanBid = async (tx: Prisma.TransactionClient, bidderId: string, now: Date) => {
+  const bidder = await tx.user.findUnique({
+    where: { id: bidderId },
+    select: { biddingPausedUntil: true, role: true, isActive: true },
+  });
+  // A socket opened before a suspension stays connected, so check here too.
+  if (!bidder || bidder.isActive === false) {
+    throw new BiddingBlockedError('This account is suspended. Please contact support.', 'ACCOUNT_SUSPENDED');
+  }
+  // Store staff accounts can't bid (it would let a store bid up its own listings).
+  if (bidder.role === 'staff') {
+    throw new BiddingBlockedError("Store staff accounts can't bid.", 'STAFF_CANNOT_BID');
+  }
+  // 3 missed payments in the lookback window pause bidding for a while.
+  if (bidder.biddingPausedUntil && bidder.biddingPausedUntil > now) {
+    const until = bidder.biddingPausedUntil.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Africa/Lagos' });
+    throw new BiddingBlockedError(
+      `Bidding is paused on your account until ${until} because of missed payments.`,
+      'BIDDING_PAUSED',
+      { until: bidder.biddingPausedUntil.toISOString() }
+    );
+  }
+  // Every missed payment carries a fee that must be paid before bidding again.
+  const feeDue = await feeDueFor(tx, bidderId);
+  if (feeDue > 0) {
+    throw new BiddingBlockedError(
+      `You missed a payment deadline. Pay the ₦${feeDue.toLocaleString()} fee to bid again.`,
+      'BIDDING_FEE_DUE',
+      { fee_due: feeDue }
+    );
+  }
+};
+
 /** endAuction found the end time moved (a late bid extended it): leave it for a later tick. */
 export class AuctionNotDueError extends Error {
   constructor(auctionId: string) {
@@ -90,23 +154,7 @@ export const placeBid = async (
       throw new Error('You cannot bid on your own auction');
     }
 
-    // After repeated missed payments, bidding pauses for a while.
-    const bidder = await tx.user.findUnique({
-      where: { id: bidderId },
-      select: { biddingPausedUntil: true, role: true, isActive: true },
-    });
-    // A socket opened before a suspension stays connected, so check here too.
-    if (!bidder || bidder.isActive === false) {
-      throw new Error('This account is suspended. Please contact support.');
-    }
-    // Store staff accounts can't bid (it would let a store bid up its own listings).
-    if (bidder?.role === 'staff') {
-      throw new Error("Store staff accounts can't bid.");
-    }
-    if (bidder?.biddingPausedUntil && bidder.biddingPausedUntil > now) {
-      const until = bidder.biddingPausedUntil.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Africa/Lagos' });
-      throw new Error(`Bidding is paused on your account until ${until} because of missed payments.`);
-    }
+    await assertCanBid(tx, bidderId, now);
 
     // Validate bid amount
     const currentPrice = toNumber(auction.currentPrice);
@@ -164,6 +212,10 @@ export const placeBid = async (
     }
     */
 
+    // Lock the bidder's wallet too (always after the auction lock): bids on different auctions
+    // fired at once would otherwise each see the same free ₦1,000 and stack holds past the balance.
+    await tx.$queryRaw`SELECT id FROM wallets WHERE user_id = ${bidderId}::uuid FOR UPDATE`;
+
     // Get wallet with held amounts
     const wallet = await tx.wallet.findUnique({
       where: { userId: bidderId },
@@ -177,6 +229,9 @@ export const placeBid = async (
 
     if (!wallet) {
       throw new Error('Wallet not found');
+    }
+    if (wallet.isLocked) {
+      throw new Error('Your wallet is locked. Contact support from Help.');
     }
 
     const balance = toNumber(wallet.balance);
@@ -296,6 +351,8 @@ export const buyNow = async <T = undefined>(
   return prisma.$transaction(async tx => {
     await assertBiddingOpen(tx);
     await lockAuction(tx, auctionId);
+    // Same rules as bidding: no suspended, staff, paused or fee-owing buyers.
+    await assertCanBid(tx, buyerId, new Date());
 
     // Get auction with gadget
     const auction = await tx.auction.findUnique({

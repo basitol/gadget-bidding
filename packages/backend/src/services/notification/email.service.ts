@@ -336,3 +336,39 @@ export const buildRestoredEmail = (i: {
 };
 
 export const sendBuiltEmail = (to: string, e: BuiltEmail) => sendEmail({ to, subject: e.subject, html: e.html });
+
+/* ---------------- Team invite (Settings › Invite) ---------------- */
+
+/**
+ * "Abdulbasit invited you to the Gadgets Bidding team". The dashboard shows this in Invite › Email preview
+ * (with "#" for the link) before it's sent.
+ */
+export const buildTeamInviteEmail = (i: {
+  inviter: string;
+  role: string;
+  /** What the role can manage, in plain words: ["Record checklist results and pass or fail orders"]. */
+  can: string[];
+  link: string;
+  hours: number;
+}): BuiltEmail => {
+  const button = `
+    <a href="${escapeHtml(i.link)}" style="display:inline-block;background:#4F7BFF;color:#FFFFFF;text-decoration:none;font-size:15px;font-weight:600;padding:12px 22px;border-radius:10px;margin:4px 0 20px;">Accept invite</a>`;
+  const list = i.can.length
+    ? `<ul style="color:${SLATE};font-size:14px;line-height:1.6;margin:0 0 20px;padding-left:20px;">${i.can
+        .map(c => `<li>${escapeHtml(c)}</li>`)
+        .join('')}</ul>`
+    : '';
+  const lead = `${i.inviter} added you as ${i.role}. You'll set a password and 2-step sign-in, then you're in.`;
+  return {
+    subject: `${i.inviter} invited you to the Gadgets Bidding team`,
+    summary: lead,
+    html: emailShell(
+      "Hi there, you're invited",
+      para(`${escapeHtml(i.inviter)} added you to the Gadgets Bidding team as <b>${escapeHtml(i.role)}</b>. You'll set a password and 2-step sign-in, then you're in.`) +
+        (list ? para(`As ${escapeHtml(i.role)} you can:`).replace('margin:0 0 16px', 'margin:0 0 8px') + list : '') +
+        button +
+        para(`The link works for ${i.hours} hours, and only for this email address.`),
+      `You're getting this because ${escapeHtml(i.inviter)} invited this email to the Gadgets Bidding team. If you weren't expecting it, ignore this email.`
+    ),
+  };
+};

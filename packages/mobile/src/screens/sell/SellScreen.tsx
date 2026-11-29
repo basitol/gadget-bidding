@@ -48,7 +48,7 @@ export const SellScreen: React.FC<SellScreenProps> = ({ navigation }) => {
 
   if (!isSeller) {
     return (
-      <SafeAreaView style={styles.container} edges={['top']}>
+      <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
         <View style={styles.restrictedContainer}>
           <View style={styles.restrictedIconWrap}>
             <Ionicons name="lock-closed-outline" size={40} color={colors.primary} />
@@ -69,7 +69,7 @@ export const SellScreen: React.FC<SellScreenProps> = ({ navigation }) => {
   }
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <ScrollView
         showsVerticalScrollIndicator={false}
         refreshControl={

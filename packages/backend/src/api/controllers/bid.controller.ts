@@ -15,6 +15,11 @@ import * as autoBidService from '../../services/buyer/autobid.service';
 import { isGateError } from '../../services/app/appConfig.service';
 import { sendGateError } from '../middlewares/appGate.middleware';
 
+/** 403 with a code the app acts on (BIDDING_FEE_DUE / BIDDING_PAUSED open the Account screen). */
+const sendBlocked = (res: Response, error: InstanceType<typeof biddingService.BiddingBlockedError>) => {
+  res.status(403).json({ success: false, code: error.code, error: error.message, data: error.data });
+};
+
 /**
  * Place a bid on an auction
  * POST /api/v1/bids
@@ -69,6 +74,7 @@ export const placeBid = async (req: Request, res: Response) => {
   } catch (error: any) {
     // Maintenance started between the route check and the bid: same screen as the route gate.
     if (isGateError(error)) return sendGateError(res, error);
+    if (error instanceof biddingService.BiddingBlockedError) return sendBlocked(res, error);
     logger.error('Place bid error:', error);
     auditService.recordBidFailed(
       req,
@@ -136,6 +142,7 @@ export const buyNow = async (req: Request, res: Response) => {
     );
   } catch (error: any) {
     if (isGateError(error)) return sendGateError(res, error);
+    if (error instanceof biddingService.BiddingBlockedError) return sendBlocked(res, error);
     logger.error('Buy now error:', error);
     auditService.recordBidFailed(
       req,

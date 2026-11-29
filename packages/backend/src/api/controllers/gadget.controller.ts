@@ -23,10 +23,19 @@ function canViewGadget(
   return gadget.seller_id === user.user_id;
 }
 
-/** The hidden lowest price (reserve) is for the seller and our team only. */
+/**
+ * The hidden lowest price (reserve), photos and bidder notes our team hasn't checked yet, and
+ * rejection reasons are for the seller and our team only.
+ */
 const forViewer = <T extends Record<string, any>>(gadget: T, user?: { user_id: string; role: string }): T => {
   if (user && (user.role === 'admin' || gadget.seller_id === user.user_id)) return gadget;
-  const { auction_reserve_price: _reserve, ...rest } = gadget;
+  const {
+    auction_reserve_price: _reserve,
+    pending_images: _pendingImages,
+    bidder_note_pending: _pendingNote,
+    rejection_reason: _rejection,
+    ...rest
+  } = gadget;
   return rest as unknown as T;
 };
 
@@ -95,10 +104,14 @@ export const getGadgetById = async (req: Request, res: Response) => {
  */
 export const getGadgets = async (req: Request, res: Response) => {
   try {
+    // Public list: only listings anyone may see. In-review and rejected listings never show here
+    // (sellers see their own through /seller/listings).
+    const requested = req.query.status as string | undefined;
+    const publicStatus = requested && (PUBLIC_GADGET_STATUSES as readonly string[]).includes(requested) ? requested : undefined;
     const filters = {
       category_id: req.query.category_id as string,
-      status: req.query.status as any,
-      statuses: req.query.status
+      status: publicStatus as any,
+      statuses: publicStatus
         ? undefined
         : ([...PUBLIC_GADGET_STATUSES] as any),
       seller_id: req.query.seller_id as string,

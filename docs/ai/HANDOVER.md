@@ -2,31 +2,40 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-29_
 
 ## Where things are
 
 - **Branch:** `feat/buyer-app-revamp`. Pushed to `origin` through `2ebdf48`. Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).
-- **Uncommitted:** the correctness fixes listed under "Just finished" (not yet committed), plus another session's in-progress seller hub screens.
-- **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages (mobile included now); backend lint clean; payment E2E harness 10/10 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied, including `20261128200000_order_update_notify`.
+- **Uncommitted:** the work under "Just finished", the admin Settings/roles work below, and seller hub screens. Commit them separately.
+- **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261128210000_missed_payment_fee`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
 ## In progress (another session)
 
 Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.ts`, admin `lib/hubApi.ts`, `BackofficePage`). Backend hub routes are wired. Check `git status` before editing these files.
 
-## Just finished (uncommitted)
+## Just finished (uncommitted, 2026-11-28)
 
-- **Bidding:** `lockAuction()` row lock in `placeBid`, `buyNow`, `endAuction`; `endAuction` skips auctions a late bid extended (`AuctionNotDueError`); `placeBid` refuses inactive accounts.
-- **Buy-now:** order created inside the buy-now transaction (`buyNow(…, afterBid)` + `createOrderFromAuctionInTx`).
-- **Holds:** `releaseHold(bidId, tx)`; `endAuction` releases losers' holds in its own transaction.
-- **Payments:** all naira→kobo conversions rounded.
-- **Sockets:** handshake checks the account is active; socket bids run the app-version gate; admins join an `admins` room.
-- **Admin live updates:** migration `20261128200000_order_update_notify` (trigger → `pg_notify`) + `services/socket/orderUpdates.ts` (LISTEN → `order:updated` to admins).
-- **Tooling/docs:** backend lint fixed; mobile `type-check` script; `bull` / `crypto` and dead `migrate:*` scripts removed; payment E2E harness updated to current rules with 4 new checks; `README.md`, `SETUP.md`, `docs/launch-checklist.md` refreshed.
+- **₦5,000 fee after a missed payment** (owner's rule): migration `20261128210000_missed_payment_fee`, `assertCanBid` in `placeBid`/`buyNow`, `POST /me/missed-payments/fee` (wallet, locked, once), Account screen pay button, all copy (app, terms, help, landing).
+- **Money fixes from the review:** order row lock on every payment/expiry path, extra or late charges refunded and reported, wallet lock in `placeBid`, expiry idempotent, job ticks can't overlap.
+- **Security fixes:** public gadget list limited to public statuses, auction create/relist gated by `requireSellerKyb`, case evidence URLs restricted, bank-name lookup rate limited.
+- **Realtime:** mobile socket rewritten (single socket, fresh token per reconnect, backoff, rooms re-joined, foreground reconnect, polling fallback); distinct server handshake errors; offline ping uses `/healthz` with backoff.
+- **Tests:** payment E2E harness at 15 checks, all passing. Proposal doc for a price-scaled deposit (Claude Docs).
+- Earlier today (committed): auction locks, atomic buy-now, live `order:updated`, docs.
+
+## Just finished: admin Settings, team roles (uncommitted, 2026-11-28)
+
+- Pasted Settings board built: `/settings/team` (stats, Active/Invited/Suspended), `/settings/team/:id` (Access/Activity/Sign-ins; sign out everywhere, reset 2-step, suspend, remove), `/settings/invite` (role picker, role summary, real email preview), `/settings/roles` (role cards, None/View/Manage per area, create/delete role, Members, Approvals), `/settings/account` (profile, password, authenticator + backup codes, devices). `/invite/:token` accepts invites. App versions/maintenance moved to Fees & rules. Old `/admins` redirects to Team.
+- Backend: migration `20261128220000_admin_team_roles` (applied locally; existing admins → Super admin), `services/admin/permissions.ts` (route → area, enforced in `adminOnly`), `team.service.ts`, `adminTeam.routes.ts`, `auth/backupCodes.ts`, `auth/sessions.ts`; access tokens carry `sid`. See DECISIONS › Admin.
+- Checked in the browser with a real Hub staff account made through the invite flow (removed afterwards): nav and pages hidden, API refuses money/team/KYB/audit/settings, backup-code sign-in, sign out everywhere ends the session at once, removed member can't sign in.
+- **Heads-up:** money pages (payouts, payments) now need 2-step on. Current local admins have it off, so they'll see "Turn on 2-step sign-in" until they set up an authenticator in My account.
+- Authenticator set-up shows a QR code (`qrcode` added to admin-dashboard with approval; checked it decodes to the right `otpauth://` link).
+- Every admin table now pages (see DECISIONS › Admin, "Every admin table pages"). `GET /admin/team/:id/sign-ins` now returns only `{ sessions }`; the history moved to `/sign-ins/history?page=`. Checked in the browser: activity 2 pages, buyer orders 11–17, seller listings 3 pages in status order, Tasks paging + reset on filter.
+- Not done: Overview still shows money totals to every role; "Where" is the IP (no geo lookup); `pages/UsersPage.tsx` is now unused.
 
 ## Next up
 
-See [ROADMAP.md](ROADMAP.md). Waiting on the owner for the "needs decision" rows (missed-payment window, review targets, live payouts, buyer withdrawals, SDK upgrade, OTA) and the OK to delete the root `app.json`/`eas.json`. Engineering next: test `runDuePayouts`, add jest unit tests, multi-instance readiness.
+Open review findings are in BUGS.md › Open and ROADMAP #20–28. Auth findings (#20–22) sit in files another session is reworking (`auth.service`, `twoFactor`, `jwt`, `auth.middleware`).
 
 ## Gotchas for the next session
 

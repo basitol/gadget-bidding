@@ -12,6 +12,7 @@ import { liftExpiredRestrictions } from '../services/admin/people.service';
 import * as payoutsService from '../services/seller/payouts.service';
 
 let auctionJobInterval: NodeJS.Timeout | null = null;
+let tickRunning = false;
 
 /**
  * Process expired auctions
@@ -324,27 +325,41 @@ export const startAuctionJob = (): void => {
 
   logger.info('Starting auction processing job...');
 
-  // Run immediately on start
-  processExpiredAuctions();
-  activateScheduledAuctions();
-  expirePendingOrders();
+  // One tick at a time: a slow tick (many auctions ending at once) must not overlap the next,
+  // or the same orders get expired, reminded and offered twice.
+  const tick = async () => {
+    if (tickRunning) {
+      logger.warn('Auction job: previous tick still running, skipping this one');
+      return;
+    }
+    tickRunning = true;
+    const started = Date.now();
+    try {
+      await processExpiredAuctions();
+      await activateScheduledAuctions();
+      await expirePendingOrders();
+      await notifyAuctionsEndingSoon();
+      await remindUnpaidOrders();
+      await orderService.expireSecondChanceOffers().catch(err => logger.error('Second-chance expiry failed:', err));
+      await orderService.autoConfirmDeliveries().catch(err => logger.error('Auto-confirm deliveries failed:', err));
+      await notifySavedSearchMatches();
+      await storeService.notifyFollowersOfNewListings().catch(err => logger.error('Store follower alerts failed:', err));
+      await buyerAlerts.remindConfirmDelivery().catch(err => logger.error('Confirm-delivery reminders failed:', err));
+      await runSellerPayouts();
+      // Suspensions and listing pauses that ran their 7 or 30 days end by themselves.
+      await liftExpiredRestrictions().catch(err => logger.error('Lifting expired restrictions failed:', err));
+    } catch (err) {
+      logger.error('Auction job tick failed:', err);
+    } finally {
+      tickRunning = false;
+      const took = Date.now() - started;
+      if (took > 20_000) logger.warn(`Auction job tick took ${Math.round(took / 1000)}s`);
+    }
+  };
 
-  // Then run every 30 seconds
-  auctionJobInterval = setInterval(async () => {
-    await processExpiredAuctions();
-    await activateScheduledAuctions();
-    await expirePendingOrders();
-    await notifyAuctionsEndingSoon();
-    await remindUnpaidOrders();
-    await orderService.expireSecondChanceOffers().catch(err => logger.error('Second-chance expiry failed:', err));
-    await orderService.autoConfirmDeliveries().catch(err => logger.error('Auto-confirm deliveries failed:', err));
-    await notifySavedSearchMatches();
-    await storeService.notifyFollowersOfNewListings().catch(err => logger.error('Store follower alerts failed:', err));
-    await buyerAlerts.remindConfirmDelivery().catch(err => logger.error('Confirm-delivery reminders failed:', err));
-    await runSellerPayouts();
-    // Suspensions and listing pauses that ran their 7 or 30 days end by themselves.
-    await liftExpiredRestrictions().catch(err => logger.error('Lifting expired restrictions failed:', err));
-  }, 30000); // 30 seconds
+  // Run immediately on start, then every 30 seconds
+  void tick();
+  auctionJobInterval = setInterval(() => void tick(), 30000);
 
   logger.info('Auction processing job started');
 };

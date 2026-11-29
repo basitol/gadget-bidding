@@ -396,7 +396,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
   }
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <ScrollView
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -715,7 +715,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
         animationType="slide"
         onRequestClose={closePaymentWebView}
       >
-        <SafeAreaView style={styles.webViewContainer} edges={['top']}>
+        <SafeAreaView style={styles.webViewContainer} edges={['top', 'left', 'right']}>
           <View style={styles.paymentHeader}>
             <TouchableOpacity onPress={closePaymentWebView} style={styles.backButton}>
               <Ionicons name="chevron-back" size={20} color={colors.text} />
@@ -754,7 +754,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
         animationType="slide"
         onRequestClose={closePaymentWebView}
       >
-        <SafeAreaView style={styles.webViewContainer} edges={['top']}>
+        <SafeAreaView style={styles.webViewContainer} edges={['top', 'left', 'right']}>
           <View style={styles.paymentHeader}>
             <TouchableOpacity
               onPress={closePaymentWebView}

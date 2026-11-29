@@ -8,13 +8,14 @@ import logger from '../../utils/logger';
 import * as people from '../../services/admin/people.service';
 import { liftAutomaticPause, ListingPauseError } from '../../services/seller/listingPause.service';
 import { recordAuditEventSafe } from '../../services/audit/audit.service';
+import { Page, Paged, pageFrom, sendPage } from '../../services/admin/paging';
 
 /**
  * Users (admin), mounted at /api/v1/admin:
  *   GET  /people/stats
  *   GET  /people?tab=buyers|sellers|suspended&search=&page=
- *   GET  /people/buyers/:id  (+ /orders, /bids, /disputes)
- *   GET  /people/sellers/:id (+ /listings, /payouts)
+ *   GET  /people/buyers/:id  (+ /orders, /bids, /disputes, 10 a page: ?page=)
+ *   GET  /people/sellers/:id (+ /listings, /payouts, 10 a page: ?page=)
  *   GET  /people/:id/notes · POST /people/:id/notes { body }
  *   GET  /people/:id/restriction-preview?kind=suspend|pause_listings
  *   GET  /people/:id/email-preview?kind=suspend|pause_listings|restore&reason=&duration=
@@ -28,21 +29,39 @@ import { recordAuditEventSafe } from '../../services/audit/audit.service';
 const router: Router = Router();
 router.use(authenticate, adminOnly);
 
+const fail = (res: Response, error: any) => {
+  if (error instanceof people.PeopleError) return sendError(res, error.message, error.status);
+  logger.error('Admin people error:', error);
+  sendError(res, 'That didn’t work. Try again.', 500);
+};
+
 const run =
   (fn: (req: Request) => Promise<unknown>, message?: string) =>
   async (req: Request, res: Response) => {
     try {
       sendSuccess(res, await fn(req), message);
     } catch (error: any) {
-      if (error instanceof people.PeopleError) return sendError(res, error.message, error.status);
-      logger.error('Admin people error:', error);
-      sendError(res, 'That didn’t work. Try again.', 500);
+      fail(res, error);
+    }
+  };
+
+/** The tables on a person's page, 10 rows at a time: `?page=`, answered as `{ data, pagination }`. */
+const DETAIL_LIMIT = 10;
+const paged =
+  (fn: (req: Request, p: Page) => Promise<Paged<unknown>>) =>
+  async (req: Request, res: Response) => {
+    try {
+      const p = pageFrom(req, DETAIL_LIMIT);
+      sendPage(res, p, await fn(req, p));
+    } catch (error: any) {
+      fail(res, error);
     }
   };
 
 const admin = (req: Request) => req.user!.user_id;
 const id = param('id').isUUID().withMessage('That link isn’t right.');
 const LIMIT = 20;
+const pageQuery = query('page').optional().isInt({ min: 1, max: 10_000 }).withMessage('That page doesn’t exist.');
 
 router.get('/people/stats', run(req => people.peopleStats(admin(req))));
 
@@ -71,12 +90,12 @@ router.get(
 );
 
 router.get('/people/buyers/:id', [id], handleValidationErrors, run(req => people.buyerDetail(req.params.id as string)));
-router.get('/people/buyers/:id/orders', [id], handleValidationErrors, run(req => people.buyerOrders(req.params.id as string)));
-router.get('/people/buyers/:id/bids', [id], handleValidationErrors, run(req => people.buyerBids(req.params.id as string)));
-router.get('/people/buyers/:id/disputes', [id], handleValidationErrors, run(req => people.buyerDisputes(req.params.id as string)));
+router.get('/people/buyers/:id/orders', [id, pageQuery], handleValidationErrors, paged((req, p) => people.buyerOrders(req.params.id as string, p)));
+router.get('/people/buyers/:id/bids', [id, pageQuery], handleValidationErrors, paged((req, p) => people.buyerBids(req.params.id as string, p)));
+router.get('/people/buyers/:id/disputes', [id, pageQuery], handleValidationErrors, paged((req, p) => people.buyerDisputes(req.params.id as string, p)));
 router.get('/people/sellers/:id', [id], handleValidationErrors, run(req => people.sellerDetail(req.params.id as string)));
-router.get('/people/sellers/:id/listings', [id], handleValidationErrors, run(req => people.sellerListings(req.params.id as string)));
-router.get('/people/sellers/:id/payouts', [id], handleValidationErrors, run(req => people.sellerPayouts(req.params.id as string)));
+router.get('/people/sellers/:id/listings', [id, pageQuery], handleValidationErrors, paged((req, p) => people.sellerListings(req.params.id as string, p)));
+router.get('/people/sellers/:id/payouts', [id, pageQuery], handleValidationErrors, paged((req, p) => people.sellerPayouts(req.params.id as string, p)));
 
 router.get('/people/:id/notes', [id], handleValidationErrors, run(req => people.listNotes(req.params.id as string)));
 router.post(

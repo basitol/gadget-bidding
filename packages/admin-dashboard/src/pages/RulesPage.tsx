@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { adminApi, type RuleRow } from '@/api';
+import { AppControls } from '@/components/AppControls';
 import { SectionCard } from '@/components/attention';
 import { Icon3d } from '@/components/shell/Icon3d';
 import { ErrorAlert, PageHeader } from '@/components/shared';
@@ -48,7 +49,7 @@ export function RulesPage() {
     <div>
       <PageHeader
         title="Fees & rules"
-        description="What buyers and sellers are charged and the deadlines the apps enforce. These come from the server settings; changing one needs a deploy."
+        description="What buyers and sellers are charged and the deadlines the apps enforce (these need a deploy to change), then app versions and maintenance."
         path="/rules"
       />
       <ErrorAlert>{error}</ErrorAlert>
@@ -63,6 +64,8 @@ export function RulesPage() {
           <SectionCard icon={<Icon3d name="shield" size={26} />} title="Team review targets">
             <Rows rows={data.review_targets} />
           </SectionCard>
+          <h2 className="mt-4 text-[13px] font-medium uppercase tracking-[0.04em] text-slate">The app</h2>
+          <AppControls />
         </div>
       ) : !error ? (
         <Skeleton className="h-80 rounded-[24px]" />

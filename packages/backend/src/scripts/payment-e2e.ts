@@ -6,9 +6,11 @@ import * as orderService from '../services/order/order.service';
 import * as walletService from '../services/wallet/wallet.service';
 import * as paystackService from '../services/payment/paystack.service';
 import * as biddingService from '../services/bidding/bidding.service';
+import * as missedPaymentService from '../services/buyer/missedPayment.service';
 import { Client } from 'pg';
 import {
   BID_COMMITMENT_AMOUNT,
+  BID_DEFAULT_PENALTY_AMOUNT,
   BID_PAYMENT_DEADLINE_HOURS,
 } from '@gadget-bidding/shared';
 
@@ -679,6 +681,169 @@ const testMissedPaymentSecondChance = async () => {
   }, 'Missed bid payment risk flag was not created');
 };
 
+/**
+ * ₦5,000 fee after a missed payment (owner's rule): bidding is refused until it's paid from the
+ * wallet; paying needs enough available money; two taps at once pay once; then bidding works.
+ */
+const testMissedPaymentFee = async () => {
+  const fixture = await createOrderFixture(1001, {
+    buyerBalance: BID_COMMITMENT_AMOUNT,
+    totalAmount: 80000,
+    createdAt: new Date(Date.now() - (BID_PAYMENT_DEADLINE_HOURS + 1) * 60 * 60 * 1000),
+  });
+  await orderService.expirePendingOrders();
+
+  const missed = await prisma.missedPayment.findFirstOrThrow({ where: { userId: fixture.buyer.id } });
+  assert(toNumber(missed.feeAmount) === BID_DEFAULT_PENALTY_AMOUNT, 'Missed payment has no ₦5,000 fee');
+  assert(!missed.feePaidAt, 'Fee should start unpaid');
+
+  const { auctionId } = await createLiveAuction(1002);
+  let blockedCode = '';
+  try {
+    await biddingService.placeBid(fixture.buyer.id, { auction_id: auctionId, amount: 10500 });
+  } catch (error) {
+    if (error instanceof biddingService.BiddingBlockedError) blockedCode = error.code;
+  }
+  assert(blockedCode === 'BIDDING_FEE_DUE', `Bid with an unpaid fee was not refused (got "${blockedCode}")`);
+
+  // Commitment already taken, wallet at ₦0: paying must fail and change nothing.
+  let shortCode = '';
+  try {
+    await missedPaymentService.payFees(fixture.buyer.id);
+  } catch (error) {
+    if (error instanceof missedPaymentService.MissedPaymentFeeError) shortCode = error.code || '';
+  }
+  assert(shortCode === 'INSUFFICIENT_FUNDS', 'Fee payment without enough money was not refused');
+
+  await prisma.wallet.update({ where: { id: fixture.buyer.walletId }, data: { balance: 8000 } });
+  const [first, second] = await Promise.all([
+    missedPaymentService.payFees(fixture.buyer.id),
+    missedPaymentService.payFees(fixture.buyer.id),
+  ]);
+  assert(
+    first.paid + second.paid === BID_DEFAULT_PENALTY_AMOUNT,
+    `Two simultaneous fee payments charged ${first.paid + second.paid}, expected ${BID_DEFAULT_PENALTY_AMOUNT}`
+  );
+  assert(
+    (await walletBalance(fixture.buyer.id)) === 8000 - BID_DEFAULT_PENALTY_AMOUNT,
+    'Wallet was not debited exactly once for the fee'
+  );
+  const feeRows = await prisma.walletTransaction.count({
+    where: { walletId: fixture.buyer.walletId, transactionType: 'fee', amount: BID_DEFAULT_PENALTY_AMOUNT },
+  });
+  assert(feeRows === 1, 'Fee ledger row missing or duplicated');
+  const paidRow = await prisma.missedPayment.findUniqueOrThrow({ where: { id: missed.id } });
+  assert(Boolean(paidRow.feePaidAt && paidRow.feeReference), 'Missed payment not marked as fee paid');
+
+  await biddingService.placeBid(fixture.buyer.id, { auction_id: auctionId, amount: 10500 });
+};
+
+/** Paystack refunds are stubbed here (never call the real API from tests); this records them. */
+const stubbedRefunds: string[] = [];
+(paystackService as any).refundTransaction = async (reference: string) => {
+  stubbedRefunds.push(reference);
+  return { id: `e2e-${stubbedRefunds.length}`, status: 'pending' };
+};
+
+const orderPaymentRow = (userId: string, orderId: string, orderNumber: string, amount: number, reference: string) =>
+  prisma.paymentTransaction.create({
+    data: {
+      userId,
+      paymentGateway: 'paystack',
+      gatewayReference: reference,
+      amount,
+      currency: 'NGN',
+      status: 'pending',
+      metadata: { purpose: 'order_payment', order_id: orderId, order_number: orderNumber },
+    },
+  });
+
+/**
+ * Two charges for one order (double tap on a saved card, or card + bank transfer both
+ * completed, even at the same moment): the order is paid once and the extra charge is refunded.
+ */
+const testDoublePaymentIsRefunded = async () => {
+  const fixture = await createOrderFixture(1101, { buyerBalance: 1000, totalAmount: 120000 });
+  const a = unique('double-a');
+  const b = unique('double-b');
+  await orderPaymentRow(fixture.buyer.id, fixture.orderId, fixture.orderNumber, fixture.totalAmount, a);
+  await orderPaymentRow(fixture.buyer.id, fixture.orderId, fixture.orderNumber, fixture.totalAmount, b);
+  const before = stubbedRefunds.length;
+
+  await Promise.all([
+    orderService.processOrderPayment(fixture.orderId, a, fixture.totalAmount, { reference: a, status: 'success' }),
+    orderService.processOrderPayment(fixture.orderId, b, fixture.totalAmount, { reference: b, status: 'success' }),
+  ]);
+  // Webhook retry of both: nothing more happens.
+  await orderService.processOrderPayment(fixture.orderId, a, fixture.totalAmount, { reference: a, status: 'success' });
+  await orderService.processOrderPayment(fixture.orderId, b, fixture.totalAmount, { reference: b, status: 'success' });
+
+  const order = await prisma.order.findUniqueOrThrow({ where: { id: fixture.orderId } });
+  assert(order.paymentStatus === 'paid', 'Order not paid after two charges');
+  const refunded = stubbedRefunds.slice(before);
+  assert(refunded.length === 1, `Expected exactly one refund for the extra charge, got ${refunded.length}`);
+  const orphan = await prisma.paymentTransaction.findFirstOrThrow({ where: { gatewayReference: refunded[0] } });
+  const meta = orphan.metadata as Record<string, unknown>;
+  assert(meta.orphaned === 'order_already_paid', `Extra charge not marked orphaned (${String(meta.orphaned)})`);
+  assert(Boolean(meta.orphan_refund), 'Orphan refund result not recorded');
+};
+
+/** A charge that lands after the order moved to the next bidder is refunded, not applied. */
+const testLatePaymentAfterReassignIsRefunded = async () => {
+  const fixture = await createOrderFixture(1201, {
+    buyerBalance: BID_COMMITMENT_AMOUNT,
+    totalAmount: 90000,
+    secondBidAmount: 85000,
+    createdAt: new Date(Date.now() - (BID_PAYMENT_DEADLINE_HOURS + 1) * 60 * 60 * 1000),
+  });
+  const late = unique('late');
+  await orderPaymentRow(fixture.buyer.id, fixture.orderId, fixture.orderNumber, fixture.totalAmount, late);
+  await orderService.expirePendingOrders();
+  const before = stubbedRefunds.length;
+
+  await orderService.processOrderPayment(fixture.orderId, late, fixture.totalAmount, { reference: late, status: 'success' });
+
+  const order = await prisma.order.findUniqueOrThrow({ where: { id: fixture.orderId } });
+  assert(order.buyerId === fixture.secondBuyer!.id, 'Order should belong to the second bidder');
+  assert(order.paymentStatus === 'pending', "Late payment from the old buyer settled the new buyer's order");
+  assert(
+    stubbedRefunds.length === before + 1 && stubbedRefunds[before] === late,
+    'Late payment from the old buyer was not refunded'
+  );
+};
+
+/** ₦1,000 in the wallet, bids fired at several auctions at once: only one hold is possible. */
+const testParallelBidsCannotOverHold = async () => {
+  const bidder = await createUser('bidder', 13001, BID_COMMITMENT_AMOUNT);
+  const auctions = await Promise.all([1301, 1302, 1303, 1304].map(n => createLiveAuction(n)));
+  const results = await Promise.allSettled(
+    auctions.map(a => biddingService.placeBid(bidder.id, { auction_id: a.auctionId, amount: 10500 }))
+  );
+  const ok = results.filter(r => r.status === 'fulfilled').length;
+  const holds = await prisma.bidHold.count({ where: { walletId: bidder.walletId, status: 'held' } });
+  assert(ok === 1 && holds === 1, `₦1,000 wallet got ${ok} bids and ${holds} holds; expected 1 and 1`);
+};
+
+/** Two expiry runs at once (overlapping ticks, two instances): one miss, one forfeit, one offer. */
+const testOverlappingExpiryRunsOnce = async () => {
+  const fixture = await createOrderFixture(1401, {
+    buyerBalance: BID_COMMITMENT_AMOUNT,
+    totalAmount: 70000,
+    secondBidAmount: 65000,
+    createdAt: new Date(Date.now() - (BID_PAYMENT_DEADLINE_HOURS + 1) * 60 * 60 * 1000),
+  });
+  await Promise.all([orderService.expirePendingOrders(), orderService.expirePendingOrders()]);
+
+  const [missed, kept, order] = await Promise.all([
+    prisma.missedPayment.count({ where: { userId: fixture.buyer.id } }),
+    prisma.walletTransaction.count({ where: { walletId: fixture.buyer.walletId, transactionType: 'fee' } }),
+    prisma.order.findUniqueOrThrow({ where: { id: fixture.orderId } }),
+  ]);
+  assert(missed === 1, `Overlapping expiry recorded ${missed} missed payments`);
+  assert(kept === 1, `Overlapping expiry kept the commitment ${kept} times`);
+  assert(order.buyerId === fixture.secondBuyer!.id, 'Offer did not go to the second bidder');
+};
+
 /** A live auction with a buy-now price, ready for bids. */
 const createLiveAuction = async (
   suffix: number,
@@ -882,6 +1047,11 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Buy-now order is atomic', testBuyNowIsAtomic],
   ['Auction end releases losers’ holds atomically', testEndAuctionReleasesHolds],
   ['Order changes notify admins on commit only', testOrderUpdateNotifies],
+  ['₦5,000 fee blocks bidding until paid once from the wallet', testMissedPaymentFee],
+  ['Two charges for one order: paid once, extra refunded', testDoublePaymentIsRefunded],
+  ['Late payment after reassignment is refunded', testLatePaymentAfterReassignIsRefunded],
+  ['Parallel bids cannot hold more than the wallet has', testParallelBidsCannotOverHold],
+  ['Overlapping expiry runs act once', testOverlappingExpiryRunsOnce],
 ];
 
 const run = async () => {
