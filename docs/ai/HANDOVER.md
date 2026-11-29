@@ -6,7 +6,7 @@ _Last updated: 2026-11-29_
 
 ## Where things are
 
-- **Branch:** `feat/buyer-app-revamp`. Pushed to `origin`: `c4d4e52` (admin roles, missed-payment fee, money/realtime fixes — one commit), then the landing responsive commit; PR basitol/gadget-bidding#2 open against `main`. Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).
+- **Branch:** `feat/buyer-app-revamp`. Pushed to `origin`: `c4d4e52` (admin roles, missed-payment fee, money/realtime fixes — one commit), then the landing responsive commit `cd95b42`; both merged into `main` (PRs basitol/gadget-bidding#2 and basitol/gadget-bidding#3). Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).
 - **Uncommitted:** nothing from these sessions. `.claude/launch.json` has a `web` entry (port 4321) for the landing dev server.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261128210000_missed_payment_fee`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
@@ -14,7 +14,13 @@ _Last updated: 2026-11-29_
 
 Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.ts`, admin `lib/hubApi.ts`, `BackofficePage`). Backend hub routes are wired. Check `git status` before editing these files.
 
-## Just finished: landing page responsive (committed, 2026-11-29)
+## Just finished: landing app screenshots + smoother motion (committed, 2026-11-29)
+
+- The phone mocks in "The product" and "Get the app" are now real app screenshots (`public/img/app/*.webp`, shown by `AppScreen.astro`); `Phone`, `PhoneBrowse`, `PhoneOrder` and `Gadget` components deleted. Screenshots were taken with temporary demo auctions, deleted afterwards; the seed SQL is in the session notes folder (see DECISIONS › Platform).
+- `scripts/motion.ts` rewritten in gopaddi.com's style: reveals play once on entry, headings un-blur word by word, cards rise in a row, panels open from a rounded clip, screenshots float. `motion.css`: shorter fallback moves, new card rise, 4px hover lift on auction and quote cards.
+- Checked in headless Chrome at 320/375/768/1440: every reveal settles (opacity 1, no blur or clip left), no horizontal scroll, heading boxes identical with and without the word split, hover lift works, reduced motion shows everything at once. `pnpm type-check` (web) and ESLint on `motion.ts` pass. Not checked on a real phone.
+
+## Earlier: landing page responsive (committed, 2026-11-29)
 
 - `packages/web` now works at 320/375/768: mobile menu in `Nav.astro` (below 900px), smaller hero type and full-width CTAs on phones, the hero bid card fits at 320, Guarantees 2×2 on tablet / stacked on phones, How it works 2 + full-width third step on tablet, the web mock in ProductShowcase drops its sidebar on phones, Live auctions shows categories first when stacked, 44px touch targets (nav, hero bid, footer links), 64px phone section spacing everywhere. `motion.ts`: the lone Get-the-app phone no longer slides in from off-centre on phones. See DECISIONS › Platform.
 - Checked: no element past the viewport at 320/375/768; desktop element boxes, colours and type identical at 1024/1280/1440; `pnpm type-check` (web) and ESLint on `motion.ts` pass. Prettier already failed on `motion.ts` / `global.css` before this change.
