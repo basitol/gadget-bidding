@@ -20,6 +20,16 @@
         "dev"
       ],
       "port": 3000
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--filter",
+        "@gadget-bidding/web",
+        "dev"
+      ],
+      "port": 4321
     }
   ]
 }

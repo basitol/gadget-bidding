@@ -3,10 +3,10 @@ import { guarantees, iconSrc } from '../data/landing';
 ---
 
 <section aria-label="Guarantees" style="border-bottom: 1px solid #E6EAF2">
-  <div style="max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
+  <div class="g-grid">
     {
       guarantees.map((g, i) => (
-        <div data-reveal style={`--i: ${i}; padding: 22px 24px; border-right: 1px solid #E6EAF2; display: flex; align-items: center; gap: 14px`}>
+        <div data-reveal class="g-cell" style={`--i: ${i}`}>
           <span style="flex-shrink: 0"><img src={iconSrc(g.kind)} alt="" width="44" height="44" /></span>
           <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 700; font-size: 15px">{g.title}</span><span style="font-size: 13px; color: #5E6B8C">{g.sub}</span></span>
         </div>
@@ -14,3 +14,45 @@ import { guarantees, iconSrc } from '../data/landing';
     }
   </div>
 </section>
+
+<style>
+  .g-grid {
+    max-width: 1200px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  }
+  .g-cell {
+    padding: 22px 24px;
+    border-right: 1px solid #e6eaf2;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  /* Tablet: 2 × 2 instead of 3 + 1. */
+  @media (max-width: 959px) {
+    .g-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .g-cell:nth-child(2n) {
+      border-right: 0;
+    }
+    .g-cell:nth-child(n + 3) {
+      border-top: 1px solid #e6eaf2;
+    }
+  }
+
+  /* Phones: one per row, lines between instead of beside. */
+  @media (max-width: 560px) {
+    .g-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .g-cell {
+      border-right: 0;
+    }
+    .g-cell + .g-cell {
+      border-top: 1px solid #e6eaf2;
+    }
+  }
+</style>
