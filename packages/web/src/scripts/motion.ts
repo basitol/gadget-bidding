@@ -18,8 +18,8 @@ const FROM: Record<string, From> = {
   up: { y: 32 },
   left: { x: -40 },
   right: { x: 40 },
-  zoom: { y: 48 }, // big panels; also open from a clip (below)
-  rise: { y: 72 }, // "Get the app" stage; also clipped
+  zoom: { y: 24, scale: 0.98 }, // big panels; also open upwards from a clip (below)
+  rise: { y: 40, scale: 0.98 }, // "Get the app" stage; also clipped
   lid: { y: 24 }, // ProductShowcase browser window
   phone3d: { y: 120, scale: 0.94 }, // ProductShowcase phone
 };
@@ -106,6 +106,11 @@ export function startMotion() {
   // Hand the reveals over from CSS to GSAP in this same task, so nothing flashes.
   document.documentElement.classList.add('gsap');
 
+  // The two pinned sections set their own heights first, so every trigger below measures
+  // the page as it really is.
+  startRail();
+  startLiveStory();
+
   // ---------- Blocks: play once as they come into view ----------
   reveals.forEach(el => {
     const variant = el.dataset.reveal || 'up';
@@ -122,7 +127,7 @@ export function startMotion() {
     };
     if (CLIPPED.has(variant)) {
       const r = radiusOf(el);
-      from.clipPath = `inset(7% 5% 7% 5% round ${r})`;
+      from.clipPath = `inset(100% 0% 0% 0% round ${r})`;
       to.clipPath = `inset(0% 0% 0% 0% round ${r})`;
       to.clearProps = 'clipPath';
     }
@@ -297,6 +302,54 @@ export function startMotion() {
     );
   });
 
+  // ---------- Product phone: app cards burst out of it, then float ----------
+  const phoneWrap = document.querySelector<HTMLElement>('.ps-phone-wrap');
+  const pops = gsap.utils.toArray<HTMLElement>('.ps-pops [data-pop]');
+  if (phoneWrap && pops.length) {
+    gsap.set(pops, { opacity: 0 });
+    ScrollTrigger.create({
+      trigger: phoneWrap,
+      start: 'top 75%',
+      once: true,
+      onEnter: () => {
+        const pr = phoneWrap.getBoundingClientRect();
+        const cx = pr.left + pr.width / 2;
+        const cy = pr.top + Math.min(pr.height, 460) / 2;
+        pops.forEach((pop, k) => {
+          if (getComputedStyle(pop).display === 'none') return;
+          const r = pop.getBoundingClientRect();
+          gsap.fromTo(
+            pop,
+            {
+              opacity: 0,
+              scale: 0.4,
+              x: cx - (r.left + r.width / 2),
+              y: cy - (r.top + r.height / 2),
+            },
+            {
+              opacity: 1,
+              scale: 1,
+              x: 0,
+              y: 0,
+              duration: 1,
+              ease: 'back.out(1.4)',
+              delay: 0.55 + k * 0.12,
+              onComplete: () => {
+                gsap.to(pop, {
+                  y: k % 2 ? 5 : -5,
+                  duration: 2.4 + k * 0.3,
+                  ease: 'sine.inOut',
+                  yoyo: true,
+                  repeat: -1,
+                });
+              },
+            }
+          );
+        });
+      },
+    });
+  }
+
   // ---------- App screenshots: rise in, then float ----------
   const float = (el: Element, y: number, delay: number) =>
     gsap.to(el, {
@@ -349,4 +402,159 @@ export function startMotion() {
 
   // Fonts and images change heights; re-measure once everything is in.
   window.addEventListener('load', () => ScrollTrigger.refresh());
+}
+
+// ---------- "Why bid here": the section pins and the card row slides sideways ----------
+function startRail() {
+  const rail = document.querySelector<HTMLElement>('[data-rail]');
+  const track = rail?.querySelector<HTMLElement>('[data-rail-track]');
+  if (!rail || !track) return;
+
+  // Below 1100px the row doesn't fit: the section pins and the row slides sideways as you
+  // scroll. Desktop shows all the cards in a grid instead, so none are ever cut off.
+  gsap.matchMedia().add('(max-width: 1099px)', () => {
+    rail.classList.add('is-pinned');
+    const distance = () =>
+      Math.max(0, track.scrollWidth - document.documentElement.clientWidth);
+    const size = () => {
+      rail.style.height = `${window.innerHeight + distance()}px`;
+    };
+    size();
+    ScrollTrigger.addEventListener('refreshInit', size);
+    gsap.to(track, {
+      x: () => -distance(),
+      ease: 'none',
+      scrollTrigger: {
+        trigger: rail,
+        start: 'top top',
+        end: 'bottom bottom',
+        scrub: 0.6,
+        invalidateOnRefresh: true,
+      },
+    });
+    return () => {
+      rail.classList.remove('is-pinned');
+      rail.style.height = '';
+      ScrollTrigger.removeEventListener('refreshInit', size);
+    };
+  });
+
+  // Cards un-blur into place a row at a time; each picture opens upwards; the shapes drift.
+  const cards = gsap.utils.toArray<HTMLElement>('.bn-card', rail);
+  gsap.set(cards, { opacity: 0 });
+  gsap.set(gsap.utils.toArray('.bn-icon', rail), { opacity: 0 });
+  ScrollTrigger.batch(cards, {
+    start: 'top 88%',
+    once: true,
+    onEnter: batch => {
+      gsap.fromTo(
+        batch,
+        { opacity: 0, y: 18, filter: 'blur(4px)' },
+        {
+          opacity: 1,
+          y: 0,
+          filter: 'blur(0px)',
+          duration: 0.9,
+          ease: EASE,
+          stagger: 0.08,
+          clearProps: 'opacity,filter,transform',
+        }
+      );
+      gsap.fromTo(
+        batch.map(c => c.querySelector('.bn-icon')),
+        { opacity: 0, scale: 0.97, clipPath: 'inset(12% 0% 0% 0%)' },
+        {
+          opacity: 1,
+          scale: 1,
+          clipPath: 'inset(0% 0% 0% 0%)',
+          duration: 1,
+          ease: EASE,
+          stagger: 0.08,
+          delay: 0.25,
+          clearProps: 'clipPath',
+        }
+      );
+    },
+  });
+  gsap.utils.toArray<HTMLElement>('.bn-float', rail).forEach((f, i) => {
+    gsap.to(f, {
+      y: -6,
+      duration: 2.6 + (i % 3) * 0.4,
+      ease: 'sine.inOut',
+      yoyo: true,
+      repeat: -1,
+      delay: i * 0.2,
+    });
+  });
+}
+
+// ---------- Live auctions: the panel stays put while each category takes a turn ----------
+// Desktop only; below 941px the categories sit above the results and you tap them.
+function startLiveStory() {
+  const live = document.querySelector<HTMLElement>('[data-live]');
+  const stage = live?.querySelector<HTMLElement>('[data-la-stage]');
+  const panel = stage?.querySelector<HTMLElement>('.la-panel');
+  if (!live || !stage || !panel) return;
+
+  gsap.matchMedia().add('(min-width: 941px)', () => {
+    const buttons = Array.from(
+      live.querySelectorAll<HTMLButtonElement>('button[data-cat]')
+    );
+    const search = live.querySelector<HTMLInputElement>('[data-search]');
+    const n = buttons.length;
+    let top = 24;
+    let ph = 0;
+    let idx = Math.max(
+      0,
+      buttons.findIndex(b => b.getAttribute('aria-pressed') === 'true')
+    );
+
+    live.classList.add('is-story');
+    const layout = () => {
+      ph = panel.offsetHeight;
+      top = Math.max(24, Math.round((window.innerHeight - ph) / 2));
+      stage.style.setProperty('--stick-top', `${top}px`);
+      stage.style.height = `${ph + (n - 1) * Math.round(window.innerHeight * 0.5)}px`;
+    };
+    layout();
+    ScrollTrigger.addEventListener('refreshInit', layout);
+
+    const st = ScrollTrigger.create({
+      trigger: stage,
+      start: () => `top top+=${top}`,
+      end: () => `bottom top+=${top + ph}`,
+      onUpdate: self => {
+        const p = self.progress * n;
+        const i = Math.min(n - 1, Math.floor(p));
+        if (i !== idx && !search?.value.trim()) {
+          idx = i;
+          live.dispatchEvent(new CustomEvent('story:select', { detail: i }));
+        }
+        buttons.forEach((b, k) =>
+          b.style.setProperty(
+            '--p',
+            k === idx ? String(Math.min(1, p - idx)) : '0'
+          )
+        );
+      },
+    });
+
+    // Tapping a category scrolls to its turn.
+    const goto = (e: Event) => {
+      const i = (e as CustomEvent<number>).detail;
+      window.scrollTo({
+        top: st.start + ((st.end - st.start) * (i + 0.05)) / n,
+        behavior: 'smooth',
+      });
+    };
+    live.addEventListener('story:goto', goto);
+
+    return () => {
+      live.classList.remove('is-story');
+      stage.style.height = '';
+      stage.style.removeProperty('--stick-top');
+      ScrollTrigger.removeEventListener('refreshInit', layout);
+      live.removeEventListener('story:goto', goto);
+    };
+  });
 }

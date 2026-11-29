@@ -40,6 +40,13 @@ import { deviceSrc, webCards } from '../data/landing';
       </div>
       <div data-reveal="phone3d" class="ps-phone-wrap" style="--i: 2">
         <AppScreen class="ps-phone" src="/img/app/home.webp" alt="The Gadgets Bidding app: an inspected iPhone 12 Pro ending in 45 minutes at ₦385,000, with search and categories above it." />
+        <div class="ps-pops" aria-hidden="true">
+          <span class="pop pop-outbid" data-pop><img src="/img/icons/bell.png" width="28" height="28" alt="" /><span><b>You've been outbid</b><small>Bid ₦390,000 to lead</small></span></span>
+          <span class="pop pop-win" data-pop><i class="dot"></i><span><b>You're winning</b><small>₦385,000 · 14 bids</small></span></span>
+          <span class="pop pop-auto" data-pop><img src="/img/icons/autobid.png" width="28" height="28" alt="" /><span><b>Auto-bid on</b><small>Up to ₦400,000</small></span></span>
+          <span class="pop pop-clock" data-pop>45:50</span>
+          <span class="pop pop-check" data-pop><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg>Inspected</span>
+        </div>
       </div>
     </div>
   </div>
@@ -96,9 +103,78 @@ import { deviceSrc, webCards } from '../data/landing';
     gap: 10px;
   }
   .ps-phone-wrap {
+    position: relative;
     margin-bottom: -60px;
     min-width: 0;
     max-width: 100%;
+  }
+
+  /* Small app cards that burst out of the phone (gopaddi.com's floating UI). */
+  .pop {
+    position: absolute;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px 8px 10px;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 14px 32px -14px rgba(11, 18, 32, 0.4);
+    font-family: Manrope, sans-serif;
+    color: #0b1220;
+    white-space: nowrap;
+  }
+  .pop > span {
+    display: flex;
+    flex-direction: column;
+  }
+  .pop b {
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .pop small {
+    font-size: 11px;
+    color: #5e6b8c;
+  }
+  .pop .dot {
+    width: 10px;
+    height: 10px;
+    margin: 0 4px;
+    border-radius: 50%;
+    background: #22a55b;
+    box-shadow: 0 0 0 4px rgba(34, 165, 91, 0.18);
+  }
+  .pop-outbid {
+    top: 64px;
+    left: -168px;
+  }
+  .pop-win {
+    top: 200px;
+    left: -132px;
+  }
+  .pop-auto {
+    top: 330px;
+    left: -150px;
+  }
+  .pop-clock {
+    top: 36px;
+    right: -30px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: #ff7a1a;
+    color: #170a02;
+    font: 700 13px Manrope, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .pop-check {
+    top: 132px;
+    right: -38px;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    color: #15803d;
+    font-size: 12px;
+    font-weight: 700;
   }
 
   /* Phones: the web mock drops its sidebar and shows two cards per row. */
@@ -130,6 +206,25 @@ import { deviceSrc, webCards } from '../data/landing';
       grid-template-columns: repeat(2, minmax(0, 1fr));
       padding: 12px;
       gap: 8px;
+    }
+    /* Phones: three cards, tucked over the phone's edges so they stay on screen. */
+    .pop-auto,
+    .pop-clock {
+      display: none;
+    }
+    .pop-outbid {
+      top: 96px;
+      left: -14px;
+    }
+    .pop-win {
+      top: 250px;
+      left: auto;
+      right: -14px;
+    }
+    .pop-check {
+      top: 176px;
+      right: auto;
+      left: -10px;
     }
   }
 </style>

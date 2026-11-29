@@ -15,6 +15,7 @@ const initial = categories[0].name;
       <p data-reveal="right" style="--i: 1; margin: 0; max-width: 380px; font-size: 16px; line-height: 1.6; color: #4A5878">Pick a category to see what's closing soon. Bids in the final minute add time, so nobody gets sniped.</p>
     </div>
 
+    <div class="la-stage" data-la-stage>
     <div data-reveal="zoom" class="la-panel">
       <div class="la-results">
         <label style="display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid #E2E8F3">
@@ -59,10 +60,12 @@ const initial = categories[0].name;
             <button type="button" data-cat={k.name} data-live-count={k.live} aria-pressed={String(k.name === initial)} style={catStyle(k.name === initial)}>
               <span style="display: flex; justify-content: space-between; align-items: center; width: 100%"><span style="font: 600 16px Manrope, sans-serif; color: #0B1220">{k.name}</span><span style="font: 500 12px 'JetBrains Mono', monospace; color: #5E6B8C">{k.live} LIVE</span></span>
               <span class="gv-in" data-sub hidden={k.name !== initial} style="font: 500 13px Manrope, sans-serif; color: #4A5878; text-align: left">{k.description}</span>
+              <span class="la-prog" aria-hidden="true"><i></i></span>
             </button>
           ))
         }
       </nav>
+    </div>
     </div>
   </div>
 </section>
@@ -76,34 +79,114 @@ const initial = categories[0].name;
     flex-direction: column;
     gap: 36px;
   }
+  .la-stage {
+    position: relative;
+  }
+  /* gopaddi.com's glass panel: soft blue sky with blurred light, frosted results on top. */
   .la-panel {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
     border-radius: 24px;
-    background: #eef3ff;
+    background: linear-gradient(160deg, #d6e3ff 0%, #eef3ff 48%, #dfe9ff 100%);
     padding: 20px;
     display: flex;
     flex-wrap: wrap;
     gap: 20px;
     align-items: flex-start;
   }
+  .la-panel::before,
+  .la-panel::after {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    border-radius: 50%;
+    pointer-events: none;
+  }
+  .la-panel::before {
+    top: -18%;
+    left: -20%;
+    width: 92%;
+    height: 68%;
+    background: rgba(255, 255, 255, 0.75);
+    filter: blur(34px);
+  }
+  .la-panel::after {
+    right: -24%;
+    bottom: -20%;
+    width: 88%;
+    height: 58%;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    background: rgba(51, 102, 255, 0.12);
+    box-shadow: 0 0 70px rgba(255, 255, 255, 0.4);
+    filter: blur(22px);
+  }
   .la-results {
     flex: 999 1 560px;
     min-width: 0;
-    background: #ffffff;
-    border: 1px solid #e2e8f3;
-    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    border-radius: 20px;
+    box-shadow: 0 8px 32px rgba(51, 102, 255, 0.12);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
     padding: 18px;
     display: flex;
     flex-direction: column;
     gap: 16px;
   }
+  .la-results label {
+    background: #ffffff;
+  }
+  .la-results article {
+    background: #ffffff;
+  }
   .la-cats {
     flex: 1 1 260px;
     background: #ffffff;
-    border: 1px solid #e2e8f3;
-    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    border-radius: 20px;
+    box-shadow: 0 8px 32px rgba(51, 102, 255, 0.1);
     overflow: hidden;
     display: flex;
     flex-direction: column;
+  }
+  .la-cats button {
+    position: relative;
+  }
+  .la-prog {
+    display: none;
+  }
+
+  /* Desktop with motion (scripts/motion.ts adds .is-story): the panel sticks while you scroll
+     and each category takes a turn; the active one fills its bar. */
+  .is-story .la-panel {
+    position: sticky;
+    top: var(--stick-top, 24px);
+  }
+  .is-story .la-prog {
+    position: absolute;
+    left: 18px;
+    right: 18px;
+    bottom: 10px;
+    height: 2px;
+    border-radius: 2px;
+    background: #e6eaf2;
+    overflow: hidden;
+  }
+  .is-story button[aria-pressed='true'] .la-prog {
+    display: block;
+  }
+  .is-story .la-prog i {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #3366ff;
+    transform: scaleX(var(--p, 0));
+    transform-origin: left;
+  }
+  .is-story button[aria-pressed='true'] {
+    padding-bottom: 24px !important;
   }
 
   /* Once the categories no longer fit beside the results, list them first: pick, then browse. */
@@ -162,19 +245,27 @@ const initial = categories[0].name;
       });
     };
 
-    buttons.forEach((b) =>
+    const select = (b: HTMLButtonElement) => {
+      if (b === current && !search.value.trim()) return;
+      current = b;
+      search.value = '';
+      buttons.forEach((x) => {
+        const on = x === b;
+        x.setAttribute('aria-pressed', String(on));
+        x.setAttribute('style', catStyle(on));
+        x.querySelector<HTMLElement>('[data-sub]')!.hidden = !on;
+      });
+      apply();
+    };
+
+    // In the scroll story (scripts/motion.ts) a tap scrolls to that category's turn instead.
+    buttons.forEach((b, i) =>
       b.addEventListener('click', () => {
-        current = b;
-        search.value = '';
-        buttons.forEach((x) => {
-          const on = x === b;
-          x.setAttribute('aria-pressed', String(on));
-          x.setAttribute('style', catStyle(on));
-          x.querySelector<HTMLElement>('[data-sub]')!.hidden = !on;
-        });
-        apply();
+        if (root.classList.contains('is-story')) root.dispatchEvent(new CustomEvent('story:goto', { detail: i }));
+        else select(b);
       }),
     );
+    root.addEventListener('story:select', (e) => select(buttons[(e as CustomEvent<number>).detail]));
     search.addEventListener('input', apply);
   });
 </script>

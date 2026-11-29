@@ -1,0 +1,289 @@
+---
+// "Why bid here": tall pastel cards (gopaddi.com's benefit cards). Desktop shows all eight in
+// a 4×2 grid. Below 1100px they sit in a row; with motion on the section pins and the row
+// slides sideways as you scroll (scripts/motion.ts), without it the row scrolls by hand.
+const cards = [
+  { colour: '#BE9EF1', icon: 'gavel', chip: '+60s added', title: 'Live, fair auctions', body: 'Bid in real time. A bid in the final minute adds time, so nobody gets sniped.' },
+  { colour: '#9EF1EE', icon: 'bell', chip: "You've been outbid", title: 'Alerts that keep up', body: "Know the moment you're outbid, so you can jump straight back in." },
+  { colour: '#F0F8A2', icon: 'phonecheck', chip: 'IMEI clear', title: 'IMEI checked', body: 'Every phone is checked against stolen and blocked device lists before it goes live.' },
+  { colour: '#F7B7A9', icon: 'box', chip: 'Inspection passed', title: 'Inspected at our hub', body: 'Our Computer Village team checks the gadget matches the listing before it ships.' },
+  { colour: '#A9F7B7', icon: 'wallet', chip: 'Held in escrow', title: 'Your money waits', body: 'Pay with Paystack. The seller is only paid after you confirm the gadget checks out.' },
+  { colour: '#90BBFA', icon: 'shield', chip: 'CAC verified', title: 'Verified sellers only', body: 'Every seller is a registered business. We check their CAC details and ID first.' },
+  { colour: '#FDACCF', icon: 'tag', chip: '₦0 to join', title: 'Pay only when you win', body: 'Joining is free. You only pay for the gadget you win.' },
+  { colour: '#BE9EF1', icon: 'truck', chip: 'On its way', title: 'Delivered across Lagos', body: 'Once it passes inspection, we bring it to you anywhere in Lagos.' },
+];
+---
+
+<section class="bn" aria-labelledby="bn-title" data-rail>
+  <div class="bn-sticky">
+    <div class="bn-head">
+      <div class="bn-head-text">
+        <span class="bn-overline">Why bid here</span>
+        <h2 class="bn-title" id="bn-title">Every bid comes with<br /><span>more than a price.</span></h2>
+      </div>
+      <p class="bn-lead">Fair auctions, checked gadgets and money that waits for you. Here's what you get on every listing.</p>
+    </div>
+    <div class="bn-viewport">
+      <ul class="bn-track" data-rail-track>
+        {
+          cards.map((c) => (
+            <li class="bn-card">
+              <div class="bn-art" style={`background: ${c.colour}`} aria-hidden="true">
+                <div class="bn-float">
+                  <svg class="bn-shape" viewBox="0 0 200 200">
+                    <g fill="#FFFFFF" opacity="0.5">
+                      <circle cx="100" cy="44" r="40" />
+                      <circle cx="156" cy="100" r="40" />
+                      <circle cx="100" cy="156" r="40" />
+                      <circle cx="44" cy="100" r="40" />
+                      <circle cx="140" cy="60" r="40" />
+                      <circle cx="140" cy="140" r="40" />
+                      <circle cx="60" cy="140" r="40" />
+                      <circle cx="60" cy="60" r="40" />
+                      <circle cx="100" cy="100" r="56" />
+                    </g>
+                  </svg>
+                </div>
+                <img class="bn-icon" src={`/img/icons-256/${c.icon}.png`} alt="" width="256" height="256" loading="lazy" decoding="async" />
+                <span class="bn-chip">{c.chip}</span>
+              </div>
+              <h3>{c.title}</h3>
+              <p>{c.body}</p>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </div>
+</section>
+
+<style>
+  .bn {
+    position: relative;
+    border-bottom: 1px solid var(--line);
+    background: #ffffff;
+  }
+
+  .bn-sticky {
+    display: flex;
+    flex-direction: column;
+    gap: 36px;
+    padding: 88px 0;
+  }
+
+  /* Heading on the left, intro on the right (as in the other sections). */
+  .bn-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 20px;
+    width: 100%;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  .bn-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .bn-overline {
+    font: 500 12px var(--mono);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .bn-title {
+    margin: 0;
+    font-family: var(--display);
+    font-size: clamp(2rem, 3.6vw, 3rem);
+    font-weight: 500;
+    line-height: 1.08;
+    letter-spacing: -0.035em;
+  }
+
+  .bn-title span {
+    color: var(--blue);
+  }
+
+  .bn-lead {
+    max-width: 380px;
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.6;
+    color: var(--slate);
+  }
+
+  /* Without motion the row scrolls sideways by itself. */
+  .bn-viewport {
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .bn-viewport::-webkit-scrollbar {
+    display: none;
+  }
+
+  .bn-track {
+    display: flex;
+    gap: 11px;
+    width: max-content;
+    margin: 0;
+    /* Starts in line with the heading; ends 32px from the screen edge, so the last card
+       lands at the right rather than leaving a gap. */
+    padding: 0 32px 0 max(24px, calc((100vw - 1200px) / 2 + 24px));
+    list-style: none;
+  }
+
+  .bn-card {
+    width: 292px;
+    flex-shrink: 0;
+    scroll-snap-align: start;
+    scroll-margin-left: 24px;
+  }
+
+  .bn-art {
+    position: relative;
+    height: 330px;
+    overflow: hidden;
+    border-radius: 10px;
+  }
+
+  .bn-float,
+  .bn-shape {
+    position: absolute;
+    inset: 0;
+  }
+
+  .bn-shape {
+    width: 100%;
+    height: 100%;
+    padding: 24px;
+    transition: transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .bn-card:hover .bn-shape {
+    transform: rotate(12deg) scale(1.03);
+  }
+
+  .bn-icon {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 18%;
+    width: 62%;
+    height: auto;
+    max-width: 180px;
+    margin: 0 auto;
+    filter: drop-shadow(0 18px 24px rgba(11, 18, 32, 0.18));
+    transform-origin: 50% 100%;
+  }
+
+  .bn-chip {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 8px 20px -12px rgba(11, 18, 32, 0.4);
+    font: 700 12px var(--body);
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .bn-card h3 {
+    margin: 12px 0 0;
+    font-family: var(--display);
+    font-size: 18px;
+    font-weight: 500;
+    line-height: 24px;
+    letter-spacing: -0.02em;
+  }
+
+  .bn-card p {
+    margin: 7px 0 0;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--slate);
+  }
+
+  /* Below 1100px with motion on (scripts/motion.ts adds .is-pinned): the inner part sticks for the height of the
+     section and the row is moved sideways by the scroll. */
+  .bn.is-pinned .bn-sticky {
+    position: sticky;
+    top: 0;
+    height: 100svh;
+    justify-content: center;
+    padding: 40px 0;
+    overflow: hidden;
+  }
+
+  .bn.is-pinned .bn-viewport {
+    overflow: visible;
+    scroll-snap-type: none;
+  }
+
+  .bn.is-pinned .bn-track {
+    will-change: transform;
+  }
+
+  .bn.is-pinned .bn-art {
+    height: clamp(240px, 42vh, 350px);
+  }
+
+  /* Desktop: everything at once, four to a row. */
+  @media (min-width: 1100px) {
+    .bn-viewport {
+      overflow: visible;
+      scroll-snap-type: none;
+    }
+
+    .bn-track {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 32px 16px;
+      width: auto;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    .bn-card {
+      width: auto;
+    }
+  }
+
+  @media (max-width: 600px) {
+    .bn-sticky {
+      gap: 28px;
+      padding: 64px 0;
+    }
+
+    .bn-track {
+      padding-right: 24px;
+    }
+
+    .bn-card {
+      width: 260px;
+    }
+
+    .bn.is-pinned .bn-sticky {
+      padding: 24px 0;
+    }
+  }
+
+  @media (max-height: 700px) {
+    .bn.is-pinned .bn-lead {
+      display: none;
+    }
+  }
+</style>
