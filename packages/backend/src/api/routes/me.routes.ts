@@ -13,6 +13,7 @@ import * as savedCardService from '../../services/buyer/savedCard.service';
 import * as ratingService from '../../services/buyer/rating.service';
 import * as authService from '../../services/auth/auth.service';
 import * as missedPaymentService from '../../services/buyer/missedPayment.service';
+import { recordAuditEventSafe } from '../../services/audit/audit.service';
 import * as privacyService from '../../services/buyer/privacy.service';
 import * as auctionResultService from '../../services/buyer/auctionResult.service';
 import * as contactService from '../../services/buyer/contact.service';
@@ -223,6 +224,29 @@ router.post('/ratings', ...mutate,
 router.get('/missed-payments', handle((_req, uid) => missedPaymentService.listMissedPayments(uid)));
 router.get('/missed-payments/:id', [uuid('id')], handleValidationErrors,
   handle((req, uid) => missedPaymentService.getMissedPayment(uid, req.params.id)));
+/** Pay every unpaid ₦5,000 missed-payment fee from the wallet so the buyer can bid again. */
+router.post('/missed-payments/fee', paymentVerificationRateLimiter, async (req: Request, res: Response) => {
+  if (!req.user) return sendError(res, 'User not authenticated', 401);
+  try {
+    const result = await missedPaymentService.payFees(req.user.user_id);
+    if (result.paid > 0) {
+      recordAuditEventSafe({
+        req,
+        action: 'missed_payment_fee_paid',
+        resourceType: 'user',
+        resourceId: req.user.user_id,
+        changes: { amount: result.paid, reference: result.reference },
+      });
+    }
+    sendSuccess(res, result, result.paid > 0 ? 'Fee paid. You can bid again.' : 'Nothing to pay');
+  } catch (error: any) {
+    if (error instanceof missedPaymentService.MissedPaymentFeeError) {
+      return res.status(error.status).json({ success: false, error: error.message, ...(error.code && { code: error.code }) });
+    }
+    logger.error('Missed payment fee error:', error);
+    sendError(res, 'That didn’t go through. Try again.', 500);
+  }
+});
 
 /* ---- Photos for a problem report (same storage as listing photos) ---- */
 router.post('/uploads', uploadRateLimiter, (req: Request, res: Response, next) => {

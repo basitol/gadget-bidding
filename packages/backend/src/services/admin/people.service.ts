@@ -19,6 +19,7 @@ import {
 import { releaseHold } from '../wallet/wallet.service';
 import { failedSales } from '../seller/listingGate.service';
 import { startPasswordReset, maskEmail } from '../auth/auth.service';
+import { Page, slicePage } from './paging';
 
 /**
  * Users (admin): buyers, sellers and everyone who can't bid or list right now, each person's page,
@@ -85,7 +86,7 @@ const untilText = (duration: string, from = Date.now()) => {
   return duration === 'permanent' ? 'Permanent' : duration === 'close_store' ? 'Your store stays closed until we reopen it' : 'Until it’s fixed';
 };
 
-const reasonLabel = (kind: string, reason: string) =>
+export const reasonLabel = (kind: string, reason: string) =>
   kind === 'suspend'
     ? SUSPEND_REASONS[reason as SuspendReason]?.label ?? reason
     : PAUSE_REASONS[reason as PauseReason]?.label ?? reason;
@@ -587,26 +588,31 @@ export const buyerDetail = async (id: string) => {
 const firstImage = (images: unknown) =>
   Array.isArray(images) && typeof images[0] === 'string' ? (images[0] as string) : null;
 
-export const buyerOrders = async (id: string) => {
+export const buyerOrders = async (id: string, p: Page) => {
   await loadPerson(id, 'bidder');
-  const orders = await prisma.order.findMany({
-    where: { buyerId: id },
-    select: {
-      id: true,
-      orderNumber: true,
-      createdAt: true,
-      totalAmount: true,
-      paymentStatus: true,
-      fulfillmentStatus: true,
-      buyerConfirmedAt: true,
-      payoutStatus: true,
-      sellerId: true,
-      auction: { select: { gadget: { select: { title: true, images: true } } } },
-    },
-    orderBy: { createdAt: 'desc' },
-    take: 50,
-  });
-  return orders.map(o => {
+  const where = { buyerId: id };
+  const [orders, total] = await Promise.all([
+    prisma.order.findMany({
+      where,
+      select: {
+        id: true,
+        orderNumber: true,
+        createdAt: true,
+        totalAmount: true,
+        paymentStatus: true,
+        fulfillmentStatus: true,
+        buyerConfirmedAt: true,
+        payoutStatus: true,
+        sellerId: true,
+        auction: { select: { gadget: { select: { title: true, images: true } } } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: p.skip,
+      take: p.limit,
+    }),
+    prisma.order.count({ where }),
+  ]);
+  const items = orders.map(o => {
     const status =
       o.paymentStatus === 'refunded'
         ? 'refunded'
@@ -630,34 +636,35 @@ export const buyerOrders = async (id: string) => {
       status_label: label,
     };
   });
+  return { items, total };
 };
 
-export const buyerBids = async (id: string) => {
+export const buyerBids = async (id: string, p: Page) => {
   await loadPerson(id, 'bidder');
   const auctionIds = await liveBidAuctions(id);
-  if (!auctionIds.length) return [];
-  const [auctions, mine] = await Promise.all([
-    prisma.auction.findMany({
-      where: { id: { in: auctionIds } },
-      select: { id: true, currentPrice: true, endTime: true, totalBids: true, gadget: { select: { title: true, images: true } } },
-      orderBy: { endTime: 'asc' },
-    }),
+  if (!auctionIds.length) return { items: [], total: 0 };
+  const auctions = await prisma.auction.findMany({
+    where: { id: { in: auctionIds } },
+    select: { id: true, currentPrice: true, endTime: true, totalBids: true, gadget: { select: { title: true, images: true } } },
+    orderBy: [{ endTime: 'asc' }, { id: 'asc' }],
+    skip: p.skip,
+    take: p.limit,
+  });
+  const shown = auctions.map(a => a.id);
+  const [mine, winning] = await Promise.all([
     prisma.bid.groupBy({
       by: ['auctionId'],
-      where: { bidderId: id, auctionId: { in: auctionIds }, status: { in: ['active', 'outbid'] } },
+      where: { bidderId: id, auctionId: { in: shown }, status: { in: ['active', 'outbid'] } },
       _max: { amount: true },
     }),
+    prisma.bid.findMany({
+      where: { bidderId: id, auctionId: { in: shown }, isWinning: true },
+      select: { auctionId: true },
+    }),
   ]);
-  const leading = new Set(
-    (
-      await prisma.bid.findMany({
-        where: { bidderId: id, auctionId: { in: auctionIds }, isWinning: true },
-        select: { auctionId: true },
-      })
-    ).map(b => b.auctionId)
-  );
+  const leading = new Set(winning.map(b => b.auctionId));
   const myMax = new Map(mine.map(m => [m.auctionId, num(m._max.amount)]));
-  return auctions.map(a => ({
+  const items = auctions.map(a => ({
     auction_id: a.id,
     title: a.gadget?.title ?? 'Gadget',
     image: firstImage(a.gadget?.images),
@@ -667,6 +674,7 @@ export const buyerBids = async (id: string) => {
     ends_at: a.endTime.toISOString(),
     bids: a.totalBids ?? 0,
   }));
+  return { items, total: auctionIds.length };
 };
 
 const DISPUTE_STATUS: Record<string, string> = {
@@ -677,20 +685,24 @@ const DISPUTE_STATUS: Record<string, string> = {
 };
 const caseLabel = (n: number | null | undefined) => (n ? `D-${n}` : 'Case');
 
-const disputesFor = async (where: Prisma.DisputeWhereInput) => {
-  const rows = await prisma.dispute.findMany({
-    where,
-    select: {
-      id: true,
-      caseNumber: true,
-      status: true,
-      createdAt: true,
-      order: { select: { orderNumber: true, auction: { select: { gadget: { select: { title: true } } } } } },
-    },
-    orderBy: { createdAt: 'desc' },
-    take: 50,
-  });
-  return rows.map(d => ({
+const disputesFor = async (where: Prisma.DisputeWhereInput, p: Page) => {
+  const [rows, total] = await Promise.all([
+    prisma.dispute.findMany({
+      where,
+      select: {
+        id: true,
+        caseNumber: true,
+        status: true,
+        createdAt: true,
+        order: { select: { orderNumber: true, auction: { select: { gadget: { select: { title: true } } } } } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: p.skip,
+      take: p.limit,
+    }),
+    prisma.dispute.count({ where }),
+  ]);
+  const items = rows.map(d => ({
     id: d.id,
     case_number: caseLabel(d.caseNumber),
     order_number: d.order?.orderNumber ?? null,
@@ -699,11 +711,12 @@ const disputesFor = async (where: Prisma.DisputeWhereInput) => {
     status_label: DISPUTE_STATUS[d.status ?? 'open'] ?? d.status ?? 'Open',
     opened_at: iso(d.createdAt),
   }));
+  return { items, total };
 };
 
-export const buyerDisputes = async (id: string) => {
+export const buyerDisputes = async (id: string, p: Page) => {
   await loadPerson(id, 'bidder');
-  return disputesFor({ raisedBy: id });
+  return disputesFor({ raisedBy: id }, p);
 };
 
 /* ---------------- A seller's page ---------------- */
@@ -772,10 +785,57 @@ const span = (ms: number) => {
   return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
 };
 
-export const sellerListings = async (id: string) => {
+type ListingStatus = 'live' | 'scheduled' | 'in_review' | 'changes' | 'sold' | 'unsold' | 'paused' | 'rejected';
+const LISTING_LABEL: Record<ListingStatus, string> = {
+  live: 'Live',
+  scheduled: 'Starts soon',
+  in_review: 'In review',
+  changes: 'Changes asked',
+  sold: 'Sold',
+  unsold: 'Didn’t sell',
+  paused: 'Paused',
+  rejected: 'Turned down',
+};
+/** Live first, then what needs the seller, then what's done. */
+const LISTING_ORDER: ListingStatus[] = ['live', 'paused', 'scheduled', 'in_review', 'changes', 'sold', 'unsold', 'rejected'];
+
+/** Where a listing stands, from the gadget and its latest auction run. */
+const listingStatus = (
+  g: { status: string | null },
+  a: { status: string | null; order: unknown } | undefined
+): ListingStatus => {
+  if (a?.status === 'active') return 'live';
+  if (a?.status === 'paused') return 'paused';
+  if (a?.status === 'scheduled') return 'scheduled';
+  if (a?.order) return 'sold';
+  if (a && (a.status === 'ended' || a.status === 'cancelled')) return 'unsold';
+  if (g.status === 'rejected') return 'changes';
+  return 'in_review';
+};
+
+/**
+ * A seller's listings, live first, a page at a time. The order comes from each listing's status, which
+ * the query can't sort by, so the first pass ranks every listing on a few columns and the second loads
+ * the full rows for this page only.
+ */
+export const sellerListings = async (id: string, p: Page) => {
   await loadPerson(id, 'seller');
-  const gadgets = await prisma.gadget.findMany({
+  const all = await prisma.gadget.findMany({
     where: { sellerId: id },
+    select: {
+      id: true,
+      status: true,
+      auctions: { select: { status: true, order: { select: { id: true } } }, orderBy: { createdAt: 'desc' }, take: 1 },
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  });
+  const ranked = all
+    .map(g => ({ id: g.id, rank: LISTING_ORDER.indexOf(listingStatus(g, g.auctions[0])) }))
+    .sort((x, y) => x.rank - y.rank);
+  const { items: ids, total } = slicePage(ranked.map(r => r.id), p);
+  if (!ids.length) return { items: [], total };
+  const gadgets = await prisma.gadget.findMany({
+    where: { id: { in: ids } },
     select: {
       id: true,
       title: true,
@@ -797,54 +857,41 @@ export const sellerListings = async (id: string) => {
         take: 1,
       },
     },
-    orderBy: { createdAt: 'desc' },
-    take: 50,
   });
+  const byId = new Map(gadgets.map(g => [g.id, g]));
   const now = Date.now();
-  type Status = 'live' | 'scheduled' | 'in_review' | 'changes' | 'sold' | 'unsold' | 'paused' | 'rejected';
-  const LABEL: Record<Status, string> = {
-    live: 'Live',
-    scheduled: 'Starts soon',
-    in_review: 'In review',
-    changes: 'Changes asked',
-    sold: 'Sold',
-    unsold: 'Didn’t sell',
-    paused: 'Paused',
-    rejected: 'Turned down',
-  };
-  const ORDER: Status[] = ['live', 'paused', 'scheduled', 'in_review', 'changes', 'sold', 'unsold', 'rejected'];
-  return gadgets
-    .map(g => {
-      const a = g.auctions[0];
-      let status: Status;
-      let sub: string;
-      if (a?.status === 'active') {
-        status = 'live';
-        sub = a.endTime.getTime() > now ? `Ends in ${span(a.endTime.getTime() - now)}` : 'Ending now';
-      } else if (a?.status === 'paused') {
-        status = 'paused';
+  const items = ids.flatMap(gid => {
+    const g = byId.get(gid);
+    if (!g) return [];
+    const a = g.auctions[0];
+    const status = listingStatus(g, a);
+    let sub: string;
+    switch (status) {
+      case 'live':
+        sub = a!.endTime.getTime() > now ? `Ends in ${span(a!.endTime.getTime() - now)}` : 'Ending now';
+        break;
+      case 'paused':
         sub = 'Paused by our team';
-      } else if (a?.status === 'scheduled') {
-        status = 'scheduled';
-        sub = `Starts in ${span(a.startTime.getTime() - now)}`;
-      } else if (a?.order) {
-        status = 'sold';
-        const c = a.order.disputes[0];
-        sub = c ? `Case ${caseLabel(c.caseNumber)} open` : `Sold ${shortDate(a.endTime)}`;
-      } else if (a && (a.status === 'ended' || a.status === 'cancelled')) {
-        status = 'unsold';
-        sub = `Ended ${shortDate(a.endTime)}`;
-      } else if (g.status === 'pending') {
-        status = 'in_review';
-        sub = `Submitted ${span(now - (g.createdAt?.getTime() ?? now))} ago`;
-      } else if (g.status === 'rejected') {
-        status = 'changes';
-        sub = 'Waiting for the seller';
-      } else {
-        status = 'in_review';
-        sub = 'Not listed yet';
+        break;
+      case 'scheduled':
+        sub = `Starts in ${span(a!.startTime.getTime() - now)}`;
+        break;
+      case 'sold': {
+        const c = a!.order!.disputes[0];
+        sub = c ? `Case ${caseLabel(c.caseNumber)} open` : `Sold ${shortDate(a!.endTime)}`;
+        break;
       }
-      return {
+      case 'unsold':
+        sub = `Ended ${shortDate(a!.endTime)}`;
+        break;
+      case 'changes':
+        sub = 'Waiting for the seller';
+        break;
+      default:
+        sub = g.status === 'pending' ? `Submitted ${span(now - (g.createdAt?.getTime() ?? now))} ago` : 'Not listed yet';
+    }
+    return [
+      {
         id: g.id,
         auction_id: a?.id ?? null,
         title: g.title,
@@ -852,25 +899,31 @@ export const sellerListings = async (id: string) => {
         price: num(a?.currentPrice ?? a?.startingPrice),
         bids: a ? a.totalBids ?? 0 : null,
         status,
-        status_label: LABEL[status],
+        status_label: LISTING_LABEL[status],
         sub,
         path: a ? `/auctions?search=${encodeURIComponent(g.title)}` : `/gadgets?search=${encodeURIComponent(g.title)}`,
-      };
-    })
-    .sort((x, y) => ORDER.indexOf(x.status) - ORDER.indexOf(y.status));
+      },
+    ];
+  });
+  return { items, total };
 };
 
 const PAYOUT_LABEL: Record<string, string> = { sending: 'Sending', paid: 'Paid', failed: 'Didn’t go through' };
 
-export const sellerPayouts = async (id: string) => {
+export const sellerPayouts = async (id: string, page: Page) => {
   await loadPerson(id, 'seller');
-  const rows = await prisma.sellerPayout.findMany({
-    where: { sellerId: id },
-    select: { id: true, reference: true, amount: true, status: true, createdAt: true, orderCount: true },
-    orderBy: { createdAt: 'desc' },
-    take: 50,
-  });
-  return rows.map(p => ({
+  const where = { sellerId: id };
+  const [rows, total] = await Promise.all([
+    prisma.sellerPayout.findMany({
+      where,
+      select: { id: true, reference: true, amount: true, status: true, createdAt: true, orderCount: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: page.skip,
+      take: page.limit,
+    }),
+    prisma.sellerPayout.count({ where }),
+  ]);
+  const items = rows.map(p => ({
     id: p.id,
     reference: p.reference,
     amount: num(p.amount),
@@ -879,6 +932,7 @@ export const sellerPayouts = async (id: string) => {
     created_at: p.createdAt.toISOString(),
     orders: p.orderCount,
   }));
+  return { items, total };
 };
 
 /* ---------------- Notes ---------------- */

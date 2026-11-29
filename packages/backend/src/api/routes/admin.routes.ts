@@ -1,4 +1,4 @@
-import { NextFunction, Request, Response, Router } from 'express';
+import { Request, Response, Router } from 'express';
 import * as adminController from '../controllers/admin.controller';
 import { authenticate, adminOnly } from '../middlewares/auth.middleware';
 import { adminMutationRateLimiter } from '../middlewares/security.middleware';
@@ -12,21 +12,7 @@ const router: Router = Router();
 
 router.use(authenticate, adminOnly);
 router.use(adminMutationRateLimiter);
-router.use((req: Request, _res: Response, next: NextFunction) => {
-  if (!['GET', 'HEAD'].includes(req.method)) {
-    auditService.recordAuditEventSafe({
-      req,
-      action: 'admin_mutation_attempt',
-      resourceType: 'admin',
-      changes: {
-        method: req.method,
-        path: req.originalUrl,
-        params: req.params,
-      },
-    });
-  }
-  next();
-});
+// Every change is written to the audit log by adminOnly (with what the person's role allows).
 
 /** App versions (forced update) and maintenance mode. */
 router.use('/app-config', appConfigAdminRoutes);

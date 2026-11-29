@@ -5,7 +5,7 @@ import * as auctionController from '../controllers/auction.controller';
 import * as listingReportService from '../../services/buyer/listingReport.service';
 import * as auctionValidator from '../validators/auction.validator';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
-import { authenticate, sellerOnly, optionalAuth } from '../middlewares/auth.middleware';
+import { authenticate, sellerOnly, optionalAuth, requireSellerKyb } from '../middlewares/auth.middleware';
 
 const router: Router = Router();
 
@@ -90,6 +90,8 @@ router.post(
   '/',
   authenticate,
   sellerOnly,
+  // Same gate as new listings: no auctions while paused, unverified, store closed, documents expired.
+  requireSellerKyb,
   auctionValidator.validateCreateAuction,
   handleValidationErrors,
   auctionController.createAuction
@@ -132,6 +134,7 @@ router.post(
   '/:id/relist',
   authenticate,
   sellerOnly,
+  requireSellerKyb,
   auctionValidator.validateAuctionId,
   body('starting_price').optional().isFloat({ gt: 0 }).toFloat().withMessage('Enter a starting price above ₦0'),
   body('reserve_price').optional({ nullable: true }).isFloat({ gt: 0 }).toFloat().withMessage('Enter a reserve above ₦0'),

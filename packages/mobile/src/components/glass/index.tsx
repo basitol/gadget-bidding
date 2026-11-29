@@ -60,6 +60,12 @@ export const G = {
 /** Labels use Satoshi too (all type is Satoshi); kept as a name so callers don't change. */
 export const MONO = 'Satoshi-Medium';
 
+/**
+ * The side insets always apply: on iPhone Duo the camera, clock and Wi-Fi sit in a column down the
+ * right edge, so content there would slide under them. On other iPhones in portrait they're 0.
+ */
+const withSides = (edges: Edge[]): Edge[] => Array.from(new Set<Edge>([...edges, 'left', 'right']));
+
 /** Full-screen glass background with safe area. */
 export const GlassScreen: React.FC<{
   children: React.ReactNode;
@@ -69,7 +75,7 @@ export const GlassScreen: React.FC<{
   <View style={styles.root}>
     <StatusBar style="dark" />
     <Image source={require('../../../assets/backgrounds/glass-bg.jpg')} style={styles.bg} />
-    <SafeAreaView style={[styles.flex, style]} edges={edges}>
+    <SafeAreaView style={[styles.flex, style]} edges={withSides(edges)}>
       <View style={styles.flex}>{children}</View>
     </SafeAreaView>
   </View>

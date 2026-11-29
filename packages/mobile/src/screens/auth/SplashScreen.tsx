@@ -47,7 +47,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ navigation }) => {
         resizeMode="cover"
       />
 
-      <SafeAreaView style={styles.safe} edges={['top']}>
+      <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
         <View style={styles.hero}>
           <PopIn>
             <Image
@@ -84,7 +84,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ navigation }) => {
       </SafeAreaView>
 
       <FadeInView delay={420} offset={24}>
-        <SafeAreaView style={styles.panel} edges={['bottom']}>
+        <SafeAreaView style={styles.panel} edges={['bottom', 'left', 'right']}>
           <Pressable
             onPress={() => navigation.navigate('SignUp')}
             style={({ pressed }) => [styles.primary, pressed && styles.primaryPressed]}

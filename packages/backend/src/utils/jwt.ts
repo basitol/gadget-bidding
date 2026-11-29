@@ -7,6 +7,8 @@ export interface JwtPayload {
   phone_number: string;
   role: string;
   full_name?: string;
+  /** The refresh_tokens row this session belongs to (signing out a device ends its access tokens too). */
+  sid?: string;
 }
 
 /**

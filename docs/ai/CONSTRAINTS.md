@@ -41,6 +41,8 @@ Changing any of these needs the user's sign-off and an entry in [DECISIONS.md](D
 - Payout run: `pg_advisory_xact_lock` + `FOR UPDATE`, one batch per seller per 6 pm Lagos run, charges never split, failed payouts return orders to `ready`.
 - Refund ordering in cases: claim the `DisputeReturn` status first, then call Paystack refund outside the DB transaction.
 - Money is `Decimal(15,2)` naira in the DB. Kobo exists only at the Paystack boundary — always `Math.round(amount * 100)`.
+- Order payment state changes only after `lockOrderRow(tx, id)`; settle with a conditional update from `pending`. A charge that can't apply goes through `handleOrphanCharge` (refund + admin alert), never a silent return.
+- `placeBid` locks the auction, then the bidder's wallet (that order, always) before reading holds.
 - Escrow release: only buyer confirm or `autoConfirmDeliveries` after 48 h releases payout, never while a case is open or `refund_pending` is set.
 
 ### Auctions and bidding
@@ -62,6 +64,8 @@ Changing any of these needs the user's sign-off and an entry in [DECISIONS.md](D
 - Password reset and account-existence responses never reveal whether an account exists.
 - `TWO_FACTOR_KEY` / `JWT_SECRET`: don't rotate `JWT_SECRET` while `TWO_FACTOR_KEY` is unset (saved 2-step secrets become unreadable).
 - Admin restrictions on sellers with live auctions or escrow need a second admin.
+- Every admin route must map to an area in `services/admin/permissions.ts` (unmapped = Super admin only). Don't bypass `adminOnly`; money areas stay behind 2-step.
+- Team accounts change only through Settings › Team (`team.service.ts`): no self role change/suspend/remove, Super admin only by a Super admin, never remove the last active Super admin.
 
 ### Time
 - DB timestamps are UTC wall-clock `TIMESTAMP` while the session TZ may be `Africa/Lagos`. Do date maths in SQL or cast explicitly. Lagos = fixed UTC+1; don't use `Intl` time zones on mobile (Hermes).

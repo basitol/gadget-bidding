@@ -84,7 +84,7 @@ Route files live in `api/routes/*.routes.ts`; mount order in `app.ts` matters (e
 - `authenticate` loads the user on every request (blocks inactive; `ACCOUNT_PAUSED` for paused admins; staff limited to `STAFF_PATHS`). Guards: `authorize`, `sellerOnly`, `requireSellerKyb` (→ `whyCantList`), `adminOnly`, `optionalAuth`.
 - 2-step: email / TOTP / SMS (`twoFactor.service.ts`, `totp.ts`), trusted devices (max 10).
 - Social: Google (tokeninfo vs `GOOGLE_CLIENT_IDS`), Apple (JWKS vs `APPLE_CLIENT_IDS`).
-- Admin: same login; every non-GET admin call is audited and rate-limited. Create admins with `pnpm create-admin`.
+- Admin: same login; one role each (`admin_roles`, Settings › Roles & permissions). `adminOnly` checks the route's area (`services/admin/permissions.ts`), audits every mutation and refusal, and rate-limits. Team, invites, roles, My account: `services/admin/team.service.ts`, routes `adminTeam.routes.ts` (`/admin/me|team|roles|approvals`) and `/auth/team-invite/:token`. `pnpm create-admin` makes a Super admin; everyone else is invited.
 
 ### Realtime (`services/socket/socket.service.ts`)
 One namespace. Handshake verifies the JWT **and** that the account exists and is active; it also reads an optional `appVersion` (auth field or `x-app-version` header). Rooms: `auction:{id}`, `support:{threadId}`, and `admins` (every admin socket). Per-user delivery via an in-memory map. No Redis adapter → user/auction rooms are single-instance.
@@ -120,7 +120,7 @@ Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone 
 | Orders & payouts | Order, OrderEvent (trigger-written), MissedPayment, SellerPayout, SellerCharge, Rating |
 | Cases | Dispute, DisputeMessage, DisputeReturn |
 | Sellers | SellerApplication, StoreStaff, Follow |
-| Admin | AuditLog, UserRiskFlag, AccountRestriction, UserNote |
+| Admin | AuditLog, UserRiskFlag, AccountRestriction, UserNote, AdminRole, AdminInvite, TwoFactorBackupCode |
 | App | AppSetting (singleton), MaintenanceWindow |
 | Support & privacy | SupportThread, SupportMessage, Notification, DataRequest, HelpFeedback |
 
@@ -148,8 +148,8 @@ Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone 
 
 ## Admin dashboard (`packages/admin-dashboard`)
 
-- `src/App.tsx` — lazy routes; `/login`, `/forgot-password` public; everything else in `Guard` (`RequireAdmin` + `AdminShell`). Sidebar map: `src/lib/nav.ts`.
-- Areas: Main (overview, notifications, tasks) · People (buyers, sellers, suspended, admins) · Queues (seller KYB `/sellers/applications`, listing review `/gadgets`, hub `/backoffice`, disputes, support) · Commerce (auctions, orders, payments, payouts) · Config (reports, rules, settings, device models, audit).
+- `src/App.tsx` — lazy routes; `/login`, `/forgot-password`, `/invite/:token` public; everything else in `Guard` (`RequireAdmin` + `AccessProvider` + `AdminShell`, plus `RequireArea` for role-gated pages). Sidebar map: `src/lib/nav.ts` (each item has an `area`; `lib/access.tsx` hides what the role can't open).
+- Areas: Main (overview, notifications, tasks) · People (buyers, sellers, suspended, admins) · Queues (seller KYB `/sellers/applications`, listing review `/gadgets`, hub `/backoffice`, disputes, support) · Commerce (auctions, orders, payments, payouts) · Config (reports, rules + app versions/maintenance, device models, audit) · Settings (`/settings/team`, `/settings/team/:id`, `/settings/invite`, `/settings/roles`, `/settings/account`).
 - `src/api.ts` — fetch client, `ApiError(status, code, data)`, net-state tracking, session in localStorage (`gb_admin_*`), single-flight refresh, `ACCOUNT_PAUSED` → `/login?paused=1`.
 - `src/lib/socket.ts` — one socket for live counts, bids, notifications, orders, support.
 - Dev: Vite proxies `/api`, `/uploads`, `/socket.io` to `:3000`. Prod: Vercel with SPA rewrite (`vercel.json`).

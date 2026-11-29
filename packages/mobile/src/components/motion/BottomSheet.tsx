@@ -69,7 +69,11 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ visible, onClose, chil
         <Animated.View
           style={[
             // Callers that pass no style get the standard sheet panel.
-            style ?? [styles.panel, { paddingBottom: 20 + insets.bottom }],
+            // Side insets too: on iPhone Duo the status bar is a column down the right edge.
+            style ?? [
+              styles.panel,
+              { paddingBottom: 20 + insets.bottom, paddingLeft: 20 + insets.left, paddingRight: 20 + insets.right },
+            ],
             { transform: [{ translateY: y }], opacity: reduced ? scrim : 1 },
           ]}
         >

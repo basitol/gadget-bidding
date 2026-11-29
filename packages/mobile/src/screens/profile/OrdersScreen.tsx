@@ -247,7 +247,7 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       {/* Header */}
       <View style={styles.header}>
         {isTabRoot ? (

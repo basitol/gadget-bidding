@@ -1260,6 +1260,16 @@ export const updateUser = async (req: Request, res: Response) => {
     if (id === req.user!.user_id && is_active === false) {
       return sendError(res, 'You cannot deactivate your own account', 400);
     }
+    // Team accounts belong to Settings › Team (roles, last Super admin, who may change whom).
+    {
+      const { assertTeamChangeAllowed, TeamError } = await import('../../services/admin/team.service');
+      try {
+        await assertTeamChangeAllowed(req, id, { role, is_active });
+      } catch (e) {
+        if (e instanceof TeamError) return res.status(e.status).json({ success: false, error: e.message, code: e.code });
+        throw e;
+      }
+    }
     if (is_active === false) {
       const target = await prisma.user.findUnique({ where: { id }, select: { role: true } });
       if (target?.role === 'admin' && reason.length < 10) {

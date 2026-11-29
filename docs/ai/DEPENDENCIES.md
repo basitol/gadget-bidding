@@ -33,6 +33,7 @@ The approved dependency list. If a package is not here, don't add it without ask
 | Payments | Paystack over `axios` (Monnify code exists) | flutterwave SDK, stripe |
 | Images | `cloudinary` (prod), `multer` (upload), local disk in dev | sharp, aws-sdk |
 | Admin UI | shadcn (`radix-ui`), Tailwind 4, `sonner`, `class-variance-authority` | MUI, Chakra, antd |
+| QR codes (admin) | `qrcode` | qrcode.react, other QR libs |
 | Web landing | Astro 6, scoped CSS, `gsap`, `three` | Tailwind, React islands |
 | Error tracking | `@sentry/react-native` (mobile) | bugsnag, crashlytics |
 
@@ -50,8 +51,8 @@ Runtime: `@expo-google-fonts/inter`, `@expo/vector-icons`, `@gadget-bidding/shar
 Dev: `@sentry/cli`, `@types/react`, `typescript`.
 
 ### admin-dashboard
-Runtime: `@gadget-bidding/shared`, `@fontsource-variable/geist`, `@tailwindcss/vite`, `class-variance-authority`, `clsx`, `lucide-react`, `next-themes`, `radix-ui`, `react`, `react-dom`, `react-router-dom`, `shadcn`, `socket.io-client`, `sonner`, `tailwind-merge`, `tailwindcss`, `tw-animate-css`.
-Dev: `vite`, `@vitejs/plugin-react`, `typescript`, `@types/*`.
+Runtime: `@gadget-bidding/shared`, `@fontsource-variable/geist`, `@tailwindcss/vite`, `class-variance-authority`, `clsx`, `lucide-react`, `next-themes`, `qrcode` (2-step set-up QR, loaded only when set-up opens; approved 2026-11-28), `radix-ui`, `react`, `react-dom`, `react-router-dom`, `shadcn`, `socket.io-client`, `sonner`, `tailwind-merge`, `tailwindcss`, `tw-animate-css`.
+Dev: `vite`, `@vitejs/plugin-react`, `typescript`, `@types/*` (incl. `@types/qrcode`).
 
 ### web
 Runtime: `astro`, `gsap`, `three`, `@fontsource/{sora,manrope,jetbrains-mono}`.

@@ -4,6 +4,7 @@ import { Flag, Gavel, NotebookPen, Package } from 'lucide-react';
 import { toast } from 'sonner';
 import { peopleApi, type BuyerDetail, type BuyerOrder } from '@/api';
 import { SectionCard } from '@/components/attention';
+import { usePagedRows } from '@/components/TablePager';
 import { Seo } from '@/components/Seo';
 import { Chip, redOutline, secondary } from '@/components/SellerApplicationPanel';
 import type { Tone } from '@/components/shared';
@@ -21,7 +22,7 @@ import {
   PersonHeader,
   PersonTile,
   RestrictionNote,
-  RowsState,
+  PagedRowsState,
   StatusChip,
   Thumb,
   TintChip,
@@ -35,7 +36,6 @@ import {
   primary,
   td,
   th,
-  useRows,
   type ChipTone,
 } from './shared';
 import { PersonSheets, sheetCrumb, type PersonRef, type SheetAction } from './sheets';
@@ -245,14 +245,14 @@ function BuyerView({ id }: { id: string }) {
 const rowCls = 'border-b border-line last:border-0';
 
 function OrdersCard({ id, refreshKey }: { id: string; refreshKey: string }) {
-  const state = useRows(() => peopleApi.buyerOrders(id), `${id}|${refreshKey}`);
+  const state = usePagedRows(page => peopleApi.buyerOrders(id, page), id, refreshKey);
   return (
     <SectionCard
       icon={<Package className="size-5 text-blue-brand" aria-hidden />}
       title="Orders"
       description="Everything this buyer has won."
     >
-      <RowsState state={state} what="their orders" empty="No orders yet. Auctions they win show up here.">
+      <PagedRowsState state={state} what="their orders" empty="No orders yet. Auctions they win show up here.">
         {rows => (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] border-collapse text-left">
@@ -305,20 +305,20 @@ function OrdersCard({ id, refreshKey }: { id: string; refreshKey: string }) {
             </table>
           </div>
         )}
-      </RowsState>
+      </PagedRowsState>
     </SectionCard>
   );
 }
 
 function BidsCard({ id, refreshKey }: { id: string; refreshKey: string }) {
-  const state = useRows(() => peopleApi.buyerBids(id), `${id}|${refreshKey}`);
+  const state = usePagedRows(page => peopleApi.buyerBids(id, page), id, refreshKey);
   return (
     <SectionCard
       icon={<Gavel className="size-5 text-blue-brand" aria-hidden />}
       title="Live bids"
       description="Auctions they’re bidding in right now."
     >
-      <RowsState state={state} what="their live bids" empty="No live bids right now.">
+      <PagedRowsState state={state} what="their live bids" empty="No live bids right now.">
         {rows => (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] border-collapse text-left">
@@ -361,20 +361,20 @@ function BidsCard({ id, refreshKey }: { id: string; refreshKey: string }) {
             </table>
           </div>
         )}
-      </RowsState>
+      </PagedRowsState>
     </SectionCard>
   );
 }
 
 function DisputesCard({ id, refreshKey }: { id: string; refreshKey: string }) {
-  const state = useRows(() => peopleApi.buyerDisputes(id), `${id}|${refreshKey}`);
+  const state = usePagedRows(page => peopleApi.buyerDisputes(id, page), id, refreshKey);
   return (
     <SectionCard
       icon={<Flag className="size-5 text-blue-brand" aria-hidden />}
       title="Disputes"
       description="Cases on this buyer’s orders."
     >
-      <RowsState state={state} what="their disputes" empty="No disputes. Nothing has gone wrong on their orders.">
+      <PagedRowsState state={state} what="their disputes" empty="No disputes. Nothing has gone wrong on their orders.">
         {rows => (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] border-collapse text-left">
@@ -411,7 +411,7 @@ function DisputesCard({ id, refreshKey }: { id: string; refreshKey: string }) {
             </table>
           </div>
         )}
-      </RowsState>
+      </PagedRowsState>
     </SectionCard>
   );
 }

@@ -93,7 +93,7 @@ const TERMS_OF_USE: LegalDoc = {
       title: '4. Winning and paying',
       paras: [
         'If you win, pay within 24 hours by card, bank transfer or USSD through Paystack.',
-        "If you don't pay in time, the item goes to the next bidder and it counts as a missed payment. 3 missed payments in 90 days and your account is suspended.",
+        "If you don't pay in time, the item goes to the next bidder and it counts as a missed payment: the ₦1,000 commitment is kept, and you pay a ₦5,000 fee from your wallet before you can bid again. 3 missed payments in 90 days also pause bidding for 30 days.",
       ],
     },
     {
@@ -328,7 +328,7 @@ const SUMMARY: { key: string; title: string; body: string }[] = [
     key: 'pay',
     title: '24 hours to pay',
     body:
-      "Win it, pay within 24 hours by card, bank transfer or USSD. If time runs out, it goes to the next bidder and counts as a missed payment. 3 missed payments in 90 days pauses bidding for 30 days.",
+      "Win it, pay within 24 hours by card, bank transfer or USSD. If time runs out, it goes to the next bidder and counts as a missed payment: the ₦1,000 commitment is kept and a ₦5,000 fee is due before you bid again. 3 missed payments in 90 days also pause bidding for 30 days.",
   },
   {
     key: 'protection',

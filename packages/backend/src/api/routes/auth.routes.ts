@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Request, Response, Router } from 'express';
 import * as authController from '../controllers/auth.controller';
 import * as authValidator from '../validators/auth.validator';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
@@ -10,6 +10,8 @@ import {
 } from '../middlewares/security.middleware';
 
 import { getSignInPanel } from '../../services/admin/overview.service';
+import { clientOf } from '../../services/auth/sessions';
+import { sendError, sendSuccess } from '../../utils/response';
 
 const router: Router = Router();
 
@@ -226,5 +228,36 @@ router.put('/2fa', authRateLimiter, authenticate, authController.setTwoFactor);
  * @access  Private
  */
 router.get('/me', authenticate, authController.getCurrentUser);
+
+/**
+ * Team invites (Settings › Invite). The link in the email opens the dashboard's /invite/<token> page.
+ *   GET  /team-invite/:token         — who invited them, as what (404 / 410 with a code when it can't be used)
+ *   POST /team-invite/:token/accept  — { full_name, phone_number, password } → signed in
+ */
+const teamInvite =
+  (fn: (req: Request) => Promise<unknown>) =>
+  async (req: Request, res: Response) => {
+    const team = await import('../../services/admin/team.service');
+    try {
+      sendSuccess(res, await fn(req));
+    } catch (error: any) {
+      if (error instanceof team.TeamError) {
+        return res.status(error.status).json({ success: false, error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      sendError(res, 'That didn’t work. Try again.', 500);
+    }
+  };
+router.get(
+  '/team-invite/:token',
+  authRateLimiter,
+  teamInvite(async req => (await import('../../services/admin/team.service')).readInvite(String(req.params.token)))
+);
+router.post(
+  '/team-invite/:token/accept',
+  authRateLimiter,
+  teamInvite(async req =>
+    (await import('../../services/admin/team.service')).acceptInvite(String(req.params.token), req.body ?? {}, clientOf(req), req)
+  )
+);
 
 export default router;

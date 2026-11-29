@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, ActivityIndicator, Linking, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -13,27 +13,57 @@ import {
 import { fonts } from '../../constants';
 import { meService, MissedPayment, StrikeSummary } from '../../services/me.service';
 import { useToastStore } from '../../store/toastStore';
+import { formatCurrency } from '../../utils';
 
 const SUPPORT_EMAIL = 'help@gadgetsbidding.com';
 /** Failed · Outbid status pair from the design guide. */
 const RED = '#D9536A';
 const RED_TINT = '#FDF0F2';
+/** Ending soon · Due pair (needs attention). */
+const AMBER = '#DB7A2E';
+const AMBER_TINT = '#FFF6EE';
 const toast = (m: string) => useToastStore.getState().show(m, 'error');
 const dayMonth = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 /** "Dec 26, 2026" */
 const fullDate = (iso: string) =>
   new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
-/** Bidding is paused after too many missed payments: why, until when, and what still works. */
+/**
+ * Why bidding is blocked after missed payments: the ₦5,000 fee to bid again (paid here, from the
+ * wallet) and/or the 30-day pause after 3 misses, plus what still works.
+ */
 export const AccountPausedScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [data, setData] = useState<(StrikeSummary & { items: MissedPayment[] }) | null>(null);
+  const [paying, setPaying] = useState(false);
+
+  const load = useCallback(
+    () =>
+      meService
+        .missedPayments()
+        .then(setData)
+        .catch(e => toast(e instanceof Error && e.message ? e.message : "Couldn't load your account")),
+    []
+  );
 
   useEffect(() => {
-    meService
-      .missedPayments()
-      .then(setData)
-      .catch(e => toast(e instanceof Error && e.message ? e.message : "Couldn't load your account"));
-  }, []);
+    load();
+  }, [load]);
+
+  const payFee = async () => {
+    setPaying(true);
+    try {
+      await meService.payMissedPaymentFee();
+      useToastStore.getState().show('Fee paid. You can bid again.', 'success');
+      await load();
+    } catch (e) {
+      const msg = e instanceof Error && e.message ? e.message : 'That didn’t go through. Try again.';
+      toast(msg);
+      // "Add ₦… to your wallet, then pay the fee": take them to the wallet to top up.
+      if (/wallet/i.test(msg)) navigation.navigate('Wallet');
+    } finally {
+      setPaying(false);
+    }
+  };
 
   if (!data) {
     return (
@@ -45,8 +75,11 @@ export const AccountPausedScreen: React.FC<{ navigation: any }> = ({ navigation 
   }
 
   const until = data.bidding_paused_until;
+  const feeDue = data.fee_due;
   const since = Date.now() - data.lookback_days * 24 * 3_600_000;
   const recent = data.items.filter(m => new Date(m.created_at).getTime() >= since);
+  // Fee only (no pause): needs attention, not an error.
+  const feeOnly = !until && feeDue > 0;
 
   const appeal = () =>
     Linking.openURL(
@@ -58,23 +91,42 @@ export const AccountPausedScreen: React.FC<{ navigation: any }> = ({ navigation 
       <GlassHeader title="Account" onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.hero}>
-          <View style={styles.tile}>
-            <Ionicons name="lock-closed-outline" size={36} color={RED} />
+          <View style={[styles.tile, feeOnly && styles.tileDue]}>
+            <Ionicons
+              name={feeOnly ? 'wallet-outline' : 'lock-closed-outline'}
+              size={36}
+              color={feeOnly ? AMBER : RED}
+            />
           </View>
           <Text style={styles.title} accessibilityRole="header">
-            {until ? 'Your account is paused' : 'Bidding is back on'}
+            {until ? 'Your account is paused' : feeDue > 0 ? 'Pay the fee to bid again' : 'Bidding is back on'}
           </Text>
           <Text style={styles.sub}>
             {until ? (
               <>
                 {`You missed ${data.strikes} payment deadline${data.strikes === 1 ? '' : 's'} in ${data.lookback_days} days, so bidding is paused until `}
                 <Text style={styles.subStrong}>{fullDate(until)}</Text>.
+                {feeDue > 0 ? ` Pay the ${formatCurrency(feeDue)} fee now so you can bid as soon as it ends.` : ''}
               </>
+            ) : feeDue > 0 ? (
+              `You missed a payment deadline. Pay the ${formatCurrency(feeDue)} fee from your wallet and you can bid again straight away.`
             ) : (
-              'Your pause has ended. Pay within the deadline on every win to keep bidding.'
+              'Pay within the deadline on every win to keep bidding.'
             )}
           </Text>
         </View>
+
+        {feeDue > 0 ? (
+          <GlassCard style={[styles.card, styles.feeCard]}>
+            <View style={styles.feeRow}>
+              <Text style={styles.cardTitle}>Fee to bid again</Text>
+              <Text style={styles.feeAmount}>{formatCurrency(feeDue)}</Text>
+            </View>
+            <Text style={styles.feeNote}>
+              {`${formatCurrency(data.fee_per_miss)} for each missed payment, paid from your wallet balance. The ₦1,000 held when you bid was already kept.`}
+            </Text>
+          </GlassCard>
+        ) : null}
 
         <GlassCard style={styles.card}>
           <Text style={styles.cardTitle}>You can still</Text>
@@ -106,7 +158,15 @@ export const AccountPausedScreen: React.FC<{ navigation: any }> = ({ navigation 
         ) : null}
       </ScrollView>
       <FooterBar>
-        <PrimaryButton label="See my orders" onPress={() => navigation.navigate('Orders')} />
+        {feeDue > 0 ? (
+          <PrimaryButton
+            label={paying ? 'Paying…' : `Pay ${formatCurrency(feeDue)} from wallet`}
+            onPress={payFee}
+            disabled={paying}
+          />
+        ) : (
+          <PrimaryButton label="See my orders" onPress={() => navigation.navigate('Orders')} />
+        )}
         <Pressable
           onPress={appeal}
           style={styles.appealButton}
@@ -148,6 +208,11 @@ const styles = StyleSheet.create({
   },
   subStrong: { color: G.ink, fontFamily: fonts.medium },
   card: { padding: 16 },
+  feeCard: { marginBottom: 16 },
+  feeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  feeAmount: { color: G.ink, fontSize: 19, fontFamily: fonts.medium, fontVariant: ['tabular-nums'] },
+  feeNote: { color: G.slate, fontSize: 13, lineHeight: 19, fontFamily: fonts.regular, marginTop: 8 },
+  tileDue: { backgroundColor: AMBER_TINT },
   cardTitle: { color: G.ink, fontSize: 15, fontFamily: fonts.medium },
   cardList: { marginTop: 10 },
   missedCard: { marginTop: 16 },

@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { peopleApi, type PersonNote, type PersonStatus, type RestrictionView } from '@/api';
 import { Chip, initialsOf, Note, redOutline, secondary } from '@/components/SellerApplicationPanel';
 import { Badge, type Tone } from '@/components/shared';
+import { TablePager, type PagedRows } from '@/components/TablePager';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
 import { Bone, RowsSkeleton, SkeletonCard, TableSkeleton, usePageStatus } from '@/components/states';
 import { PillIndicator, UnderlineIndicator, useTabIndicator } from '@/components/tabs';
@@ -440,6 +441,43 @@ export function RowsState<T>({
   }
   if (state.rows.length === 0) return <EmptyRows>{empty}</EmptyRows>;
   return <>{children(state.rows)}</>;
+}
+
+/**
+ * RowsState for a table the server sends a page at a time (usePagedRows): the rows dim while the next
+ * page loads, a line with Try again if it didn't, and the page controls under the table.
+ */
+export function PagedRowsState<T>({
+  state,
+  what,
+  empty,
+  children,
+}: {
+  state: PagedRows<T>;
+  what: string;
+  empty: string;
+  children: (rows: T[]) => ReactNode;
+}) {
+  return (
+    <>
+      {state.error && state.rows ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-line bg-[#FDF0F2] px-6 py-3">
+          <p className="min-w-0 flex-1 text-[14px] text-ink">
+            That page didn’t load. <span className="text-slate">{errorText(state.error)}</span>
+          </p>
+          <Button variant="outline" className={rowSecondary} onClick={state.retry}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
+      <div aria-busy={state.loading || undefined} className={cn('transition-opacity duration-150', state.loading && state.rows && 'opacity-60')}>
+        <RowsState state={state} what={what} empty={empty}>
+          {children}
+        </RowsState>
+      </div>
+      {state.rows?.length ? <TablePager pager={state} /> : null}
+    </>
+  );
 }
 
 /** Item thumbnail (radius 12, Fill behind). */

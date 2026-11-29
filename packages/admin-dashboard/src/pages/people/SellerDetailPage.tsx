@@ -4,6 +4,7 @@ import { Gavel, IdCard, NotebookPen, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
 import { peopleApi, sellerApplicationsApi, type SellerDetail, type SellerListing } from '@/api';
 import { SectionCard } from '@/components/attention';
+import { usePagedRows } from '@/components/TablePager';
 import { Seo } from '@/components/Seo';
 import { Chip, docChip, Note, redOutline, secondary } from '@/components/SellerApplicationPanel';
 import { useConfirmDialog } from '@/components/ConfirmDialogProvider';
@@ -23,6 +24,7 @@ import {
   PersonHeader,
   PersonTile,
   RestrictionNote,
+  PagedRowsState,
   RowsState,
   StatusChip,
   Thumb,
@@ -264,14 +266,14 @@ function SellerView({ id }: { id: string }) {
 const rowCls = 'border-b border-line last:border-0';
 
 function ListingsCard({ id, refreshKey }: { id: string; refreshKey: string }) {
-  const state = useRows(() => peopleApi.sellerListings(id), `${id}|${refreshKey}`);
+  const state = usePagedRows(page => peopleApi.sellerListings(id, page), id, refreshKey);
   return (
     <SectionCard
       icon={<Gavel className="size-5 text-blue-brand" aria-hidden />}
       title="Listings"
       description="Live, in review and recently sold."
     >
-      <RowsState state={state} what="their listings" empty="No listings yet. What they send for review shows up here.">
+      <PagedRowsState state={state} what="their listings" empty="No listings yet. What they send for review shows up here.">
         {rows => (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] border-collapse text-left">
@@ -318,13 +320,13 @@ function ListingsCard({ id, refreshKey }: { id: string; refreshKey: string }) {
             </table>
           </div>
         )}
-      </RowsState>
+      </PagedRowsState>
     </SectionCard>
   );
 }
 
 function PayoutsCard({ id, refreshKey }: { id: string; refreshKey: string }) {
-  const state = useRows(() => peopleApi.sellerPayouts(id), `${id}|${refreshKey}`);
+  const state = usePagedRows(page => peopleApi.sellerPayouts(id, page), id, refreshKey);
   return (
     <SectionCard
       icon={<Wallet className="size-5 text-blue-brand" aria-hidden />}
@@ -336,7 +338,7 @@ function PayoutsCard({ id, refreshKey }: { id: string; refreshKey: string }) {
         </Link>
       }
     >
-      <RowsState state={state} what="their payouts" empty="No payouts yet.">
+      <PagedRowsState state={state} what="their payouts" empty="No payouts yet.">
         {rows => (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] border-collapse text-left">
@@ -369,7 +371,7 @@ function PayoutsCard({ id, refreshKey }: { id: string; refreshKey: string }) {
             </table>
           </div>
         )}
-      </RowsState>
+      </PagedRowsState>
     </SectionCard>
   );
 }

@@ -260,7 +260,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const rowProps = { colors, styles };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
         <TouchableOpacity
           style={styles.backButton}

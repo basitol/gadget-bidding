@@ -372,7 +372,7 @@ export const AuctionDetailScreen: React.FC<AuctionDetailScreenProps> = ({
   const isOwner = currentAuction.seller_id === user?.id;
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom', 'left', 'right']}>
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
@@ -809,11 +809,10 @@ export const AuctionDetailScreen: React.FC<AuctionDetailScreenProps> = ({
               />
               <Text style={styles.bidPolicyText}>
                 If you win, pay within {BID_PAYMENT_DEADLINE_HOURS} hours.
-                Missing payment forfeits the{' '}
-                {formatCurrency(BID_COMMITMENT_AMOUNT)} hold, suspends your
-                account, and requires a{' '}
-                {formatCurrency(BID_DEFAULT_PENALTY_AMOUNT)} reactivation
-                penalty.
+                Missing payment keeps the{' '}
+                {formatCurrency(BID_COMMITMENT_AMOUNT)} commitment, and you pay a{' '}
+                {formatCurrency(BID_DEFAULT_PENALTY_AMOUNT)} fee before you can bid
+                again.
               </Text>
             </View>
 
@@ -843,7 +842,7 @@ export const AuctionDetailScreen: React.FC<AuctionDetailScreenProps> = ({
                 <Text style={styles.successNote}>
                   {placedAuto
                     ? `We'll bid for you only when someone outbids you, one step at a time, and never past your maximum. ${formatCurrency(BID_COMMITMENT_AMOUNT)} is held while you're bidding.`
-                    : `You're the highest bidder. ${formatCurrency(BID_COMMITMENT_AMOUNT)} is held only while you stay on top, and we'll alert you if someone outbids you.`}
+                    : `You're the highest bidder. ${formatCurrency(BID_COMMITMENT_AMOUNT)} is held until the auction ends, and we'll alert you if someone outbids you.`}
                 </Text>
                 <Button title="Keep watching" onPress={closeBidSheet} fullWidth size="lg" />
               </PopIn>

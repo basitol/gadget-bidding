@@ -47,7 +47,7 @@ export const AuthShell: React.FC<{
   <View style={styles.root}>
     <StatusBar style="dark" />
     <Image source={require('../../../assets/backgrounds/glass-bg.jpg')} style={styles.bg} />
-    <SafeAreaView style={styles.flex} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.flex} edges={['top', 'bottom', 'left', 'right']}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.header}>
           <Pressable

@@ -69,8 +69,10 @@ export function LoginPage() {
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [twoStep, setTwoStep] = useState<{ id: string; hint: string } | null>(null);
+  const [twoStep, setTwoStep] = useState<{ id: string; method: 'email' | 'totp' | 'sms'; hint: string } | null>(null);
   const [code, setCode] = useState('');
+  /** Signing in with a backup code (abcd-efgh-jk) instead of the app. */
+  const [backup, setBackup] = useState(false);
 
   if (existing?.role === 'admin' && localStorage.getItem('gb_admin_token')) {
     return <Navigate to="/" replace />;
@@ -94,7 +96,7 @@ export function LoginPage() {
     try {
       const res = await login(email.trim().toLowerCase(), password);
       if (res.done) navigate('/');
-      else setTwoStep({ id: res.verification_id, hint: res.email_hint });
+      else setTwoStep({ id: res.verification_id, method: res.method, hint: res.email_hint ?? res.phone_hint ?? '' });
     } catch (err: any) {
       if (err instanceof ApiError && err.code === 'ADMIN_PAUSED') {
         setPaused((err.data as PauseDetails) ?? { email: email.trim().toLowerCase(), paused_at: null, reason: null });
@@ -130,38 +132,63 @@ export function LoginPage() {
         <PausedNotice details={paused} onBack={backToSignIn} />
       ) : twoStep ? (
         <form onSubmit={submitCode} noValidate className={`${authForm} gb-fade-up`}>
-          <AuthHeading title="Check your email">We sent a 6-digit code to {twoStep.hint}.</AuthHeading>
-          <AuthField id="code" label="Sign-in code" error={error || undefined}>
+          {backup ? (
+            <AuthHeading title="Use a backup code">Type one of the codes you saved when you set up 2-step sign-in. Each works once.</AuthHeading>
+          ) : twoStep.method === 'totp' ? (
+            <AuthHeading title="Enter your app code">Open your authenticator app and type the 6-digit code for Gadgets Bidding.</AuthHeading>
+          ) : twoStep.method === 'sms' ? (
+            <AuthHeading title="Check your phone">We texted a 6-digit code to {twoStep.hint}.</AuthHeading>
+          ) : (
+            <AuthHeading title="Check your email">We sent a 6-digit code to {twoStep.hint}.</AuthHeading>
+          )}
+          <AuthField id="code" label={backup ? 'Backup code' : 'Sign-in code'} error={error || undefined}>
               <input
                 id="code"
-                inputMode="numeric"
+                inputMode={backup ? 'text' : 'numeric'}
                 autoComplete="one-time-code"
-                maxLength={6}
+                maxLength={backup ? 12 : 6}
                 autoFocus
                 value={code}
+                placeholder={backup ? 'abcd-efgh-jk' : undefined}
                 onChange={e => {
-                  setCode(e.target.value.replace(/\D/g, ''));
+                  setCode(backup ? e.target.value.replace(/[^a-zA-Z0-9-]/g, '') : e.target.value.replace(/\D/g, ''));
                   setError('');
                 }}
                 aria-invalid={!!error}
                 aria-describedby={error ? 'code-error' : undefined}
-                className={`${authInput} tracking-[0.4em] tabular-nums`}
+                className={`${authInput} ${backup ? 'font-mono tracking-[0.1em]' : 'tracking-[0.4em]'} tabular-nums`}
               />
           </AuthField>
-          <AuthSubmit busy={busy} disabled={code.length !== 6}>
+          <AuthSubmit busy={busy} disabled={backup ? code.replace(/-/g, '').length !== 10 : code.length !== 6}>
             {busy ? 'Checking…' : 'Sign in'}
           </AuthSubmit>
-          <button
-            type="button"
-            onClick={() => {
-              setTwoStep(null);
-              setCode('');
-              setError('');
-            }}
-            className={`${authLink} self-start`}
-          >
-            Use a different account
-          </button>
+          <div className="flex flex-wrap justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setTwoStep(null);
+                setCode('');
+                setError('');
+                setBackup(false);
+              }}
+              className={authLink}
+            >
+              Use a different account
+            </button>
+            {twoStep.method === 'totp' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setBackup(b => !b);
+                  setCode('');
+                  setError('');
+                }}
+                className={authLink}
+              >
+                {backup ? 'Use the app instead' : 'Use a backup code'}
+              </button>
+            ) : null}
+          </div>
         </form>
       ) : (
         <form onSubmit={submit} noValidate className={authForm}>

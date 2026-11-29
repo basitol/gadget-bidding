@@ -26,7 +26,8 @@ sequenceDiagram
 
 - Sign-up variants: phone + OTP (legacy), email-first buyer (`/auth/signup/email → verify → complete`), seller (`/auth/seller/signup/*`), staff join (`/auth/staff/*`), social (`POST /auth/social`, Google/Apple).
 - Mobile picks buyer vs seller at sign-in (`account_type`); the server refuses the wrong one.
-- Revocation: logout = one token; password reset, account delete, store close, staff removal, admin suspend = all refresh tokens. Access JWTs live until expiry, but `isActive` is checked per request.
+- Revocation: logout = one token; password reset, account delete, store close, staff removal, admin suspend = all refresh tokens. Access JWTs live until expiry, but `isActive` is checked per request. Admin access tokens also carry `sid` and stop as soon as that session is revoked (`SESSION_ENDED`).
+- Team invite: Settings › Invite → `admin_invites` (sha256 token, 72 h) → email link `/invite/<token>` → `GET /auth/team-invite/:token` → `POST …/accept {full_name, phone_number, password}` (signed in) → `/auth/2fa/setup|confirm` (authenticator) → `POST /admin/me/backup-codes`. Sign-in with the app also accepts a backup code.
 - Files: `services/auth/*`, `api/middlewares/auth.middleware.ts`, mobile `src/store/authStore.ts`, `src/services/api.ts`.
 
 ## 2. Listing → auction
@@ -86,7 +87,7 @@ flowchart TD
   P -- wallet --> WL[confirmPayment: applyBalanceDelta debit + ledger row]
   P -- saved card --> SC[/me/orders/:id/pay-with-card/]
   PS & WL & SC --> PAID[order paid + processing<br/>winner hold released<br/>seller 'Sold' alert]
-  P -- no --> MP[expirePendingOrders: keep ₦1,000 as fee,<br/>MissedPayment row, 3 strikes → 30-day bidding pause]
+  P -- no --> MP[expirePendingOrders, order row locked: keep ₦1,000,<br/>MissedPayment row with ₦5,000 fee to bid again,<br/>3 strikes in 90 days → 30-day bidding pause]
   MP --> SCO[Second-chance offer to next bidder, 12 h]
   SCO -->|accept| P
   SCO -->|decline / expire| SCO2[next bidder or cancel]

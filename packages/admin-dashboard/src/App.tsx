@@ -5,6 +5,9 @@ import { AdminShell } from './components/shell/AdminShell';
 import { ConfirmDialogProvider } from './components/ConfirmDialogProvider';
 import { PageSkeleton } from './components/states';
 import { LocalBusinessJsonLd } from './components/Seo';
+import { RequireArea } from './components/RequireArea';
+import { AccessProvider, useAccess } from './lib/access';
+import type { AdminArea } from '@gadget-bidding/shared';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
@@ -29,8 +32,23 @@ const SellerApplicationsPage = lazy(() =>
 const RulesPage = lazy(() =>
   import('./pages/RulesPage').then(m => ({ default: m.RulesPage }))
 );
-const SettingsPage = lazy(() =>
-  import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage }))
+const TeamPage = lazy(() =>
+  import('./pages/settings/TeamPage').then(m => ({ default: m.TeamPage }))
+);
+const InvitePage = lazy(() =>
+  import('./pages/settings/InvitePage').then(m => ({ default: m.InvitePage }))
+);
+const MemberPage = lazy(() =>
+  import('./pages/settings/MemberPage').then(m => ({ default: m.MemberPage }))
+);
+const RolesPage = lazy(() =>
+  import('./pages/settings/RolesPage').then(m => ({ default: m.RolesPage }))
+);
+const AccountPage = lazy(() =>
+  import('./pages/settings/AccountPage').then(m => ({ default: m.AccountPage }))
+);
+const InviteAcceptPage = lazy(() =>
+  import('./pages/InviteAcceptPage').then(m => ({ default: m.InviteAcceptPage }))
 );
 const GadgetsPage = lazy(() =>
   import('./pages/GadgetsPage').then(m => ({ default: m.GadgetsPage }))
@@ -52,9 +70,6 @@ const BuyerDetailPage = lazy(() =>
 );
 const SellerDetailPage = lazy(() =>
   import('./pages/people/SellerDetailPage').then(m => ({ default: m.SellerDetailPage }))
-);
-const AdminsPage = lazy(() =>
-  import('./pages/UsersPage').then(m => ({ default: m.AdminsPage }))
 );
 const AuctionsPage = lazy(() =>
   import('./pages/AuctionsPage').then(m => ({ default: m.AuctionsPage }))
@@ -141,14 +156,23 @@ function NotFoundEntry() {
   return <NotFoundPage signedOut />;
 }
 
-function Guard({ children }: { children: React.ReactNode }) {
+function Guard({ children, area }: { children: React.ReactNode; area?: AdminArea | AdminArea[] }) {
   return (
     <RequireAdmin>
-      <AdminShell>
-        <Suspense fallback={<PageFallback />}>{children}</Suspense>
-      </AdminShell>
+      <AccessProvider>
+        <AdminShell>
+          <Suspense fallback={<PageFallback />}>{area ? <RequireArea area={area}>{children}</RequireArea> : children}</Suspense>
+        </AdminShell>
+      </AccessProvider>
     </RequireAdmin>
   );
+}
+
+/** /settings opens Team for people who can see it, otherwise My account. */
+function SettingsIndex() {
+  const { me, ready, can } = useAccess();
+  if (!me && !ready) return <PageFallback />;
+  return <Navigate to={can('team') ? '/settings/team' : '/settings/account'} replace />;
 }
 
 export function App() {
@@ -160,114 +184,43 @@ export function App() {
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/invite/:token" element={<InviteAcceptPage />} />
+            <Route path="/" element={<Guard><OverviewPage /></Guard>} />
             <Route path="/tasks" element={<Guard><TasksPage /></Guard>} />
-            <Route path="/reports" element={<Guard><ReportsPage /></Guard>} />
-            <Route path="/sellers/applications" element={<Guard><SellerApplicationsPage /></Guard>} />
-            <Route path="/rules" element={<Guard><RulesPage /></Guard>} />
-            <Route path="/settings" element={<Guard><SettingsPage /></Guard>} />
-            <Route path="/device-models" element={<Guard><DeviceModelsPage /></Guard>} />
-            <Route
-              path="/"
-              element={
-                <Guard>
-                  <OverviewPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/gadgets"
-              element={
-                <Guard>
-                  <GadgetsPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/auctions"
-              element={
-                <Guard>
-                  <AuctionsPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/orders"
-              element={
-                <Guard>
-                  <OrdersPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/backoffice"
-              element={
-                <Guard>
-                  <BackofficePage />
-                </Guard>
-              }
-            />
-            <Route path="/buyers" element={<Guard><PeopleEntry /></Guard>} />
-            <Route path="/buyers/:id" element={<Guard><BuyerDetailPage /></Guard>} />
-            <Route path="/sellers/:id" element={<Guard><SellerDetailPage /></Guard>} />
-            <Route path="/users/suspended" element={<Guard><PeopleEntry /></Guard>} />
-            <Route path="/sellers" element={<Guard><PeopleEntry /></Guard>} />
-            <Route
-              path="/admins"
-              element={
-                <Guard>
-                  <AdminsPage />
-                </Guard>
-              }
-            />
+            <Route path="/notifications" element={<Guard><NotificationsPage /></Guard>} />
+
+            {/* Queues: each needs its area in the person's role (Settings › Roles & permissions). */}
+            <Route path="/sellers/applications" element={<Guard area="seller_kyb"><SellerApplicationsPage /></Guard>} />
+            <Route path="/gadgets" element={<Guard area="listings"><GadgetsPage /></Guard>} />
+            <Route path="/reports" element={<Guard area="listings"><ReportsPage /></Guard>} />
+            <Route path="/backoffice" element={<Guard area="inspections"><BackofficePage /></Guard>} />
+            <Route path="/disputes" element={<Guard area="disputes"><DisputesPage /></Guard>} />
+            <Route path="/support" element={<Guard area="disputes"><SupportPage /></Guard>} />
+            <Route path="/auctions" element={<Guard area="auctions"><AuctionsPage /></Guard>} />
+            <Route path="/payouts" element={<Guard area="payouts"><PayoutsPage /></Guard>} />
+            <Route path="/payments" element={<Guard area="payouts"><PaymentsPage /></Guard>} />
+            <Route path="/orders" element={<Guard area={['payouts', 'inspections']}><OrdersPage /></Guard>} />
+
+            {/* Users */}
+            <Route path="/buyers" element={<Guard area="users"><PeopleEntry /></Guard>} />
+            <Route path="/buyers/:id" element={<Guard area="users"><BuyerDetailPage /></Guard>} />
+            <Route path="/sellers/:id" element={<Guard area="users"><SellerDetailPage /></Guard>} />
+            <Route path="/users/suspended" element={<Guard area="users"><PeopleEntry /></Guard>} />
+            <Route path="/sellers" element={<Guard area="users"><PeopleEntry /></Guard>} />
             <Route path="/users" element={<Navigate to="/buyers" replace />} />
-            <Route
-              path="/support"
-              element={
-                <Guard>
-                  <SupportPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/disputes"
-              element={
-                <Guard>
-                  <DisputesPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/payments"
-              element={
-                <Guard>
-                  <PaymentsPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/payouts"
-              element={
-                <Guard>
-                  <PayoutsPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/notifications"
-              element={
-                <Guard>
-                  <NotificationsPage />
-                </Guard>
-              }
-            />
-            <Route
-              path="/audit"
-              element={
-                <Guard>
-                  <AuditPage />
-                </Guard>
-              }
-            />
+
+            {/* Settings */}
+            <Route path="/rules" element={<Guard area="rules"><RulesPage /></Guard>} />
+            <Route path="/device-models" element={<Guard area="rules"><DeviceModelsPage /></Guard>} />
+            <Route path="/audit" element={<Guard area="audit"><AuditPage /></Guard>} />
+            <Route path="/settings" element={<Guard><SettingsIndex /></Guard>} />
+            <Route path="/settings/team" element={<Guard area="team"><TeamPage /></Guard>} />
+            <Route path="/settings/team/:id" element={<Guard area="team"><MemberPage /></Guard>} />
+            <Route path="/settings/invite" element={<Guard area="team"><InvitePage /></Guard>} />
+            <Route path="/settings/roles" element={<Guard area="team"><RolesPage /></Guard>} />
+            <Route path="/settings/account" element={<Guard><AccountPage /></Guard>} />
+            <Route path="/admins" element={<Navigate to="/settings/team" replace />} />
+
             <Route path="/404" element={<NotFoundEntry />} />
             <Route path="*" element={<NotFoundEntry />} />
           </Routes>

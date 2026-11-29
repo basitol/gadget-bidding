@@ -1,3 +1,4 @@
+import type { AdminArea, AccessLevel, AdminPermissions, RoleTint } from '@gadget-bidding/shared';
 import { disconnectAdminSocket } from '@/lib/socket';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api/v1';
@@ -152,6 +153,7 @@ function tokenExpiresSoon(token: string, bufferSeconds = 90) {
 function isAuthPath(path: string) {
   return (
     path.startsWith('/auth/login') ||
+    path.startsWith('/auth/team-invite') ||
     path.startsWith('/auth/refresh-token') ||
     path.startsWith('/auth/password/')
   );
@@ -236,6 +238,8 @@ export function setSession(
   user: AdminUser,
   refreshToken?: string
 ) {
+  const previous = getStoredUser();
+  if (previous && previous.id !== user.id) localStorage.removeItem('gb_admin_me');
   localStorage.setItem('gb_admin_token', token);
   localStorage.setItem('gb_admin_user', JSON.stringify(user));
   if (refreshToken) {
@@ -246,6 +250,7 @@ export function setSession(
 }
 
 export function clearSession() {
+  localStorage.removeItem('gb_admin_me');
   localStorage.removeItem('gb_admin_token');
   localStorage.removeItem('gb_admin_refresh_token');
   localStorage.removeItem('gb_admin_user');
@@ -399,7 +404,14 @@ function qs(params: Record<string, string | number | boolean | undefined>) {
 
 type SignInResult =
   | { done: true; user: AdminUser }
-  | { done: false; verification_id: string; email_hint: string };
+  | {
+      done: false;
+      verification_id: string;
+      /** email: we emailed a code · totp: the authenticator app · sms: we texted a code */
+      method: 'email' | 'totp' | 'sms';
+      email_hint?: string;
+      phone_hint?: string;
+    };
 
 function finishSignIn(data: {
   user: AdminUser;
@@ -420,7 +432,13 @@ export async function login(identifier: string, password: string): Promise<SignI
     body: JSON.stringify({ identifier, password }),
   });
   if (json.data?.two_factor_required) {
-    return { done: false, verification_id: json.data.verification_id, email_hint: json.data.email_hint };
+    return {
+      done: false,
+      verification_id: json.data.verification_id,
+      method: json.data.method ?? 'email',
+      email_hint: json.data.email_hint,
+      phone_hint: json.data.phone_hint,
+    };
   }
   return finishSignIn(json.data);
 }
@@ -1167,17 +1185,17 @@ export const peopleApi = {
       `/admin/people${qs({ tab, search: params.search, page: params.page })}`
     ),
   buyer: (id: string) => request<{ data: BuyerDetail }>(`/admin/people/buyers/${id}`),
-  buyerOrders: (id: string) => request<{ data: BuyerOrder[] }>(`/admin/people/buyers/${id}/orders`),
-  buyerBids: (id: string) => request<{ data: BuyerLiveBid[] }>(`/admin/people/buyers/${id}/bids`),
-  buyerDisputes: (id: string) => request<{ data: PersonDispute[] }>(`/admin/people/buyers/${id}/disputes`),
+  buyerOrders: (id: string, page = 1) => request<PageResult<BuyerOrder>>(`/admin/people/buyers/${id}/orders?page=${page}`),
+  buyerBids: (id: string, page = 1) => request<PageResult<BuyerLiveBid>>(`/admin/people/buyers/${id}/bids?page=${page}`),
+  buyerDisputes: (id: string, page = 1) => request<PageResult<PersonDispute>>(`/admin/people/buyers/${id}/disputes?page=${page}`),
   seller: (id: string) => request<{ data: SellerDetail }>(`/admin/people/sellers/${id}`),
   liftListingPause: (id: string) =>
     request<{ data: { cleared_at: string; failed_cleared: number }; message?: string }>(
       `/admin/people/sellers/${id}/lift-listing-pause`,
       { method: 'POST' }
     ),
-  sellerListings: (id: string) => request<{ data: SellerListing[] }>(`/admin/people/sellers/${id}/listings`),
-  sellerPayouts: (id: string) => request<{ data: SellerPayoutItem[] }>(`/admin/people/sellers/${id}/payouts`),
+  sellerListings: (id: string, page = 1) => request<PageResult<SellerListing>>(`/admin/people/sellers/${id}/listings?page=${page}`),
+  sellerPayouts: (id: string, page = 1) => request<PageResult<SellerPayoutItem>>(`/admin/people/sellers/${id}/payouts?page=${page}`),
   notes: (id: string) => request<{ data: PersonNote[] }>(`/admin/people/${id}/notes`),
   addNote: (id: string, body: string) =>
     request<{ data: PersonNote }>(`/admin/people/${id}/notes`, { method: 'POST', body: JSON.stringify({ body }) }),
@@ -1447,4 +1465,207 @@ export const sellerStoreAdminApi = {
     request<{ success: boolean; data: { closed_at: null } }>(`/admin/sellers/${sellerId}/reopen-store`, {
       method: 'POST',
     }),
+};
+
+/* ---------------- Settings › Team, Invite, Roles & permissions, My account ---------------- */
+
+export type { AdminArea, AccessLevel, AdminPermissions, RoleTint };
+
+export type TeamRole = {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  tint: RoleTint;
+  is_super: boolean;
+  is_system: boolean;
+  permissions: AdminPermissions;
+  manage_count: number;
+  view_count: number;
+  members?: number;
+  updated_at: string;
+};
+
+/** The role chip on a person: "Support". */
+export type RoleChip = { id: string; name: string; tint: RoleTint; is_super: boolean };
+
+/** A signed-in device ("Chrome on macOS"). We don't look up places, so "Where" is the IP. */
+export type TeamSession = {
+  id: string;
+  device: string;
+  kind: 'computer' | 'phone' | 'tablet' | null;
+  ip: string | null;
+  signed_in_at: string | null;
+  last_seen_at: string | null;
+  current: boolean;
+};
+
+export type MyAccount = {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string;
+  joined_at: string | null;
+  first_account: boolean;
+  invited_by: string | null;
+  role: TeamRole | null;
+  access: Record<AdminArea, AccessLevel>;
+  two_factor: {
+    enabled: boolean;
+    method: 'email' | 'totp' | 'sms' | null;
+    enabled_at: string | null;
+    backup_codes_left: number;
+    backup_codes_total: number;
+  };
+  sessions: TeamSession[];
+};
+
+export type TeamMember = {
+  id: string;
+  name: string;
+  email: string | null;
+  status: 'active' | 'suspended';
+  role: RoleChip | null;
+  two_factor: boolean;
+  last_active_at: string | null;
+  joined_at: string | null;
+};
+
+export type TeamInvite = {
+  id: string;
+  name: string;
+  email: string;
+  role: RoleChip;
+  state: 'waiting' | 'expired';
+  sent_at: string;
+  expires_at: string;
+  invited_by: string | null;
+};
+
+export type TeamOverview = {
+  stats: {
+    members: number;
+    active_today: number;
+    invites_waiting: number;
+    invites_expired: number;
+    without_two_step: number;
+    suspended: number;
+  };
+  members: TeamMember[];
+  invites: TeamInvite[];
+  suspended: (TeamMember & { suspended_at: string | null; reason: string | null })[];
+};
+
+export type MemberDetail = Omit<TeamMember, 'role'> & {
+  phone: string;
+  role: TeamRole | null;
+  two_factor_method: 'email' | 'totp' | 'sms' | null;
+  two_factor_enabled_at: string | null;
+  invited_by: string | null;
+  changes_this_month: number;
+  sessions: number;
+  suspended_at: string | null;
+  suspend_reason: string | null;
+};
+
+export type MemberActivityItem = {
+  id: string;
+  action: string;
+  area: string | null;
+  text: string;
+  detail: string | null;
+  at: string | null;
+  ip: string | null;
+};
+
+export type MemberSignIn = { id: string; at: string | null; ip: string | null; device: string };
+
+export type PendingApproval = {
+  id: string;
+  kind: 'suspend' | 'pause_listings';
+  reason: string;
+  note: string | null;
+  until: string | null;
+  close_store: boolean;
+  asked_at: string;
+  person: { id: string; name: string; email: string | null; type: 'buyer' | 'seller' };
+  asked_by: { id: string; name: string } | null;
+};
+
+export type InviteDetails = {
+  email: string;
+  full_name: string;
+  role: { name: string; description: string };
+  can: string[];
+  invited_by: string | null;
+  expires_at: string;
+};
+
+const json = (body: unknown) => ({ body: JSON.stringify(body) });
+
+export const teamApi = {
+  me: () => request<{ data: MyAccount }>('/admin/me'),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ data: { signed_out: number } }>('/admin/me/password', { method: 'POST', ...json({ current_password, new_password }) }),
+  signOutOthers: () => request<{ data: { signed_out: number } }>('/admin/me/sessions/sign-out-others', { method: 'POST' }),
+  endMySession: (id: string) => request(`/admin/me/sessions/${id}`, { method: 'DELETE' }),
+  newBackupCodes: (password: string) =>
+    request<{ data: { codes: string[] } }>('/admin/me/backup-codes', { method: 'POST', ...json({ password }) }),
+
+  overview: () => request<{ data: TeamOverview }>('/admin/team'),
+  member: (id: string) => request<{ data: MemberDetail }>(`/admin/team/${id}`),
+  activity: (id: string, page = 1) => request<PageResult<MemberActivityItem>>(`/admin/team/${id}/activity?page=${page}`),
+  sessions: (id: string) => request<{ data: { sessions: TeamSession[] } }>(`/admin/team/${id}/sign-ins`),
+  signInHistory: (id: string, page = 1) => request<PageResult<MemberSignIn>>(`/admin/team/${id}/sign-ins/history?page=${page}`),
+  changeRole: (id: string, role_id: string) =>
+    request<{ data: MemberDetail }>(`/admin/team/${id}/role`, { method: 'PUT', ...json({ role_id }) }),
+  suspend: (id: string, reason: string) =>
+    request<{ data: MemberDetail }>(`/admin/team/${id}/suspend`, { method: 'POST', ...json({ reason }) }),
+  reactivate: (id: string) => request<{ data: MemberDetail }>(`/admin/team/${id}/reactivate`, { method: 'POST' }),
+  signOutEverywhere: (id: string) =>
+    request<{ data: { signed_out: number } }>(`/admin/team/${id}/sign-out-everywhere`, { method: 'POST' }),
+  resetTwoStep: (id: string) => request<{ data: MemberDetail }>(`/admin/team/${id}/reset-two-step`, { method: 'POST' }),
+  endSession: (id: string, sid: string) => request(`/admin/team/${id}/sessions/${sid}`, { method: 'DELETE' }),
+  remove: (id: string) => request(`/admin/team/${id}`, { method: 'DELETE' }),
+
+  invitePreview: (role_id: string) => request<{ data: EmailPreview }>(`/admin/team/invites/preview${qs({ role_id })}`),
+  invite: (body: { full_name: string; email: string; role_id: string }) =>
+    request<{ data: { id: string; email: string; email_sent: boolean; expires_at: string } }>('/admin/team/invites', {
+      method: 'POST',
+      ...json(body),
+    }),
+  resendInvite: (id: string) =>
+    request<{ data: { email: string; email_sent: boolean; expires_at: string } }>(`/admin/team/invites/${id}/resend`, {
+      method: 'POST',
+    }),
+  cancelInvite: (id: string) => request(`/admin/team/invites/${id}`, { method: 'DELETE' }),
+
+  roles: () => request<{ data: TeamRole[] }>('/admin/roles'),
+  createRole: (body: { name: string; description: string; tint: RoleTint; permissions: AdminPermissions }) =>
+    request<{ data: TeamRole }>('/admin/roles', { method: 'POST', ...json(body) }),
+  updateRole: (id: string, body: Partial<{ name: string; description: string; permissions: AdminPermissions }>) =>
+    request<{ data: TeamRole }>(`/admin/roles/${id}`, { method: 'PATCH', ...json(body) }),
+  deleteRole: (id: string) => request(`/admin/roles/${id}`, { method: 'DELETE' }),
+
+  approvals: () => request<{ data: PendingApproval[] }>('/admin/approvals'),
+};
+
+/** 2-step with an authenticator app: set up (a new phone too), then confirm with the first code. */
+export const twoStepApi = {
+  setupApp: () =>
+    request<{ data: { secret: string; otpauth_uri: string } }>('/auth/2fa/setup', { method: 'POST', ...json({ method: 'totp' }) }),
+  confirmApp: (code: string) => request('/auth/2fa/confirm', { method: 'POST', ...json({ method: 'totp', code }) }),
+};
+
+/** The invite link's page (/invite/:token), before there's a session. */
+export const inviteApi = {
+  read: (token: string) => request<{ data: InviteDetails }>(`/auth/team-invite/${encodeURIComponent(token)}`),
+  accept: async (token: string, body: { full_name: string; phone_number: string; password: string }) => {
+    const res = await request<{ data: { access_token: string; refresh_token: string; user: AdminUser } }>(
+      `/auth/team-invite/${encodeURIComponent(token)}/accept`,
+      { method: 'POST', ...json(body) }
+    );
+    setSession(res.data.access_token, res.data.user, res.data.refresh_token);
+    return res.data.user;
+  },
 };

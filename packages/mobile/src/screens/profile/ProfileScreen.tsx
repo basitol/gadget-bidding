@@ -178,7 +178,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   }, [isSeller, navigation, wallet?.balance]);
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <ScrollView
         showsVerticalScrollIndicator={false}
         refreshControl={

@@ -63,8 +63,12 @@ export const GlassTabBar: React.FC<BottomTabBarProps> = ({ state, navigation }) 
 
     if (!placed.current || reduced || from === state.index) {
       placed.current = true;
-      left.setValue(toL);
-      right.setValue(toR);
+      // A zero-length native animation, not setValue: once a tab switch has animated the pill
+      // natively, setValue alone doesn't redraw it on iOS, so a resize (folding an iPhone Duo)
+      // left it at the old width's spot.
+      const place = (v: Animated.Value, toValue: number) =>
+        Animated.timing(v, { toValue, duration: 0, useNativeDriver: true });
+      Animated.parallel([place(left, toL), place(right, toR)]).start();
       return;
     }
     const goingRight = state.index > from;
@@ -90,7 +94,13 @@ export const GlassTabBar: React.FC<BottomTabBarProps> = ({ state, navigation }) 
   };
 
   return (
-    <View style={[styles.wrap, { paddingBottom: Math.max(insets.bottom, 12) }]} pointerEvents="box-none">
+    <View
+      style={[
+        styles.wrap,
+        { paddingBottom: Math.max(insets.bottom, 12), paddingLeft: 16 + insets.left, paddingRight: 16 + insets.right },
+      ]}
+      pointerEvents="box-none"
+    >
       <View style={styles.bar} onLayout={onLayout} accessibilityRole="tablist">
         {BlurView ? (
           <>

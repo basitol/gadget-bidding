@@ -31,7 +31,9 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       methods: ['GET', 'POST'],
       credentials: true,
     },
-    pingTimeout: 60000,
+    // Notice a dead mobile connection within ~45 s (25 s ping + 20 s wait); lower is too
+    // aggressive for 3G.
+    pingTimeout: 20000,
     pingInterval: 25000,
   });
 
@@ -44,12 +46,26 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
         return next(new Error('Authentication required'));
       }
 
-      const decoded = jwt.verify(token, config.jwt.secret) as JwtPayload;
+      // The app reacts to these exact messages (mobile socket.service): "Token expired" →
+      // refresh and retry; "Invalid token" → refresh once; "Server busy" → back off and retry;
+      // "Account suspended" → stop.
+      let decoded: JwtPayload;
+      try {
+        decoded = jwt.verify(token, config.jwt.secret) as JwtPayload;
+      } catch (error) {
+        return next(new Error(error instanceof jwt.TokenExpiredError ? 'Token expired' : 'Invalid token'));
+      }
       // Same rule as the HTTP authenticate(): a suspended or deleted account can't connect.
-      const user = await prisma.user.findUnique({
-        where: { id: decoded.user_id },
-        select: { isActive: true },
-      });
+      let user: { isActive: boolean | null } | null;
+      try {
+        user = await prisma.user.findUnique({
+          where: { id: decoded.user_id },
+          select: { isActive: true },
+        });
+      } catch (error) {
+        logger.error('Socket auth lookup failed:', error);
+        return next(new Error('Server busy'));
+      }
       if (!user || user.isActive === false) {
         return next(new Error('Account suspended'));
       }
@@ -60,7 +76,7 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       next();
     } catch (error) {
       logger.error('Socket authentication error:', error);
-      next(new Error('Invalid token'));
+      next(new Error('Server busy'));
     }
   });
 
@@ -221,6 +237,8 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             ...(error?.code === 'MAINTENANCE' && { code: error.code, maintenance: error.maintenance }),
             // APP_UPDATE_REQUIRED → "Time to update".
             ...(error?.code === 'APP_UPDATE_REQUIRED' && { code: error.code, min_version: error.release?.min_version }),
+            // BIDDING_FEE_DUE / BIDDING_PAUSED / … → the Account screen.
+            ...(error instanceof biddingService.BiddingBlockedError && { code: error.code, ...error.data }),
           });
         }
       }

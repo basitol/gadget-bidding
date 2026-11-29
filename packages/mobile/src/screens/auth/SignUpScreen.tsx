@@ -64,7 +64,7 @@ export const SignUpScreen: React.FC<SignUpScreenProps> = ({ navigation }) => {
       <StatusBar style="dark" />
       <Image source={require('../../../assets/backgrounds/glass-bg.jpg')} style={styles.bg} />
 
-      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+      <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
         <View style={styles.header}>
           <Pressable
             onPress={() =>

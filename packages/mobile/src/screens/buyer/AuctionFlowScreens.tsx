@@ -51,6 +51,8 @@ const toast = (msg: string, type: 'success' | 'error' = 'error') =>
   useToastStore.getState().show(msg, type);
 
 /** Design guide "Seller" status colours (seller identity). */
+/** Server messages for "you can't bid right now" after missed payments (pause or unpaid fee). */
+const BIDDING_BLOCKED = /bidding is paused|fee to bid again/i;
 const SELLER_TINT = '#F5F2FF';
 const SELLER_INK = '#7C68E8';
 const bidsLabel = (n: number) => `${n} bid${n === 1 ? '' : 's'}`;
@@ -677,7 +679,8 @@ export const PlaceBidScreen: React.FC<{ navigation: any; route: any }> = ({
         e instanceof Error
           ? e.message
           : 'Your bid didn’t go through. Try again.';
-      if (/bidding is paused/i.test(msg)) {
+      // Missed-payment pause or unpaid ₦5,000 fee: the Account screen explains it and takes the fee.
+      if (BIDDING_BLOCKED.test(msg)) {
         navigation.navigate('AccountPaused');
         return;
       }
@@ -919,11 +922,12 @@ export const OutbidScreen: React.FC<{ navigation: any; route: any }> = ({
       await placeBid(auctionId, amount);
       navigation.replace('BidPlaced', { auctionId, amount });
     } catch (e) {
-      toast(
-        e instanceof Error
-          ? e.message
-          : 'Your bid didn’t go through. Try again.'
-      );
+      const msg = e instanceof Error ? e.message : 'Your bid didn’t go through. Try again.';
+      if (BIDDING_BLOCKED.test(msg)) {
+        navigation.navigate('AccountPaused');
+        return;
+      }
+      toast(msg);
     } finally {
       setBusy(false);
     }
