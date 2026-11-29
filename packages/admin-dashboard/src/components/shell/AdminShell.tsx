@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, ChevronDown, ChevronRight, LogOut, Menu, Search, Settings, Users } from 'lucide-react';
+import { Bell, ChevronDown, ChevronRight, LogOut, Menu, Search, SearchX, Settings, Users } from 'lucide-react';
 import { clearSession, getStoredUser } from '@/api';
 import { useQueues } from '@/hooks/useQueues';
-import { NAV, SUB_NAV, TINTS, activeItem, crumbsFor, type NavItem } from '@/lib/nav';
+import type { AdminArea } from '@gadget-bidding/shared';
+import { useAccess } from '@/lib/access';
+import { NAV, TINTS, activeItem, crumbsFor, subNavFor, type NavItem } from '@/lib/nav';
 import { cn } from '@/lib/utils';
 import { Icon3d, LogoMark, type Icon3dName } from '@/components/shell/Icon3d';
 import { SearchDialog } from '@/components/shell/SearchDialog';
+import { OfflineBanner, PageCrumbProvider, PageStatusProvider, useNetState, type PageStatus } from '@/components/states';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import {
   DropdownMenu,
@@ -39,18 +42,33 @@ const countLabel = (n?: number | null) => (n == null ? null : n > 999 ? '999+' :
 
 /* ---------------- Rail ---------------- */
 
-const RAIL: { key: string; label: string; to: string; icon: Icon3dName; count?: 'live_auctions' | 'kyb' | 'listing_review' | 'inspection_hub' | 'unread_notifications' }[] = [
-  { key: 'auctions', label: 'Live auctions', to: '/auctions', icon: 'gavel', count: 'live_auctions' },
-  { key: 'kyb', label: 'Seller KYB', to: '/sellers/applications', icon: 'idcard', count: 'kyb' },
-  { key: 'listings', label: 'Listing review', to: '/gadgets?status=pending', icon: 'camera', count: 'listing_review' },
-  { key: 'hub', label: 'Inspection hub', to: '/backoffice', icon: 'box', count: 'inspection_hub' },
-  { key: 'money', label: 'Payouts & escrow', to: '/payouts', icon: 'wallet' },
-  { key: 'rules', label: 'Fees & rules', to: '/rules', icon: 'tag' },
+const RAIL: {
+  key: string;
+  label: string;
+  to: string;
+  icon: Icon3dName;
+  count?: 'live_auctions' | 'kyb' | 'listing_review' | 'inspection_hub' | 'unread_notifications';
+  area?: AdminArea;
+}[] = [
+  { key: 'auctions', label: 'Live auctions', to: '/auctions', icon: 'gavel', count: 'live_auctions', area: 'auctions' },
+  { key: 'kyb', label: 'Seller KYB', to: '/sellers/applications', icon: 'idcard', count: 'kyb', area: 'seller_kyb' },
+  { key: 'listings', label: 'Listing review', to: '/gadgets?status=pending', icon: 'camera', count: 'listing_review', area: 'listings' },
+  { key: 'hub', label: 'Inspection hub', to: '/backoffice', icon: 'box', count: 'inspection_hub', area: 'inspections' },
+  { key: 'money', label: 'Payouts & escrow', to: '/payouts', icon: 'wallet', area: 'payouts' },
+  { key: 'rules', label: 'Fees & rules', to: '/rules', icon: 'tag', area: 'rules' },
   { key: 'updates', label: 'Updates', to: '/notifications', icon: 'bell', count: 'unread_notifications' },
 ];
 
+/** Pages the role can open. Until we know the role (first visit), everything shows. */
+function useVisible() {
+  const { me, can, needsTwoStep } = useAccess();
+  // Money pages show when 2-step is the only thing missing: the page says how to turn it on.
+  return (area?: AdminArea | AdminArea[]) => !me || !area || can(area) || needsTwoStep(area);
+}
+
 function Rail({ active }: { active?: NavItem }) {
   const { counts } = useQueues();
+  const visible = useVisible();
   return (
     <nav
       aria-label="Shortcuts"
@@ -63,7 +81,7 @@ function Rail({ active }: { active?: NavItem }) {
       >
         <LogoMark size={38} />
       </Link>
-      {RAIL.map(item => {
+      {RAIL.filter(item => visible(item.area)).map(item => {
         const n = item.count ? counts?.[item.count] : undefined;
         const on = active?.key === item.key;
         return (
@@ -133,6 +151,9 @@ function NavRow({ item, active, count, onNavigate }: { item: NavItem; active: bo
 function SidebarBody({ active, onNavigate }: { active?: NavItem; onNavigate?: () => void }) {
   const { counts, tasks } = useQueues();
   const user = getStoredUser();
+  const { me } = useAccess();
+  const visible = useVisible();
+  const roleName = me?.role?.name ?? 'Admin';
   const [queuesOpen, setQueuesOpen] = useState(true);
   const countOf = (item: NavItem) => (item.count === 'tasks' ? tasks : item.count ? counts?.[item.count] : undefined);
   const row = (item: NavItem) => (
@@ -180,7 +201,7 @@ function SidebarBody({ active, onNavigate }: { active?: NavItem; onNavigate?: ()
         </Link>
       </div>
 
-      <div className="mt-2 flex flex-col gap-1">{NAV.filter(n => n.group === 'main').map(row)}</div>
+      <div className="mt-2 flex flex-col gap-1">{NAV.filter(n => n.group === 'main' && visible(n.area)).map(row)}</div>
 
       <div className="mt-4 flex items-center justify-between px-3">
         <button
@@ -193,11 +214,11 @@ function SidebarBody({ active, onNavigate }: { active?: NavItem; onNavigate?: ()
           <ChevronDown className={cn('size-3.5 transition-transform duration-150', !queuesOpen && '-rotate-90')} />
         </button>
       </div>
-      {queuesOpen ? <div className="flex flex-col gap-1">{NAV.filter(n => n.group === 'queues').map(row)}</div> : null}
+      {queuesOpen ? <div className="flex flex-col gap-1">{NAV.filter(n => n.group === 'queues' && visible(n.area)).map(row)}</div> : null}
 
       <div className="min-h-6 flex-1" />
 
-      <div className="flex flex-col gap-1">{NAV.filter(n => n.group === 'settings').map(row)}</div>
+      <div className="flex flex-col gap-1">{NAV.filter(n => n.group === 'settings' && visible(n.area)).map(row)}</div>
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -210,7 +231,7 @@ function SidebarBody({ active, onNavigate }: { active?: NavItem; onNavigate?: ()
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[15px] font-medium text-ink">{user?.full_name?.split(' ')[0] || 'Admin'}</span>
-              <span className="block truncate text-[13px] text-slate">Admin</span>
+              <span className="block truncate text-[13px] text-slate">{roleName}</span>
             </span>
             <ChevronRight className="size-4 shrink-0 text-slate" />
           </button>
@@ -218,11 +239,11 @@ function SidebarBody({ active, onNavigate }: { active?: NavItem; onNavigate?: ()
         <DropdownMenuContent side="right" align="end" className="w-56 rounded-xl">
           <DropdownMenuLabel className="font-normal">
             <div className="truncate text-sm font-medium text-ink">{user?.full_name}</div>
-            <div className="text-xs text-slate">Admin</div>
+            <div className="text-xs text-slate">{roleName}</div>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem asChild>
-            <Link to="/settings">Your account</Link>
+            <Link to="/settings/account">My account</Link>
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={signOut}>
             <LogOut className="size-4" /> Sign out
@@ -250,11 +271,16 @@ function HeaderButton({ label, onClick, to, children }: { label: string; onClick
 }
 
 function SubNav({ pathname, search }: { pathname: string; search: string }) {
-  const group = SUB_NAV.find(g => g.match.includes(pathname));
+  const { me, can, needsTwoStep } = useAccess();
+  const group = subNavFor(pathname);
   if (!group || (pathname === '/sellers' && search.includes('kyb=pending'))) return null;
+  const items = group.items.filter(
+    i => !me || !i.area || can(i.area, i.need ?? 'view') || (i.need !== 'manage' && needsTwoStep(i.area))
+  );
+  if (items.length < 2) return null;
   return (
     <nav aria-label="Pages in this area" className="mb-6 flex flex-wrap gap-2">
-      {group.items.map(i => (
+      {items.map(i => (
         <NavLink
           key={i.to}
           to={i.to}
@@ -277,8 +303,24 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const active = useMemo(() => activeItem(location.pathname, location.search), [location.pathname, location.search]);
-  const crumbs = crumbsFor(location.pathname, location.search);
+  const matched = useMemo(() => activeItem(location.pathname, location.search), [location.pathname, location.search]);
+  const net = useNetState();
+  const [pageStatus, setPageStatus] = useState<PageStatus>(null);
+  const [pageCrumb, setPageCrumb] = useState<string | null>(null);
+  // Bumped when the connection comes back: the page mounts again and loads fresh data.
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = useCallback(() => setReloadKey(k => k + 1), []);
+  const notFound = pageStatus === 'Not found';
+  // An unknown address (an old /orders/… link, say) can start like a real page: don't light that page up.
+  const active = notFound ? undefined : matched;
+  const status = net.down ? 'Offline' : notFound ? null : pageStatus;
+  const crumbs = notFound
+    ? ['Not found', ...(status ? [status] : [])]
+    : [
+        ...crumbsFor(location.pathname, location.search),
+        ...(pageCrumb ? [pageCrumb] : []),
+        ...(status ? [status] : []),
+      ];
   const ActiveIcon = active?.icon;
 
   useEffect(() => {
@@ -313,7 +355,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
             <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-blue-brand">
               <ActiveIcon className="size-4 text-white" strokeWidth={2} />
             </span>
-          ) : null}
+          ) : (
+            <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-slate">
+              <SearchX className="size-4 text-white" strokeWidth={2} />
+            </span>
+          )}
           <nav aria-label="Breadcrumb" className="min-w-0">
             <ol className="flex items-center gap-1.5 text-[18px]">
               {crumbs.map((c, i) => (
@@ -330,7 +376,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </ol>
           </nav>
           <div className="ml-auto flex items-center gap-2">
-            <HeaderButton label="Team" to="/admins">
+            <HeaderButton label="Team" to="/settings/team">
               <Users className="size-[18px]" strokeWidth={1.8} />
             </HeaderButton>
             <HeaderButton label="Settings" to="/settings">
@@ -342,13 +388,18 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </div>
         </header>
         <div className="flex-1 px-6 pb-8">
-          <SubNav pathname={location.pathname} search={location.search} />
-          {children}
+          <OfflineBanner onBack={reload} />
+          {notFound ? null : <SubNav pathname={location.pathname} search={location.search} />}
+          <PageStatusProvider value={setPageStatus}>
+            <PageCrumbProvider value={setPageCrumb}>
+              <Fragment key={reloadKey}>{children}</Fragment>
+            </PageCrumbProvider>
+          </PageStatusProvider>
         </div>
       </main>
 
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
-        <SheetContent side="left" className="gb-canvas w-[288px] p-4">
+        <SheetContent side="left" className="gb-canvas p-4 data-[side=left]:w-[288px]">
           <SheetTitle className="sr-only">Menu</SheetTitle>
           <SidebarBody active={active} onNavigate={() => setMenuOpen(false)} />
         </SheetContent>

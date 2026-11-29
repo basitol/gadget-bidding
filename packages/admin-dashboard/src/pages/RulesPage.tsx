@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
 import { adminApi, type RuleRow } from '@/api';
+import { AppControls } from '@/components/AppControls';
 import { SectionCard } from '@/components/attention';
 import { Icon3d } from '@/components/shell/Icon3d';
 import { ErrorAlert, PageHeader } from '@/components/shared';
 import { Skeleton } from '@/components/ui/skeleton';
 
-function Rows({ rows }: { rows: RuleRow[] }) {
+/** A rule can list bands (the platform fee is by sale price). */
+type Row = RuleRow & { tiers?: string[] };
+
+function Rows({ rows }: { rows: Row[] }) {
   return (
     <dl>
       {rows.map(r => (
@@ -13,6 +17,15 @@ function Rows({ rows }: { rows: RuleRow[] }) {
           <dt className="text-[15px] text-slate sm:w-64">{r.label}</dt>
           <dd className="flex-1">
             <div className="text-[15px] font-medium text-ink">{r.value}</div>
+            {r.tiers?.length ? (
+              <ul className="my-1.5 grid gap-1">
+                {r.tiers.map(t => (
+                  <li key={t} className="text-[15px] tabular-nums text-ink">
+                    {t}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {r.note ? <div className="text-[13px] text-slate">{r.note}</div> : null}
           </dd>
         </div>
@@ -23,7 +36,7 @@ function Rows({ rows }: { rows: RuleRow[] }) {
 
 /** Read-only: the fees and rules the apps run on, straight from the backend's settings. */
 export function RulesPage() {
-  const [data, setData] = useState<{ fees: RuleRow[]; rules: RuleRow[]; review_targets: RuleRow[] } | null>(null);
+  const [data, setData] = useState<{ fees: Row[]; rules: Row[]; review_targets: Row[] } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     adminApi
@@ -36,7 +49,7 @@ export function RulesPage() {
     <div>
       <PageHeader
         title="Fees & rules"
-        description="What buyers and sellers are charged and the deadlines the apps enforce. These come from the server settings; changing one needs a deploy."
+        description="What buyers and sellers are charged and the deadlines the apps enforce (these need a deploy to change), then app versions and maintenance."
         path="/rules"
       />
       <ErrorAlert>{error}</ErrorAlert>
@@ -51,6 +64,8 @@ export function RulesPage() {
           <SectionCard icon={<Icon3d name="shield" size={26} />} title="Team review targets">
             <Rows rows={data.review_targets} />
           </SectionCard>
+          <h2 className="mt-4 text-[13px] font-medium uppercase tracking-[0.04em] text-slate">The app</h2>
+          <AppControls />
         </div>
       ) : !error ? (
         <Skeleton className="h-80 rounded-[24px]" />

@@ -12,7 +12,7 @@ import {
   BID_COMMITMENT_AMOUNT,
   BID_DEFAULT_PENALTY_AMOUNT,
   BID_PAYMENT_DEADLINE_HOURS,
-  PLATFORM_FEE_PERCENTAGE,
+  PLATFORM_FEE_TIERS,
 } from '@gadget-bidding/shared';
 import { useTheme } from '../../hooks';
 import { ThemeColors, fonts, spacing, borderRadius } from '../../constants';
@@ -29,11 +29,11 @@ type PolicyScreenProps = {
 const POLICY_SECTIONS = [
   {
     title: 'Bid commitment',
-    body: `You need at least ${formatCurrency(BID_COMMITMENT_AMOUNT)} available in your wallet to place a bid. When you are the current winning bidder, this amount is held as a commitment deposit. It is released if you are outbid or when you complete payment.`,
+    body: `You need at least ${formatCurrency(BID_COMMITMENT_AMOUNT)} available in your wallet to bid. On your first bid in an auction, ${formatCurrency(BID_COMMITMENT_AMOUNT)} is held as a commitment. It is released when the auction ends if you don't win, or when you pay if you do.`,
   },
   {
     title: 'Winning bid payment',
-    body: `If you win an auction, pay within ${BID_PAYMENT_DEADLINE_HOURS} hours. If payment is missed, the ${formatCurrency(BID_COMMITMENT_AMOUNT)} commitment is forfeited, your account is suspended, and reactivation requires a ${formatCurrency(BID_DEFAULT_PENALTY_AMOUNT)} penalty.`,
+    body: `If you win an auction, pay within ${BID_PAYMENT_DEADLINE_HOURS} hours. If payment is missed, the ${formatCurrency(BID_COMMITMENT_AMOUNT)} commitment is kept and you pay a ${formatCurrency(BID_DEFAULT_PENALTY_AMOUNT)} fee from your wallet before you can bid again. 3 missed payments in 90 days also pause bidding for 30 days.`,
   },
   {
     title: 'Second-place buyer',
@@ -41,7 +41,7 @@ const POLICY_SECTIONS = [
   },
   {
     title: 'Seller fees',
-    body: `Sellers are charged a ${PLATFORM_FEE_PERCENTAGE}% platform fee on successful sales. The app shows estimated payout before a seller lists an auction.`,
+    body: `Sellers pay a platform fee only on successful sales, by sale price: ${PLATFORM_FEE_TIERS.map(t => t.label).join('; ')}. The app shows the estimated payout before a seller lists an auction.`,
   },
   {
     title: 'Backoffice delivery',
@@ -119,7 +119,7 @@ export const PolicyScreen: React.FC<PolicyScreenProps> = ({ navigation }) => {
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
         <TouchableOpacity
           style={styles.backButton}

@@ -63,13 +63,17 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ visible, onClose, chil
       </Animated.View>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.holder}
+        style={[styles.holder, { paddingTop: insets.top + 8 }]}
         pointerEvents="box-none"
       >
         <Animated.View
           style={[
             // Callers that pass no style get the standard sheet panel.
-            style ?? [styles.panel, { paddingBottom: 20 + insets.bottom }],
+            // Side insets too: on iPhone Duo the status bar is a column down the right edge.
+            style ?? [
+              styles.panel,
+              { paddingBottom: 20 + insets.bottom, paddingLeft: 20 + insets.left, paddingRight: 20 + insets.right },
+            ],
             { transform: [{ translateY: y }], opacity: reduced ? scrim : 1 },
           ]}
         >
@@ -96,5 +100,7 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 28,
     paddingHorizontal: 20,
     paddingTop: 24,
+    // Never taller than the space under the status bar (a ScrollView inside then scrolls).
+    maxHeight: '100%',
   },
 });

@@ -1,0 +1,59 @@
+# Roadmap
+
+Small, single-purpose tasks — **one task per prompt/session**. Each has a "done when" so it can be verified with [CHECKLIST.md](CHECKLIST.md). Product scope lives in `docs/PRD.md`; this is the engineering queue.
+
+Status: `todo` · `doing` · `done` · `needs decision` (product call first). Priority order within each section is top-down; the owner reorders.
+
+## Now
+
+| # | Task | Status | Done when |
+| --- | --- | --- | --- |
+| 1 | Finish seller hub (mobile screens) and verify listing-manage / hub / listing-pause (backend committed in `fab1297`) | doing | Hub screens registered in `screens/sell/hub`; migrations apply on a clean DB (`pnpm db:validate:empty`); manage and hub flows walked on a device. |
+| 2 | Missed-payment rules: ₦1,000 kept + ₦5,000 fee to bid again + 3 misses in 90 days → 30-day pause | done | Built and tested; app, terms, help and landing copy match. |
+| 3 | Round kobo conversions in `paystack.service.ts` (l.43, l.209) | done | All `* 100` wrapped in `Math.round`; wallet funding + order payment verified in Paystack sandbox. |
+| 4 | Fix the 2 backend lint errors | done | `pnpm --filter @gadget-bidding/backend lint` exits 0. |
+| 5 | Add a `type-check` script to `packages/mobile` | done | `pnpm -r type-check` covers mobile. |
+
+## Next — from the 2026-11-28 reviews (see BUGS.md › Open)
+
+| # | Task | Status | Done when |
+| --- | --- | --- | --- |
+| 20 | Social login: same 2-step challenge as password login; fail closed when Google/Apple client IDs are unset | todo (auth files: coordinate with the session reworking auth) | Social sign-in on a 2-step account asks for the code; missing client IDs refuse sign-in. |
+| 21 | Failed-attempt limit on every 6-digit code | todo (same) | 5 wrong codes delete the code; tested. |
+| 22 | Re-authenticate for email/phone change, 2-step change, account delete | todo (same) | Each asks for the password (and code when 2-step is on). |
+| 23 | Price-scaled deposit (incl. buy-now) and account linking | needs decision | Owner signs off the proposal doc. |
+| 24 | Case window + clawback when refunding after payout; refund to original method | needs decision | Refund after payout creates a SellerCharge; no wallet refunds for card payers. |
+| 25 | Idempotency keys on money POSTs (withdraw, pay, fund, bid) | todo | A replayed request never charges or pays twice. |
+| 26 | DB pool: one pool, acquire timeout, no `process.exit` on idle errors; stagger the admin overview queries | todo | No P2028 under the load test. |
+| 27 | Stop requiring Redis until a second instance needs it | todo | Backend starts and `/api/v1/health` is 200 with no Redis. |
+| 28 | Load test (k6) on staging: browsing, hot auction, mass ending, admin polling | todo | p95 targets in the performance review met. |
+
+## Earlier — correctness risks
+
+| # | Task | Status | Done when |
+| --- | --- | --- | --- |
+| 6 | Lock the auction row in `placeBid` (`SELECT … FOR UPDATE`) | done | Two concurrent bids at the same amount can't both succeed (scripted test). |
+| 7 | Create the buy-now order inside the same transaction (or make it recoverable) | done | Forced failure after buy-now leaves no ended auction without an order. |
+| 8 | Make hold releases atomic with `endAuction` | done | `releaseHold` accepts the caller's `tx`. |
+| 9 | Socket auth checks `isActive`; socket `bid:place` respects the app-version gate | done | Suspended user's socket is refused; old app can't bid via socket. |
+| 10 | Emit `order:updated` from order status changes (or remove the admin listener) | done | Admins receive `order:updated` on commit; queue counts refresh. (Orders list pages don't subscribe yet.) |
+| 11 | First automated tests: wallet funding idempotency, placeBid rules, payout run | doing (E2E harness covers funding, order payment, refunds, payout release, missed payment, bid locking, buy-now, auction end, order notify; `runDuePayouts` and jest unit tests still to do) | `pnpm test` runs real tests in CI. |
+
+## Later — platform
+
+| # | Task | Status | Done when |
+| --- | --- | --- | --- |
+| 12 | Settle Paystack transfer webhooks → enable `SELLER_PAYOUTS_LIVE` on staging | needs decision | A staging payout completes end to end without staff marking it. |
+| 13 | Buyer wallet withdrawals (currently 503) | needs decision | Product rules agreed; flow built with 2-step. |
+| 14 | Multi-instance readiness: Redis socket adapter, shared rate-limit store, single job runner | todo | Two backend instances run without double jobs or lost socket events. |
+| 15 | Expo SDK upgrade (54 → current) | needs decision | Separate branch; dev build + EAS build pass on both platforms. |
+| 16 | Wire `expo-updates` (OTA) or remove it | needs decision | |
+| 17 | Remove unused deps (`bull`, `crypto` placeholder) and dead `migrate:*` scripts | done | Install + build + type-check pass. |
+| 18 | Refresh stale docs: `SETUP.md`, `README.md`, `docs/launch-checklist.md`; delete root `app.json`/`eas.json` stubs | doing (docs done; root stubs wait for owner's OK) | Docs match DECISIONS.md and ARCHITECTURE.md. |
+| 19 | Confirm queue review targets (KYB 24 h, listings 24 h, hub 8 h, disputes 48 h) | needs decision | Product signs off or new values set. |
+
+## Rules for adding tasks
+
+- One user-visible outcome per row. If it needs "and", split it.
+- Write "done when" as something checkable, not "works".
+- Link the decision or bug it comes from.

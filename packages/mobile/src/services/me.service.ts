@@ -145,6 +145,9 @@ export interface MissedPayment {
   gadget_image: string | null;
   winning_bid: number;
   forfeited_amount: number;
+  /** ₦5,000 fee to bid again (0 for misses before that rule). */
+  fee_amount: number;
+  fee_paid_at: string | null;
   auction_ended_at: string | null;
   created_at: string;
 }
@@ -155,6 +158,9 @@ export interface StrikeSummary {
   lookback_days: number;
   pause_days: number;
   bidding_paused_until: string | null;
+  /** Unpaid missed-payment fees; bidding is blocked while above 0. */
+  fee_due: number;
+  fee_per_miss: number;
 }
 
 export const meService = {
@@ -164,6 +170,9 @@ export const meService = {
       MissedPayment &
         StrikeSummary & { nth: number; outcome: 'next_bidder' | 'cancelled'; category_slug: string | null }
     >(api.get(`/me/missed-payments/${id}`)),
+  /** Pay every unpaid missed-payment fee from the wallet. Fails with "Add ₦… to your wallet" if short. */
+  payMissedPaymentFee: () =>
+    call<{ paid: number; reference: string | null; fee_due: number }>(api.post('/me/missed-payments/fee')),
   /** Upload photos for a problem report; returns their URLs. */
   uploadPhotos: async (localUris: string[]): Promise<string[]> => {
     if (!localUris.length) return [];

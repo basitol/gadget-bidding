@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { clientOf } from '../../services/auth/sessions';
 import { sendSuccess, sendError } from '../../utils/response';
 import * as authService from '../../services/auth/auth.service';
 import * as twoFactorService from '../../services/auth/twoFactor.service';
@@ -98,6 +99,7 @@ export const login = async (req: Request, res: Response) => {
       account_type,
       device_id,
       device_label,
+      client: clientOf(req),
     });
     recordAdminSignIn(req, tokens);
 
@@ -113,6 +115,9 @@ export const login = async (req: Request, res: Response) => {
       .catch(err => {
         logger.error('Failed to record login audit:', err);
       });
+    if (error instanceof authService.AccountPausedError) {
+      return res.status(403).json({ success: false, error: error.message, code: error.code, data: error.details });
+    }
     sendError(res, error.message || 'Login failed', 401);
   }
 };
@@ -272,6 +277,7 @@ export const loginTwoFactor = async (req: Request, res: Response) => {
       account_type,
       device_id,
       device_label,
+      client: clientOf(req),
     });
     recordAdminSignIn(req, tokens);
     sendSuccess(res, tokens, 'Login successful');

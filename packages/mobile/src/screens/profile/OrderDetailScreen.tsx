@@ -406,7 +406,7 @@ export const OrderDetailScreen: React.FC<OrderDetailScreenProps> = ({
 
   if (!order) {
     return (
-      <SafeAreaView style={styles.container} edges={['top']}>
+      <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
         <View style={styles.header}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
@@ -537,7 +537,7 @@ export const OrderDetailScreen: React.FC<OrderDetailScreenProps> = ({
       ];
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity

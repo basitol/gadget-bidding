@@ -1,7 +1,8 @@
-import { ReactNode } from 'react';
-import { Search } from 'lucide-react';
+import { useRef, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { type Crumb } from '@/components/Breadcrumbs';
 import { Seo } from '@/components/Seo';
+import { PillIndicator, useTabIndicator } from '@/components/tabs';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge as ShadcnBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -187,11 +188,15 @@ export function StatusTabs({
   onValueChange: (value: string) => void;
   items: string[];
 }) {
+  const bar = useRef<HTMLDivElement>(null);
+  useTabIndicator(bar, value, 'status-tabs');
   return (
     <div
+      ref={bar}
       role="tablist"
-      className="inline-flex h-14 flex-wrap items-center rounded-2xl bg-muted/80 px-1 py-1.5"
+      className="relative inline-flex h-14 flex-wrap items-center rounded-2xl bg-muted/80 px-1 py-1.5"
     >
+      <PillIndicator className="rounded-xl bg-background shadow-toggle" />
       {items.map(item => {
         const active = value === item;
         return (
@@ -202,10 +207,8 @@ export function StatusTabs({
             aria-selected={active}
             onClick={() => onValueChange(item)}
             className={cn(
-              'mx-1 h-11 shrink-0 rounded-xl px-5 text-sm font-medium capitalize transition-all',
-              active
-                ? 'bg-background text-foreground shadow-toggle'
-                : 'bg-transparent text-muted-foreground hover:text-foreground'
+              'relative mx-1 h-11 shrink-0 rounded-xl px-5 text-sm font-medium capitalize transition-colors duration-150',
+              active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
             )}
           >
             {item}
@@ -340,19 +343,17 @@ export function SuccessAlert({ children }: { children: ReactNode }) {
   );
 }
 
-function pageWindow(n: number, totalPages: number, size = 5) {
-  if (totalPages <= size) {
-    return Array.from({ length: totalPages }, (_, i) => i + 1);
-  }
-  const half = Math.floor(size / 2);
-  let start = Math.max(1, n - half);
-  let end = start + size - 1;
-  if (end > totalPages) {
-    end = totalPages;
-    start = end - size + 1;
-  }
-  return Array.from({ length: end - start + 1 }, (_, i) => start + i);
+/** Page numbers to show: all of them up to 7, otherwise the first, the last and the ones around `page`. */
+function pageItems(page: number, totalPages: number): (number | 'gap')[] {
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  if (totalPages <= 7) return range(1, totalPages);
+  if (page <= 4) return [...range(1, 5), 'gap', totalPages];
+  if (page >= totalPages - 3) return [1, 'gap', ...range(totalPages - 4, totalPages)];
+  return [1, 'gap', page - 1, page, page + 1, 'gap', totalPages];
 }
+
+const pageButton =
+  'inline-flex h-9 items-center justify-center rounded-[10px] border text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:pointer-events-none';
 
 export function Pagination({
   page,
@@ -369,23 +370,23 @@ export function Pagination({
   onChange: (page: number) => void;
   onLimitChange?: (limit: number) => void;
 }) {
-  const pages = pageWindow(page, Math.max(1, totalPages));
-  const from = total === 0 ? 0 : (page - 1) * (limit || 20) + 1;
-  const to = Math.min(page * (limit || 20), total);
+  const last = Math.max(1, totalPages);
+  const size = limit || 20;
+  const from = total === 0 ? 0 : (page - 1) * size + 1;
+  const to = Math.min(page * size, total);
+  const step = cn(pageButton, 'gap-1 border-border bg-card px-3 text-ink hover:bg-fill disabled:text-faint');
 
   return (
-    <div className="flex flex-col gap-3 border-t bg-muted/30 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 border-t px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
-        <span>
-          {total === 0 ? 'No results' : `Showing ${from}–${to} of ${total}`}
-        </span>
+        <span>{total === 0 ? 'No results' : `Showing ${from}–${to} of ${total}`}</span>
         {onLimitChange ? (
           <div className="flex items-center gap-2">
             <Label className="text-muted-foreground">Rows</Label>
             <SelectField
-              value={String(limit || 20)}
+              value={String(size)}
               onValueChange={v => onLimitChange(Number(v))}
-              triggerClassName="min-w-[80px] w-[80px]"
+              triggerClassName="min-w-[104px] w-[104px]"
               options={[
                 { value: '10', label: '10' },
                 { value: '20', label: '20' },
@@ -396,50 +397,38 @@ export function Pagination({
           </div>
         ) : null}
       </div>
-      <div className="flex flex-wrap gap-1">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={page <= 1}
-          onClick={() => onChange(1)}
-        >
-          First
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={page <= 1}
-          onClick={() => onChange(page - 1)}
-        >
-          Prev
-        </Button>
-        {pages.map(p => (
-          <Button
-            key={p}
-            variant={p === page ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => onChange(p)}
-          >
-            {p}
-          </Button>
-        ))}
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={page >= totalPages}
-          onClick={() => onChange(page + 1)}
-        >
+      <nav aria-label="Pages" className="flex flex-wrap items-center gap-2">
+        <button type="button" className={step} disabled={page <= 1} onClick={() => onChange(page - 1)}>
+          <ChevronLeft className="size-4" aria-hidden />
+          Previous
+        </button>
+        {pageItems(page, last).map((p, i) =>
+          p === 'gap' ? (
+            <span key={`gap-${i}`} className="inline-flex size-9 items-center justify-center text-sm text-muted-foreground" aria-hidden>
+              …
+            </span>
+          ) : (
+            <button
+              key={p}
+              type="button"
+              aria-label={`Page ${p}`}
+              aria-current={p === page ? 'page' : undefined}
+              className={cn(
+                pageButton,
+                'min-w-9 px-2',
+                p === page ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-ink hover:bg-fill'
+              )}
+              onClick={() => p !== page && onChange(p)}
+            >
+              {p}
+            </button>
+          )
+        )}
+        <button type="button" className={step} disabled={page >= last} onClick={() => onChange(page + 1)}>
           Next
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={page >= totalPages}
-          onClick={() => onChange(totalPages)}
-        >
-          Last
-        </Button>
-      </div>
+          <ChevronRight className="size-4" aria-hidden />
+        </button>
+      </nav>
     </div>
   );
 }

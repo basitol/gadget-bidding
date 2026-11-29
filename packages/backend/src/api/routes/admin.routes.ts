@@ -1,4 +1,4 @@
-import { NextFunction, Request, Response, Router } from 'express';
+import { Request, Response, Router } from 'express';
 import * as adminController from '../controllers/admin.controller';
 import { authenticate, adminOnly } from '../middlewares/auth.middleware';
 import { adminMutationRateLimiter } from '../middlewares/security.middleware';
@@ -6,29 +6,47 @@ import * as auditService from '../../services/audit/audit.service';
 import * as privacyService from '../../services/buyer/privacy.service';
 import { sendError, sendSuccess } from '../../utils/response';
 import { adminRouter as appConfigAdminRoutes } from './appConfig.routes';
+import { searchEverything } from '../../services/admin/adminSearch.service';
 
 const router: Router = Router();
 
 router.use(authenticate, adminOnly);
 router.use(adminMutationRateLimiter);
-router.use((req: Request, _res: Response, next: NextFunction) => {
-  if (!['GET', 'HEAD'].includes(req.method)) {
-    auditService.recordAuditEventSafe({
-      req,
-      action: 'admin_mutation_attempt',
-      resourceType: 'admin',
-      changes: {
-        method: req.method,
-        path: req.originalUrl,
-        params: req.params,
-      },
-    });
-  }
-  next();
-});
+// Every change is written to the audit log by adminOnly (with what the person's role allows).
 
 /** App versions (forced update) and maintenance mode. */
 router.use('/app-config', appConfigAdminRoutes);
+
+/** GET /admin/search?q= — orders, people (email, name, phone, seller ID) and listings. */
+router.get('/search', async (req: Request, res: Response) => {
+  try {
+    sendSuccess(res, await searchEverything(String(req.query.q ?? '')));
+  } catch (error: any) {
+    sendError(res, error?.message || "Search didn't work. Try again.", 500);
+  }
+});
+
+/**
+ * POST /admin/client-errors { reference, page, status, message } — a page in the dashboard couldn't
+ * load. Recorded in the audit log so "View audit log" finds it by its reference (GB-PAY-504).
+ */
+router.post('/client-errors', async (req: Request, res: Response) => {
+  const clip = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : null);
+  const reference = clip(req.body?.reference, 40);
+  if (!reference || !/^GB-[A-Z]{2,6}-[A-Z0-9]{3}$/.test(reference)) return sendError(res, 'Send the error reference.', 400);
+  await auditService.recordAuditEvent({
+    req,
+    action: 'page_load_error',
+    resourceType: 'page',
+    changes: {
+      reference,
+      page: clip(req.body?.page, 120),
+      status: typeof req.body?.status === 'number' ? req.body.status : null,
+      message: clip(req.body?.message, 300),
+    },
+  });
+  sendSuccess(res, { logged: true });
+});
 
 router.get('/stats', adminController.getAdminStats);
 router.get('/overview', adminController.getOverview);
@@ -40,6 +58,7 @@ router.get('/activity', adminController.getActivity);
 
 router.get('/gadgets', adminController.getGadgets);
 router.get('/gadgets/pending', adminController.getPendingGadgets);
+router.get('/gadgets/:id', adminController.getGadgetReview);
 router.post('/gadgets/:id/approve', adminController.approveGadget);
 router.post('/gadgets/:id/reject', adminController.rejectGadget);
 
@@ -75,6 +94,8 @@ router.post('/disputes/:id/messages', adminController.postDisputeMessage);
 router.put('/disputes/:id/next-step', adminController.setDisputeNextStep);
 router.post('/disputes/:id/decision', adminController.decideDispute);
 router.post('/disputes/:id/return-received', adminController.markDisputeReturnReceived);
+router.put('/disputes/:id/hub-findings', adminController.setDisputeHubFindings);
+router.post('/disputes/:id/returned-to-seller', adminController.markDisputeReturnedToSeller);
 
 router.get('/payments', adminController.getPayments);
 router.get('/audit-logs', adminController.getAuditLogs);

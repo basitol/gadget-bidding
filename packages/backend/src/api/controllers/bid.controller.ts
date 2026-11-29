@@ -15,6 +15,11 @@ import * as autoBidService from '../../services/buyer/autobid.service';
 import { isGateError } from '../../services/app/appConfig.service';
 import { sendGateError } from '../middlewares/appGate.middleware';
 
+/** 403 with a code the app acts on (BIDDING_FEE_DUE / BIDDING_PAUSED open the Account screen). */
+const sendBlocked = (res: Response, error: InstanceType<typeof biddingService.BiddingBlockedError>) => {
+  res.status(403).json({ success: false, code: error.code, error: error.message, data: error.data });
+};
+
 /**
  * Place a bid on an auction
  * POST /api/v1/bids
@@ -69,6 +74,7 @@ export const placeBid = async (req: Request, res: Response) => {
   } catch (error: any) {
     // Maintenance started between the route check and the bid: same screen as the route gate.
     if (isGateError(error)) return sendGateError(res, error);
+    if (error instanceof biddingService.BiddingBlockedError) return sendBlocked(res, error);
     logger.error('Place bid error:', error);
     auditService.recordBidFailed(
       req,
@@ -97,21 +103,12 @@ export const buyNow = async (req: Request, res: Response) => {
       `Buy now attempt: user=${req.user.user_id}, auction=${auctionId}`
     );
 
-    const bid = await biddingService.buyNow(req.user.user_id, auctionId);
-
-    // Create order for the buy now purchase
-    let order;
-    try {
-      order = await orderService.createOrderFromAuction(
-        auctionId,
-        req.user.user_id,
-        bid.amount
-      );
-      logger.info(`Order created for buy now: ${order.order_number}`);
-    } catch (orderError: any) {
-      // Log but don't fail the buy now - order can be created later
-      logger.error(`Failed to create order for buy now: ${orderError.message}`);
-    }
+    // The order is created in the same transaction: if it fails, the purchase rolls back.
+    const buyerId = req.user.user_id;
+    const { bid, after: order } = await biddingService.buyNow(buyerId, auctionId, (tx, won) =>
+      orderService.createOrderFromAuctionInTx(tx, auctionId, buyerId, won.amount)
+    );
+    logger.info(`Order created for buy now: ${order?.order_number}`);
 
     // Emit socket event for auction ended to all watchers
     emitToAuction(auctionId, 'auction:ended', {
@@ -145,6 +142,7 @@ export const buyNow = async (req: Request, res: Response) => {
     );
   } catch (error: any) {
     if (isGateError(error)) return sendGateError(res, error);
+    if (error instanceof biddingService.BiddingBlockedError) return sendBlocked(res, error);
     logger.error('Buy now error:', error);
     auditService.recordBidFailed(
       req,

@@ -115,6 +115,7 @@ export const confirmTwoFactorSetup = async (
     twoFactorMethod: SetupMethod;
     totpSecret: string | null;
     twoFactorPhone: string | null;
+    twoFactorEnabledAt?: Date;
   };
   let setupRowId: string | null = null;
 
@@ -150,6 +151,9 @@ export const confirmTwoFactorSetup = async (
       twoFactorPhone: v.target.slice(SETUP_TARGET.length),
     };
   }
+
+  // "Added" in Settings › My account: a new app or phone counts as added now.
+  update.twoFactorEnabledAt = new Date();
 
   const updated = await prisma.$transaction(async tx => {
     if (setupRowId) {

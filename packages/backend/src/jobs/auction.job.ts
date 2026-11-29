@@ -8,8 +8,11 @@ import * as savedSearchService from '../services/buyer/savedSearch.service';
 import * as storeService from '../services/buyer/store.service';
 import * as buyerAlerts from '../services/notification/buyerAlerts';
 import { isMaintenanceActive } from '../services/app/appConfig.service';
+import { liftExpiredRestrictions } from '../services/admin/people.service';
+import * as payoutsService from '../services/seller/payouts.service';
 
 let auctionJobInterval: NodeJS.Timeout | null = null;
+let tickRunning = false;
 
 /**
  * Process expired auctions
@@ -64,14 +67,7 @@ const processExpiredAuctions = async (): Promise<void> => {
 
             // Notify seller
             if (sellerId) {
-              await notificationService.notifySellerAuctionEnded(
-                sellerId,
-                auction.id,
-                gadgetTitle,
-                result.finalPrice,
-                result.winnerId,
-                order.order_number
-              );
+              await import('../services/seller/sellerAlerts').then(a => a.notifySellerAuctionEnded(auction.id, true));
             }
 
             // Notify other bidders they lost
@@ -101,13 +97,7 @@ const processExpiredAuctions = async (): Promise<void> => {
         } else {
           // Notify seller auction ended without winner
           if (sellerId) {
-            await notificationService.notifySellerAuctionEnded(
-              sellerId,
-              auction.id,
-              gadgetTitle,
-              0,
-              null
-            );
+            await import('../services/seller/sellerAlerts').then(a => a.notifySellerAuctionEnded(auction.id, false));
           }
           // Bidders and watchers: nobody won, nothing was charged.
           const people = await query(
@@ -126,6 +116,10 @@ const processExpiredAuctions = async (): Promise<void> => {
 
         logger.info(`Processed expired auction: ${auction.id}`);
       } catch (error) {
+        if (error instanceof biddingService.AuctionNotDueError) {
+          logger.info(error.message);
+          continue;
+        }
         logger.error(`Failed to process auction ${auction.id}:`, error);
       }
     }
@@ -303,6 +297,23 @@ const notifySavedSearchMatches = async (): Promise<void> => {
 };
 
 /**
+ * Seller payouts at 6:00 pm Lagos: one per seller for the orders ready by then. Runs every tick;
+ * only does something once a run is due (and catches up if the server was down at 6 pm).
+ */
+const runSellerPayouts = async (): Promise<void> => {
+  try {
+    const result = await payoutsService.runDuePayouts();
+    if (result?.created.length) {
+      // Sellers whose payout account changed recently are skipped (skipped.paused); their orders stay ready.
+      const paused = result.skipped.paused ? `, ${result.skipped.paused} paused after an account change` : '';
+      logger.info(`Seller payouts for ${result.slot}: ${result.created.length} made, ${result.sent} sent to Paystack${paused}`);
+    }
+  } catch (error) {
+    logger.error('Seller payout run failed:', error);
+  }
+};
+
+/**
  * Start auction processing job
  * Runs every 30 seconds
  */
@@ -314,24 +325,41 @@ export const startAuctionJob = (): void => {
 
   logger.info('Starting auction processing job...');
 
-  // Run immediately on start
-  processExpiredAuctions();
-  activateScheduledAuctions();
-  expirePendingOrders();
+  // One tick at a time: a slow tick (many auctions ending at once) must not overlap the next,
+  // or the same orders get expired, reminded and offered twice.
+  const tick = async () => {
+    if (tickRunning) {
+      logger.warn('Auction job: previous tick still running, skipping this one');
+      return;
+    }
+    tickRunning = true;
+    const started = Date.now();
+    try {
+      await processExpiredAuctions();
+      await activateScheduledAuctions();
+      await expirePendingOrders();
+      await notifyAuctionsEndingSoon();
+      await remindUnpaidOrders();
+      await orderService.expireSecondChanceOffers().catch(err => logger.error('Second-chance expiry failed:', err));
+      await orderService.autoConfirmDeliveries().catch(err => logger.error('Auto-confirm deliveries failed:', err));
+      await notifySavedSearchMatches();
+      await storeService.notifyFollowersOfNewListings().catch(err => logger.error('Store follower alerts failed:', err));
+      await buyerAlerts.remindConfirmDelivery().catch(err => logger.error('Confirm-delivery reminders failed:', err));
+      await runSellerPayouts();
+      // Suspensions and listing pauses that ran their 7 or 30 days end by themselves.
+      await liftExpiredRestrictions().catch(err => logger.error('Lifting expired restrictions failed:', err));
+    } catch (err) {
+      logger.error('Auction job tick failed:', err);
+    } finally {
+      tickRunning = false;
+      const took = Date.now() - started;
+      if (took > 20_000) logger.warn(`Auction job tick took ${Math.round(took / 1000)}s`);
+    }
+  };
 
-  // Then run every 30 seconds
-  auctionJobInterval = setInterval(async () => {
-    await processExpiredAuctions();
-    await activateScheduledAuctions();
-    await expirePendingOrders();
-    await notifyAuctionsEndingSoon();
-    await remindUnpaidOrders();
-    await orderService.expireSecondChanceOffers().catch(err => logger.error('Second-chance expiry failed:', err));
-    await orderService.autoConfirmDeliveries().catch(err => logger.error('Auto-confirm deliveries failed:', err));
-    await notifySavedSearchMatches();
-    await storeService.notifyFollowersOfNewListings().catch(err => logger.error('Store follower alerts failed:', err));
-    await buyerAlerts.remindConfirmDelivery().catch(err => logger.error('Confirm-delivery reminders failed:', err));
-  }, 30000); // 30 seconds
+  // Run immediately on start, then every 30 seconds
+  void tick();
+  auctionJobInterval = setInterval(() => void tick(), 30000);
 
   logger.info('Auction processing job started');
 };

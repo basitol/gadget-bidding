@@ -7,6 +7,8 @@ import * as orderService from '../../services/order/order.service';
 import prisma from '../../config/prisma';
 import logger from '../../utils/logger';
 import * as savedCardService from '../../services/buyer/savedCard.service';
+import * as notificationService from '../../services/notification/notification.service';
+import * as payoutsService from '../../services/seller/payouts.service';
 
 /**
  * Paystack webhook handler
@@ -35,11 +37,9 @@ export const paystackWebhook = async (req: Request, res: Response) => {
         break;
 
       case 'transfer.success':
-        await handleTransferSuccess(event.data);
-        break;
-
       case 'transfer.failed':
-        await handleTransferFailed(event.data);
+      case 'transfer.reversed':
+        await handleTransferEvent(event.event, event.data || {});
         break;
 
       default:
@@ -131,28 +131,30 @@ async function handleChargeSuccess(
     return;
   }
 
-  const pendingTx = await prisma.paymentTransaction.findFirst({
-    where: {
-      gatewayReference: reference,
-      status: 'pending',
-    },
+  // Any status but success: a saved-card charge that timed out on our side is marked 'failed'
+  // and an order handed to the next bidder voids its old references, yet Paystack may still
+  // settle them. That money must be applied or refunded, never dropped.
+  const knownTx = await prisma.paymentTransaction.findFirst({
+    where: { gatewayReference: reference },
   });
 
-  if (!pendingTx) {
-    logger.warn(`No pending transaction found for reference: ${reference}`);
+  if (!knownTx) {
+    logger.error(`Successful ${gateway} charge with no payment record: ${reference} (₦${amount})`);
+    notificationService
+      .notifyAdmins(
+        'payment_failed',
+        'Payment with no record',
+        `${gateway === 'paystack' ? 'Paystack' : 'Monnify'} reported a successful payment of ₦${amount.toLocaleString()} (${reference}) that we have no record of. Check it and refund it if needed.`,
+        { reference, route: '/payments' }
+      )
+      .catch(err => logger.error('Failed to alert admins about unknown charge:', err));
     return;
   }
 
-  const txMetadata = (pendingTx.metadata as Record<string, unknown>) || {};
+  const txMetadata = (knownTx.metadata as Record<string, unknown>) || {};
 
   if (txMetadata.purpose === 'order_payment' && txMetadata.order_id) {
-    const expectedAmount = parseFloat(pendingTx.amount.toString());
-    if (Math.abs(expectedAmount - amount) > 0.01) {
-      throw new Error(
-        `Order payment amount mismatch for ${reference}: expected ${expectedAmount}, got ${amount}`
-      );
-    }
-
+    // Settles the order, or (already paid, reassigned, cancelled, amount mismatch) refunds it.
     logger.info(`Processing order payment via webhook: ${reference}`);
     await orderService.processOrderPayment(
       txMetadata.order_id as string,
@@ -160,7 +162,21 @@ async function handleChargeSuccess(
       amount,
       gatewayResponse
     );
-    if (gateway === 'paystack') await savedCardService.saveFromGateway(pendingTx.userId, data);
+    if (gateway === 'paystack') await savedCardService.saveFromGateway(knownTx.userId, data);
+    return;
+  }
+
+  const pendingTx = knownTx.status === 'pending' ? knownTx : null;
+  if (!pendingTx) {
+    logger.error(`Successful charge ${reference} for a ${knownTx.status} wallet funding; not credited`);
+    notificationService
+      .notifyAdmins(
+        'payment_failed',
+        'Wallet top-up needs a look',
+        `A successful payment of ₦${amount.toLocaleString()} (${reference}) arrived for a top-up we had marked ${knownTx.status}. Credit or refund it.`,
+        { reference, route: '/payments' }
+      )
+      .catch(err => logger.error('Failed to alert admins about late top-up:', err));
     return;
   }
 
@@ -179,10 +195,28 @@ async function handleChargeSuccess(
   if (gateway === 'paystack') await savedCardService.saveFromGateway(pendingTx.userId, data);
 }
 
-async function handleTransferSuccess(data: Record<string, unknown>) {
-  logger.info(`Transfer successful: ${data.reference}`);
-}
-
-async function handleTransferFailed(data: Record<string, unknown>) {
-  logger.error(`Transfer failed: ${data.reference}`);
+/**
+ * Paystack transfers: the 6 pm seller payouts (PO-… references) and old wallet withdrawals
+ * (po_… references). Both settle once; Paystack's retries and repeats do nothing.
+ */
+async function handleTransferEvent(
+  event: 'transfer.success' | 'transfer.failed' | 'transfer.reversed',
+  data: Record<string, unknown>
+) {
+  const reference = typeof data.reference === 'string' ? data.reference : '';
+  if (!reference) {
+    logger.warn(`Paystack ${event} without a reference`);
+    return;
+  }
+  if (payoutsService.isPayoutReference(reference)) {
+    const r = await payoutsService.settleFromTransferEvent(event, data);
+    logger.info(`Paystack ${event} for payout ${reference}: ${r.settled ? 'settled' : 'already settled or unknown'}`);
+    return;
+  }
+  const outcome = event === 'transfer.success' ? 'success' : event === 'transfer.failed' ? 'failed' : 'reversed';
+  const info: Record<string, string> = {};
+  if (typeof data.transfer_code === 'string') info.transfer_code = data.transfer_code;
+  if (typeof data.gateway_response === 'string') info.gateway_response = data.gateway_response;
+  const r = await walletService.settleWithdrawal(reference, outcome, info);
+  logger.info(`Paystack ${event} for ${reference}: ${r.settled ? 'withdrawal settled' : 'nothing to settle'}`);
 }

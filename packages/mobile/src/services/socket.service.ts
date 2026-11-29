@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import axios from 'axios';
 import { SOCKET_URL, STORAGE_KEYS, API_BASE_URL } from '../constants';
@@ -6,207 +7,209 @@ import { Bid, Auction } from '../types';
 
 type SocketCallback<T> = (data: T) => void;
 
+/** Retry after a refused handshake: 1 s, 2 s, 4 s … up to 30 s, with jitter. */
+const backoffMs = (attempt: number) => Math.min(30_000, 1000 * 2 ** attempt) * (0.5 + Math.random() / 2);
+
+/**
+ * One socket for the signed-in session.
+ * - The token is read (and refreshed if close to expiry) on every connect and reconnect, so a
+ *   reconnect after 15+ minutes never replays an expired token.
+ * - Network drops use socket.io's own reconnection (no attempt limit, backoff up to 30 s).
+ *   Handshakes the server refuses ("Token expired", "Server busy") don't auto-retry in
+ *   socket.io, so we retry with our own backoff, forcing a token refresh when it expired.
+ * - Rooms (auctions, support threads) are remembered and re-joined after every reconnect.
+ * - Coming back to the foreground reconnects straight away.
+ */
 class SocketService {
   private socket: Socket | null = null;
   private listeners: Map<string, Set<SocketCallback<any>>> = new Map();
+  /** auctionId → how many screens are watching it (leave only when the last one goes). */
+  private auctionRooms = new Map<string, number>();
+  private supportRooms = new Set<string>();
+  private forceRefresh = false;
+  private retryAttempt = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = true;
+  private appStateSub: { remove: () => void } | null = null;
 
-  // Refresh token if needed
-  private async getValidToken(): Promise<string | null> {
+  // Refresh token if needed (or always, after the server said it expired)
+  private async getValidToken(force = false): Promise<string | null> {
     let token = await SecureStore.getItemAsync(STORAGE_KEYS.ACCESS_TOKEN);
 
     if (!token) {
-      console.log('Socket: No access token available');
       return null;
     }
 
-    // Try to decode and check if token is expired
+    let refresh = force;
     try {
       const payload = JSON.parse(atob(token.split('.')[1]));
-      const expiresAt = payload.exp * 1000; // Convert to milliseconds
-      const now = Date.now();
-
-      // If token expires in less than 30 seconds, refresh it
-      if (expiresAt - now < 30000) {
-        console.log('Socket: Token expiring soon, refreshing...');
-        const refreshToken = await SecureStore.getItemAsync(
-          STORAGE_KEYS.REFRESH_TOKEN
-        );
-
-        if (!refreshToken) {
-          console.log('Socket: No refresh token available');
-          return null;
-        }
-
-        try {
-          const response = await axios.post(
-            `${API_BASE_URL}/auth/refresh-token`,
-            {
-              refresh_token: refreshToken,
-            }
-          );
-
-          const { access_token, refresh_token: newRefreshToken } =
-            response.data.data || {};
-
-          if (access_token && typeof access_token === 'string') {
-            await SecureStore.setItemAsync(
-              STORAGE_KEYS.ACCESS_TOKEN,
-              access_token
-            );
-            token = access_token;
-            console.log('Socket: Token refreshed successfully');
-          }
-
-          if (newRefreshToken && typeof newRefreshToken === 'string') {
-            await SecureStore.setItemAsync(
-              STORAGE_KEYS.REFRESH_TOKEN,
-              newRefreshToken
-            );
-          }
-        } catch (refreshError) {
-          console.error('Socket: Failed to refresh token', refreshError);
-          return null;
-        }
-      }
-    } catch (e) {
-      // If we can't decode the token, just use it as-is
-      console.log('Socket: Could not decode token, using as-is');
+      // Refresh when it expires within a minute (the phone's clock may be a little off).
+      if (payload.exp * 1000 - Date.now() < 60_000) refresh = true;
+    } catch {
+      // Can't read it: use it as-is and let the server decide.
     }
+    if (!refresh) return token;
 
+    const refreshToken = await SecureStore.getItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
+    if (!refreshToken) return null;
+    try {
+      const response = await axios.post(
+        `${API_BASE_URL}/auth/refresh-token`,
+        { refresh_token: refreshToken },
+        { timeout: 15_000 }
+      );
+      const { access_token, refresh_token: newRefreshToken } = response.data.data || {};
+      if (access_token && typeof access_token === 'string') {
+        await SecureStore.setItemAsync(STORAGE_KEYS.ACCESS_TOKEN, access_token);
+        token = access_token;
+      }
+      if (newRefreshToken && typeof newRefreshToken === 'string') {
+        await SecureStore.setItemAsync(STORAGE_KEYS.REFRESH_TOKEN, newRefreshToken);
+      }
+    } catch {
+      // No network or refresh refused: keep the old token; the next attempt tries again.
+    }
     return token;
   }
 
-  // Connect to socket server
+  private scheduleRetry(): void {
+    if (this.stopped || this.retryTimer || !this.socket) return;
+    const wait = backoffMs(this.retryAttempt++);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.stopped && this.socket && !this.socket.connected) this.socket.connect();
+    }, wait);
+  }
+
+  private rejoinRooms(): void {
+    if (!this.socket?.connected) return;
+    this.auctionRooms.forEach((_count, auctionId) => this.socket?.emit('auction:join', auctionId));
+    this.supportRooms.forEach(threadId => this.socket?.emit('support:join', threadId));
+  }
+
+  // Connect to socket server (safe to call from every screen: there is only ever one socket)
   async connect(): Promise<void> {
-    if (this.socket?.connected) {
-      console.log('Socket: Already connected');
-      return;
+    this.stopped = false;
+    if (!this.appStateSub) {
+      this.appStateSub = AppState.addEventListener('change', state => {
+        if (state === 'active' && this.socket && !this.socket.connected && !this.stopped) {
+          this.retryAttempt = 0;
+          this.socket.connect();
+        }
+      });
     }
 
-    const token = await this.getValidToken();
-
-    // Don't connect if no token
-    if (!token) {
-      console.log('Socket: No valid token available, skipping connection');
-      return;
-    }
-
-    // Disconnect existing socket if any
     if (this.socket) {
-      this.socket.disconnect();
-      this.socket = null;
+      if (this.socket.connected) return;
+      // Already trying (socket.io reconnecting or our backoff timer): don't start another.
+      if (!this.socket.active && !this.retryTimer) this.socket.connect();
+      return this.waitForConnect(5000);
     }
 
+    if (!(await SecureStore.getItemAsync(STORAGE_KEYS.ACCESS_TOKEN))) return; // signed out
+
+    this.socket = io(SOCKET_URL, {
+      // Called on every connect and reconnect, so the token is always current.
+      auth: cb => {
+        const force = this.forceRefresh;
+        this.forceRefresh = false;
+        this.getValidToken(force).then(token => cb({ token: token ?? '' }));
+      },
+      // WebSocket first; long-polling if a carrier or Wi-Fi proxy blocks WebSockets.
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 30_000,
+      randomizationFactor: 0.5,
+    });
+
+    this.socket.on('connect', () => {
+      this.retryAttempt = 0;
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.rejoinRooms();
+      // Screens refetch what they show: bids may have landed while we were away.
+      this.emit('reconnected', {});
+    });
+
+    this.socket.on('connect_error', error => {
+      const message = error?.message || '';
+      if (message === 'Account suspended') {
+        this.stopped = true; // the API will sign them out on its next call
+        return;
+      }
+      if (message === 'Token expired' || message === 'Invalid token') {
+        // Get a new token before the next try, even if the phone's clock thinks it's still valid.
+        this.forceRefresh = true;
+      }
+      // socket.io retries network errors itself; refused handshakes (socket.active false) need us.
+      if (!this.socket?.active) this.scheduleRetry();
+    });
+
+    this.setupEventListeners();
+    return this.waitForConnect(5000);
+  }
+
+  /** Resolves when connected, or after `ms` either way (callers never block on the network). */
+  private waitForConnect(ms: number): Promise<void> {
     return new Promise(resolve => {
-      this.socket = io(SOCKET_URL, {
-        auth: { token },
-        transports: ['websocket'],
-        reconnection: true,
-        reconnectionAttempts: 5,
-        reconnectionDelay: 1000,
-      });
-
-      this.socket.on('connect', () => {
-        console.log('Socket connected successfully');
+      if (!this.socket || this.socket.connected) return resolve();
+      const done = () => {
+        clearTimeout(t);
+        this.socket?.off('connect', done);
         resolve();
-      });
-
-      this.socket.on('disconnect', reason => {
-        console.log('Socket disconnected:', reason);
-      });
-
-      this.socket.on('connect_error', async error => {
-        console.error('Socket connection error:', error.message);
-
-        // If token is invalid/expired, try to reconnect with a fresh token
-        if (
-          error.message === 'Invalid token' ||
-          error.message.includes('jwt expired')
-        ) {
-          console.log(
-            'Socket: Token invalid, attempting to reconnect with fresh token...'
-          );
-          this.socket?.disconnect();
-          this.socket = null;
-
-          // Wait a bit and try to reconnect
-          setTimeout(async () => {
-            await this.connect();
-          }, 1000);
-        }
-
-        resolve(); // Resolve anyway to not block
-      });
-
-      // Set up event listeners
-      this.setupEventListeners();
-
-      // Timeout after 5 seconds
-      setTimeout(() => {
-        if (!this.socket?.connected) {
-          console.log('Socket: Connection timeout, resolving anyway');
-          resolve();
-        }
-      }, 5000);
+      };
+      const t = setTimeout(done, ms);
+      this.socket.on('connect', done);
     });
   }
 
-  // Disconnect from socket server
+  // Disconnect from socket server (sign out)
   disconnect(): void {
+    this.stopped = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.appStateSub?.remove();
+    this.appStateSub = null;
     if (this.socket) {
+      this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;
     }
+    this.auctionRooms.clear();
+    this.supportRooms.clear();
     this.listeners.clear();
   }
 
-  // Join auction room
+  // Join auction room (remembered and re-joined after reconnects)
   joinAuction(auctionId: string): void {
-    console.log(
-      'Socket: Attempting to join auction room',
-      auctionId,
-      'connected:',
-      this.socket?.connected
-    );
-    if (this.socket?.connected) {
-      this.socket.emit('auction:join', auctionId);
-      console.log('Socket: Emitted auction:join for', auctionId);
-    } else {
-      console.log('Socket: Not connected, will retry joining when connected');
-      // Set up a one-time listener to join when connected
-      const onConnect = () => {
-        console.log('Socket: Now connected, joining auction room', auctionId);
-        this.socket?.emit('auction:join', auctionId);
-        this.socket?.off('connect', onConnect);
-      };
-      this.socket?.on('connect', onConnect);
-    }
+    this.auctionRooms.set(auctionId, (this.auctionRooms.get(auctionId) ?? 0) + 1);
+    if (this.socket?.connected) this.socket.emit('auction:join', auctionId);
   }
 
-  // Leave auction room
+  // Leave auction room (only once no screen is watching it)
   leaveAuction(auctionId: string): void {
-    if (this.socket?.connected) {
-      this.socket.emit('auction:leave', auctionId);
+    const left = (this.auctionRooms.get(auctionId) ?? 1) - 1;
+    if (left > 0) {
+      this.auctionRooms.set(auctionId, left);
+      return;
     }
+    this.auctionRooms.delete(auctionId);
+    if (this.socket?.connected) this.socket.emit('auction:leave', auctionId);
   }
 
   joinSupportThread(threadId: string): void {
     if (!threadId) return;
-    if (this.socket?.connected) {
-      this.socket.emit('support:join', threadId);
-      return;
-    }
-    const onConnect = () => {
-      this.socket?.emit('support:join', threadId);
-      this.socket?.off('connect', onConnect);
-    };
-    this.socket?.on('connect', onConnect);
+    this.supportRooms.add(threadId);
+    if (this.socket?.connected) this.socket.emit('support:join', threadId);
   }
 
   leaveSupportThread(threadId: string): void {
-    if (this.socket?.connected && threadId) {
-      this.socket.emit('support:leave', threadId);
-    }
+    if (!threadId) return;
+    this.supportRooms.delete(threadId);
+    if (this.socket?.connected) this.socket.emit('support:leave', threadId);
   }
 
   // Set up event listeners

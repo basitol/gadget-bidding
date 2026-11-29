@@ -13,6 +13,7 @@ import * as savedCardService from '../../services/buyer/savedCard.service';
 import * as ratingService from '../../services/buyer/rating.service';
 import * as authService from '../../services/auth/auth.service';
 import * as missedPaymentService from '../../services/buyer/missedPayment.service';
+import { recordAuditEventSafe } from '../../services/audit/audit.service';
 import * as privacyService from '../../services/buyer/privacy.service';
 import * as auctionResultService from '../../services/buyer/auctionResult.service';
 import * as contactService from '../../services/buyer/contact.service';
@@ -213,15 +214,39 @@ router.post('/ratings', ...mutate,
     body('order_id').isUUID(),
     body('score').isInt({ min: 1, max: 5 }).withMessage('Pick 1 to 5 stars'),
     body('comment').optional().isString().isLength({ max: 500 }),
+    body('well_packed').optional({ nullable: true }).isBoolean({ strict: true }).withMessage('Answer yes or no'),
   ],
   handleValidationErrors,
-  handle((req, uid) => ratingService.rateOrder(uid, req.body.order_id, Number(req.body.score), req.body.comment),
+  handle((req, uid) => ratingService.rateOrder(uid, req.body.order_id, Number(req.body.score), req.body.comment, req.body.well_packed),
     'Thanks for rating'));
 
 /* ---- Missed payments (time to pay ran out) ---- */
 router.get('/missed-payments', handle((_req, uid) => missedPaymentService.listMissedPayments(uid)));
 router.get('/missed-payments/:id', [uuid('id')], handleValidationErrors,
   handle((req, uid) => missedPaymentService.getMissedPayment(uid, req.params.id)));
+/** Pay every unpaid ₦5,000 missed-payment fee from the wallet so the buyer can bid again. */
+router.post('/missed-payments/fee', paymentVerificationRateLimiter, async (req: Request, res: Response) => {
+  if (!req.user) return sendError(res, 'User not authenticated', 401);
+  try {
+    const result = await missedPaymentService.payFees(req.user.user_id);
+    if (result.paid > 0) {
+      recordAuditEventSafe({
+        req,
+        action: 'missed_payment_fee_paid',
+        resourceType: 'user',
+        resourceId: req.user.user_id,
+        changes: { amount: result.paid, reference: result.reference },
+      });
+    }
+    sendSuccess(res, result, result.paid > 0 ? 'Fee paid. You can bid again.' : 'Nothing to pay');
+  } catch (error: any) {
+    if (error instanceof missedPaymentService.MissedPaymentFeeError) {
+      return res.status(error.status).json({ success: false, error: error.message, ...(error.code && { code: error.code }) });
+    }
+    logger.error('Missed payment fee error:', error);
+    sendError(res, 'That didn’t go through. Try again.', 500);
+  }
+});
 
 /* ---- Photos for a problem report (same storage as listing photos) ---- */
 router.post('/uploads', uploadRateLimiter, (req: Request, res: Response, next) => {

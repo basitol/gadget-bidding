@@ -1,233 +1,101 @@
-# Gadget Bidding System
+# Gadgets Bidding
 
-A Nigerian gadget auction platform with real-time bidding, featuring React Native mobile apps and Node.js backend.
+Auction marketplace for gadgets in Lagos. Verified sellers list, buyers bid in naira, and the platform holds the money, checks every item at its hub, delivers it, and pays the seller after the buyer confirms.
 
-## Features
+**Start here:** [`docs/ai/MENTAL-MODEL.md`](docs/ai/MENTAL-MODEL.md) (plain-English overview), [`docs/ai/ARCHITECTURE.md`](docs/ai/ARCHITECTURE.md) (stack map), [`docs/ai/FLOW.md`](docs/ai/FLOW.md) (bidding, payment, escrow, payouts).
 
-- Real-time English auction bidding
-- Wallet system with multiple payment gateways
-- Paystack, Monnify, and bank transfer integration
-- SMS notifications via Termii
-- Push notifications
-- Secure escrow system for bids
-- Nigerian-optimized (Naira currency, offline support)
+## Packages
 
-## Tech Stack
+| Package | What | Stack |
+| --- | --- | --- |
+| `packages/backend` | API, websockets, background job | Node, Express, TypeScript, Prisma 7, PostgreSQL, socket.io |
+| `packages/mobile` | Buyer, seller and store-staff app | Expo SDK 54, React Native 0.81, zustand |
+| `packages/admin-dashboard` | Team back office | Vite, React 18, Tailwind 4, shadcn |
+| `packages/web` | Public landing site | Astro 6 (static) |
+| `packages/shared` | Types and rules shared by backend, mobile and admin | TypeScript |
 
-### Mobile
-- React Native (iOS/Android)
-- React Navigation
-- Socket.io client
-- Redux Toolkit/Zustand
+Services: Paystack (payments, payouts), Cloudinary (images, private documents), Resend (email), Termii (SMS), Expo (push). Hosting: Render (backend), Vercel (admin, web), EAS (mobile).
 
-### Backend
-- Node.js + Express + TypeScript
-- PostgreSQL (ACID compliance)
-- Socket.io (real-time)
-- Redis (pub/sub, caching)
-- Bull (background jobs)
+## Local setup
 
-### Infrastructure
-- Railway/Render (hosting)
-- Cloudinary (image storage)
-- Termii (SMS)
-- FCM (push notifications)
+Prerequisites: Node 20, pnpm 10 (`packageManager` is pinned), PostgreSQL 14+, Redis 6+ (the backend won't start without it).
 
-## Project Structure
-
-```
-gadget-bidding/
-├── packages/
-│   ├── backend/          # Node.js API server
-│   ├── mobile/           # React Native app
-│   ├── shared/           # Shared TypeScript types
-│   └── admin-dashboard/  # Admin backoffice (Vite)
-├── pnpm-workspace.yaml
-└── package.json
-```
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js >= 18.0.0
-- pnpm >= 8.0.0
-- PostgreSQL >= 14
-- Redis >= 6
-
-### Installation
-
-1. Install dependencies:
 ```bash
 pnpm install
 ```
 
-2. Set up environment variables:
 ```bash
-# Backend
 cp packages/backend/.env.example packages/backend/.env
-
-# Mobile
-cp packages/mobile/.env.example packages/mobile/.env
 ```
 
-3. Set up PostgreSQL database:
+Set at least `DATABASE_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET` and a Paystack **test** key. Every variable is explained in [`docs/ai/ENV.md`](docs/ai/ENV.md).
+
 ```bash
-# Create database
 createdb gadget_bidding
-
-# Run migrations
-cd packages/backend
-pnpm migrate
 ```
 
-4. Start development servers:
 ```bash
-# Backend
-pnpm dev:backend
+cd packages/backend && pnpm db:migrate && pnpm prisma:generate
+```
 
-# Mobile (in another terminal)
+Prisma migrations in `packages/backend/prisma/migrations` are the only schema source. `src/database/schema.sql` is legacy; don't use it.
+
+```bash
+pnpm create-admin
+```
+
+## Run
+
+```bash
+pnpm dev:backend
+```
+
+```bash
+pnpm dev:admin
+```
+
+```bash
 pnpm dev:mobile
 ```
 
-## Scripts
+On a physical phone, set `EXPO_PUBLIC_API_HOST` in `packages/mobile/.env` to your computer's LAN IP. The app needs a development build on a real iPhone (Expo Go on the App Store is a newer SDK).
 
-- `pnpm dev:backend` - Start backend dev server
-- `pnpm dev:mobile` - Start React Native dev server
-- `pnpm build:backend` - Build backend for production
-- `pnpm lint` - Lint all packages
-- `pnpm format` - Format code with Prettier
-- `pnpm test` - Run tests
-
-## Environment Variables
-
-### Backend (.env)
-```
-NODE_ENV=development
-PORT=3000
-DATABASE_URL=postgresql://user:password@localhost:5432/gadget_bidding
-REDIS_URL=redis://localhost:6379
-JWT_SECRET=your_jwt_secret
-JWT_REFRESH_SECRET=your_refresh_secret
-
-# Payment Gateways
-PAYSTACK_SECRET_KEY=sk_test_xxx
-MONNIFY_API_KEY=MK_TEST_xxx
-MONNIFY_SECRET_KEY=xxx
-MONNIFY_CONTRACT_CODE=xxx
-
-# SMS
-TERMII_API_KEY=xxx
-TERMII_SENDER_ID=GadgetBid
-
-# Cloudinary
-CLOUDINARY_CLOUD_NAME=xxx
-CLOUDINARY_API_KEY=xxx
-CLOUDINARY_API_SECRET=xxx
-```
-
-### Mobile (.env)
-```
-API_URL=http://localhost:3000
-SOCKET_URL=http://localhost:3000
-```
-
-## Database Schema
-
-15 core tables:
-- users, user_verifications, refresh_tokens
-- wallets, wallet_transactions, payment_transactions
-- gadget_categories, gadgets
-- auctions, bids, bid_holds
-- orders, notifications, disputes, audit_logs
-
-User roles: `bidder` (buyer), `seller`, `admin`
-
-See `packages/backend/src/database/schema.sql` for full schema.
-
-## API Documentation
-
-Base URL: `http://localhost:3000/api/v1`
-
-### Endpoints
-- `POST /auth/register` - Register new user
-- `POST /auth/login` - Login
-- `GET /auctions` - List auctions
-- `POST /auctions/:id/place-bid` - Place bid
-- `GET /wallet/balance` - Get wallet balance
-
-See plan file for complete API documentation.
-
-## Architecture
-
-### Real-time Bidding Flow
-1. User joins auction room via Socket.io
-2. Places bid through REST API
-3. Server validates with PostgreSQL row-level locking
-4. Broadcasts bid to all users in room
-5. Updates auction state in real-time
-
-### Payment Flow
-1. User funds wallet via Paystack/Monnify
-2. Gateway webhook verifies payment
-3. Wallet balance updated
-4. When bidding, amount held in escrow (bid_holds)
-5. Winner charged, losers refunded automatically
-
-## Security
-
-- JWT authentication (15-min access, 30-day refresh)
-- PostgreSQL transactions for bid integrity
-- Webhook signature verification
-- Rate limiting on all endpoints
-- bcrypt password hashing
-- HTTPS only in production
-
-## Testing
+## Checks
 
 ```bash
-# Unit tests
-pnpm test
-
-# E2E tests
-pnpm test:e2e
-
-# Load testing
-pnpm test:load
+pnpm -r type-check
 ```
 
-## Deployment
-
-### Backend
 ```bash
-# Build
-pnpm build:backend
-
-# Start production
-pnpm start:backend
+pnpm --filter @gadget-bidding/backend lint
 ```
 
-### Mobile
+Database-backed tests (payments, bidding, payouts) run against a throwaway database whose name contains `_payment_e2e`:
+
 ```bash
-# Build Android APK
-cd packages/mobile
-eas build --platform android
-
-# Build iOS
-eas build --platform ios
+createdb gadget_bidding_payment_e2e
 ```
 
-## Contributing
+```bash
+cd packages/backend && PAYMENT_E2E_DATABASE_URL="postgresql://localhost:5432/gadget_bidding_payment_e2e" pnpm test:payments:e2e
+```
 
-1. Create a feature branch
-2. Make changes
-3. Run tests and linting
-4. Submit pull request
+Full verification steps: [`docs/ai/CHECKLIST.md`](docs/ai/CHECKLIST.md).
+
+## Deploy
+
+- Backend: Render blueprint in `render.yaml` (runs `pnpm db:migrate` before each deploy).
+- Admin dashboard and web: Vercel (`vercel.json` in each package).
+- Mobile: EAS from `packages/mobile` (its `app.json` and `eas.json` are the real ones).
+
+Release runbooks: `docs/launch-checklist.md`, `docs/testing-readiness.md`, `docs/production-env-audit.md`, `docs/db-readiness.md`, `docs/SECURITY.md`.
+
+## Rules for contributors (people and AI)
+
+- UI follows `docs/DESIGN_GUIDE.md` exactly (the landing page follows its own design).
+- Read [`docs/ai/CONSTRAINTS.md`](docs/ai/CONSTRAINTS.md) before changing money, bidding, auth or privacy code.
+- Ask before adding dependencies ([`docs/ai/DEPENDENCIES.md`](docs/ai/DEPENDENCIES.md)).
 
 ## License
 
-Proprietary - All rights reserved
-
-## Support
-
-For issues and questions, contact: support@gadgetbid.ng
+Proprietary. All rights reserved.

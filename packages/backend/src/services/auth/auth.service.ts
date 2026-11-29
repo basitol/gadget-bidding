@@ -23,6 +23,8 @@ import {
 import * as socialAuth from './socialAuth.service';
 import { readTotpStore, verifyTotp, writeTotpStore } from './totp';
 import { forgetTrustedDevices, hashDeviceId, isTrustedDevice, trustDevice } from './trustedDevices';
+import { clearBackupCodes, looksLikeBackupCode, useBackupCode } from './backupCodes';
+import type { ClientInfo } from './sessions';
 import logger from '../../utils/logger';
 
 export const USER_SELECT: {
@@ -91,7 +93,9 @@ export const toPublicUser = (user: Record<string, any>): User =>
  */
 export async function issueTokensForUser(
   user: Record<string, any>,
-  db: Pick<typeof prisma, 'refreshToken'> = prisma
+  db: Pick<typeof prisma, 'refreshToken'> = prisma,
+  /** The browser or phone signing in, for "Where you're signed in". */
+  client?: ClientInfo
 ) {
   const tokenPayload = {
     user_id: user.id,
@@ -100,7 +104,9 @@ export async function issueTokensForUser(
     full_name: user.fullName,
   };
 
-  const access_token = generateAccessToken(tokenPayload);
+  // The session's id goes in the access token, so signing out a device ends it straight away.
+  const sid = randomUUID();
+  const access_token = generateAccessToken({ ...tokenPayload, sid });
   const refresh_token = generateRefreshToken(tokenPayload);
 
   const expiresAt = new Date();
@@ -108,9 +114,12 @@ export async function issueTokensForUser(
 
   await db.refreshToken.create({
     data: {
+      id: sid,
       userId: user.id,
       token: refresh_token,
       expiresAt,
+      lastUsedAt: new Date(),
+      ...(client && (client.ip || client.user_agent) ? { deviceInfo: { ...client } } : {}),
     },
   });
 
@@ -311,7 +320,7 @@ export const verifyOTP = async (data: OTPVerification): Promise<AuthTokens> => {
  * Login user with an email address or phone number
  */
 export const loginUser = async (
-  data: UserLogin & { device_id?: string; device_label?: string }
+  data: UserLogin & { device_id?: string; device_label?: string; client?: ClientInfo }
 ): Promise<AuthTokens> => {
   const identifier = data.identifier.trim();
 
@@ -331,12 +340,7 @@ export const loginUser = async (
     throw new Error('Invalid email/phone number or password');
   }
 
-  // Check if user is active
-  if (!user.isActive) {
-    throw new Error('Account has been deactivated. Please contact support');
-  }
-
-  // Verify password
+  // Verify password (before saying anything about the account, so a wrong password learns nothing)
   const isPasswordValid = await comparePassword(
     data.password,
     user.passwordHash
@@ -346,12 +350,40 @@ export const loginUser = async (
     throw new Error('Invalid email/phone number or password');
   }
 
+  // Taken off the team in Settings › Team.
+  if (user.role === 'admin' && user.teamRemovedAt) {
+    throw new Error("You're no longer on the Gadgets Bidding team. Ask a Super admin to invite you again.");
+  }
+
+  // Switched off. Team members see who paused them, when and why.
+  if (!user.isActive) {
+    if (user.role === 'admin') throw new AccountPausedError(await pauseDetailsFor(user));
+    // Suspended by our team: say until when, and how to appeal.
+    const suspension = await prisma.accountRestriction.findFirst({
+      where: { userId: user.id, kind: 'suspend', status: 'active' },
+      select: { until: true },
+    });
+    if (suspension) {
+      const until = suspension.until
+        ? ` until ${suspension.until.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Africa/Lagos' })}`
+        : '';
+      throw new Error(`Your account is suspended${until}. Check your email for why, or reply to it to appeal.`);
+    }
+    throw new Error('Account has been deactivated. Please contact support');
+  }
+
+  // A seller who closed their store can't log in (they're still paid what's due). Our team reopens it.
+  if (user.storeClosedAt) {
+    throw new Error('This store is closed. Contact us to reopen it.');
+  }
+
   // Check if user is verified
   if (!user.isVerified) {
     throw new Error('Please verify your account first');
   }
 
   assertAccountTypeAccess(data.account_type, user.role);
+  await assertStaffOnTeam(user);
 
   // 2-step sign-in: password was right; now ask for a code, unless this phone already passed.
   const method = liveTwoFactorMethod(user);
@@ -362,11 +394,47 @@ export const loginUser = async (
     }
   }
 
-  const { access_token, refresh_token } = await issueTokensForUser(user);
+  const { access_token, refresh_token } = await issueTokensForUser(user, prisma, data.client);
 
   logger.info(`User logged in: ${user.id} (${user.phoneNumber})`);
 
   return { access_token, refresh_token, user: toPublicUser(user) };
+};
+
+/** A paused team account: when, and the reason the admin who paused it gave. */
+export type PauseDetails = { email: string | null; paused_at: string | null; reason: string | null };
+
+export class AccountPausedError extends Error {
+  readonly code = 'ADMIN_PAUSED';
+  constructor(public details: PauseDetails) {
+    super('Your admin access is paused.');
+  }
+}
+
+/** From the audit log entry that switched the account off (PATCH /admin/users/:id with a reason). */
+export const pauseDetailsFor = async (user: { id: string; email: string | null }): Promise<PauseDetails> => {
+  const entry = await prisma.auditLog.findFirst({
+    where: { action: 'user_update', resourceType: 'user', resourceId: user.id, changes: { path: ['is_active'], equals: false } },
+    orderBy: { createdAt: 'desc' },
+    select: { createdAt: true, changes: true },
+  });
+  const changes = (entry?.changes ?? {}) as { reason?: unknown };
+  return {
+    email: user.email,
+    paused_at: entry?.createdAt?.toISOString() ?? null,
+    reason: typeof changes.reason === 'string' ? changes.reason : null,
+  };
+};
+
+/** Store staff sign in only while they're on a team and the store is open. */
+const assertStaffOnTeam = async (user: { id: string; role: string }) => {
+  if (user.role !== 'staff') return;
+  const team = await prisma.storeStaff.findUnique({
+    where: { userId: user.id },
+    select: { seller: { select: { storeClosedAt: true } } },
+  });
+  if (!team) throw new Error("You're no longer on a store team. Ask the store owner to add you again.");
+  if (team.seller.storeClosedAt) throw new Error('This store is closed, so staff sign-in is off.');
 };
 
 /* ---------------- 2-step sign-in ---------------- */
@@ -480,6 +548,7 @@ export const completeTwoFactorLogin = async (data: {
   account_type?: 'buyer' | 'seller';
   device_id?: string;
   device_label?: string;
+  client?: ClientInfo;
 }): Promise<AuthTokens> => {
   const v = await prisma.userVerification.findFirst({
     where: { id: data.verification_id, verificationType: TWO_FACTOR, ...LOGIN_ROWS },
@@ -499,7 +568,13 @@ export const completeTwoFactorLogin = async (data: {
   }
   if (challenge.method !== method) throw new Error(SIGN_IN_EXPIRED);
 
-  if (method === 'totp') {
+  if (looksLikeBackupCode(data.otp)) {
+    // A backup code instead of the app (Settings › My account makes them). Each works once.
+    if (!(await useBackupCode(user.id, data.otp))) {
+      throw new Error("That backup code didn't work. It may have been used already. Try another one.");
+    }
+    logger.info(`User ${user.id} signed in with a backup code`);
+  } else if (method === 'totp') {
     const store = readTotpStore(user.totpSecret);
     const step = verifyTotp(store.s!, data.otp, { afterStep: store.ls });
     if (step === null) {
@@ -528,7 +603,7 @@ export const completeTwoFactorLogin = async (data: {
     await trustDevice(user.id, challenge.deviceHash, data.device_label?.trim().slice(0, 100) || challenge.label);
   }
 
-  const { access_token, refresh_token } = await issueTokensForUser(user);
+  const { access_token, refresh_token } = await issueTokensForUser(user, prisma, data.client);
   logger.info(`User logged in with 2-step (${method}): ${user.id}`);
   return { access_token, refresh_token, user: toPublicUser(user) };
 };
@@ -551,10 +626,13 @@ export const setTwoFactor = async (userId: string, enabled: boolean, password: s
       data: {
         twoFactorEnabled: enabled,
         twoFactorMethod: next,
+        ...(enabled && was !== next ? { twoFactorEnabledAt: new Date() } : {}),
+        ...(enabled ? {} : { twoFactorEnabledAt: null }),
         ...(reset ? { totpSecret: null, twoFactorPhone: null } : {}),
       },
     }),
     ...(reset ? [forgetTrustedDevices(userId)] : []),
+    ...(enabled ? [] : [clearBackupCodes(userId)]),
   ]);
   return { two_factor_enabled: enabled, two_factor_method: next };
 };
@@ -587,13 +665,17 @@ export const refreshAccessToken = async (
 
   const user = tokenRecord.user;
 
-  // Generate new access token
+  // Generate new access token (for the same session)
   const access_token = generateAccessToken({
     user_id: user.id,
     phone_number: user.phoneNumber,
     role: normalizeUserRole(user.role),
     full_name: user.fullName,
+    sid: tokenRecord.id,
   });
+  prisma.refreshToken
+    .update({ where: { id: tokenRecord.id }, data: { lastUsedAt: new Date() } })
+    .catch(() => {});
 
   return { access_token, refresh_token: refreshToken };
 };
@@ -849,7 +931,17 @@ export const startEmailSignup = async (
   if (await emailTaken(email)) {
     throw new Error('An account with this email already exists. Log in instead.');
   }
+  return issueSignupCode(email);
+};
 
+/**
+ * Email a 6-digit code to confirm an address before an account is made for it. The caller decides
+ * who may use the address (sign-up: nobody has it; store staff: they were invited with it).
+ * Confirm with verifyEmailSignup / resendEmailSignup.
+ */
+export const issueSignupCode = async (
+  email: string
+): Promise<{ verification_id: string; email: string; expires_in: number }> => {
   const otp = generateOTP();
   const verification = await prisma.userVerification.create({
     data: {

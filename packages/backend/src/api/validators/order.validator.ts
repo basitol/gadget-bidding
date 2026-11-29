@@ -1,5 +1,14 @@
 import { body, param, query } from 'express-validator';
 
+/** Our own upload paths: local disk (/uploads/…) or this account's Cloudinary folder. */
+const isOwnUploadUrl = (value: unknown): boolean => {
+  if (typeof value !== 'string') return false;
+  const url = value.trim();
+  if (url.startsWith('/uploads/') && !url.includes('..')) return true;
+  const cloud = process.env.CLOUDINARY_CLOUD_NAME;
+  return Boolean(cloud) && url.startsWith(`https://res.cloudinary.com/${cloud}/`);
+};
+
 /**
  * Validate order ID param
  */
@@ -148,7 +157,14 @@ export const validateDisputeCreate = [
     .isLength({ min: 20, max: 1000 })
     .withMessage('Tell us a little more (20 characters or more)'),
   body('evidence').optional().isArray({ max: 4 }).withMessage('Add up to 4 photos'),
-  body('evidence.*').optional().isString().isLength({ max: 1000 }),
+  // Only photos uploaded through our own upload endpoint (local /uploads/ or our Cloudinary
+  // account): a buyer-supplied link would open for sellers and staff from inside the case.
+  body('evidence.*')
+    .optional()
+    .isString()
+    .isLength({ max: 1000 })
+    .custom(isOwnUploadUrl)
+    .withMessage('Add the photos through the app.'),
 ];
 
 /**

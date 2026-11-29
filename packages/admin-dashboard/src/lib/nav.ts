@@ -14,9 +14,11 @@ import {
   Camera,
   ScrollText,
   Settings,
+  Smartphone,
   Users,
   Wallet,
 } from 'lucide-react';
+import type { AdminArea } from '@gadget-bidding/shared';
 import type { QueueCounts } from '@/api';
 
 /**
@@ -45,45 +47,50 @@ export type NavItem = {
   count?: keyof QueueCounts | 'tasks';
   tint?: Tint;
   group: 'main' | 'queues' | 'settings';
+  /** The role needs view on one of these to see it (Settings › Roles & permissions). Unset: everyone. */
+  area?: AdminArea | AdminArea[];
 };
 
 export const NAV: NavItem[] = [
   { key: 'overview', label: 'Overview', to: '/', icon: LayoutGrid, match: ['/'], group: 'main' },
   { key: 'updates', label: 'Updates', to: '/notifications', icon: FileText, match: ['/notifications'], count: 'unread_notifications', group: 'main' },
   { key: 'tasks', label: 'My tasks', to: '/tasks', icon: CircleCheck, match: ['/tasks'], count: 'tasks', group: 'main' },
-  { key: 'users', label: 'Users', to: '/buyers', icon: Users, match: ['/buyers', '/sellers'], group: 'main' },
+  { key: 'users', label: 'Users', to: '/buyers', icon: Users, match: ['/buyers', '/sellers', '/users'], group: 'main', area: 'users' },
 
-  { key: 'kyb', label: 'Seller KYB', to: '/sellers/applications', icon: IdCard, match: ['/sellers/applications'], count: 'kyb', tint: 'violet', group: 'queues' },
-  { key: 'listings', label: 'Listing review', to: '/gadgets?status=pending', icon: Camera, match: ['/gadgets'], count: 'listing_review', tint: 'blue', group: 'queues' },
-  { key: 'hub', label: 'Inspection hub', to: '/backoffice', icon: Box, match: ['/backoffice'], count: 'inspection_hub', tint: 'amber', group: 'queues' },
-  { key: 'disputes', label: 'Disputes', to: '/disputes', icon: Flag, match: ['/disputes', '/support'], count: 'disputes', tint: 'red', group: 'queues' },
-  { key: 'reports', label: 'Listing reports', to: '/reports', icon: ShieldAlert, match: ['/reports'], count: 'listing_reports', tint: 'red', group: 'queues' },
-  { key: 'auctions', label: 'Live auctions', to: '/auctions', icon: Gavel, match: ['/auctions'], tint: 'teal', group: 'queues' },
-  { key: 'money', label: 'Payouts & escrow', to: '/payouts', icon: Wallet, match: ['/payouts', '/payments', '/orders'], tint: 'green', group: 'queues' },
+  { key: 'kyb', label: 'Seller KYB', to: '/sellers/applications', icon: IdCard, match: ['/sellers/applications'], count: 'kyb', tint: 'violet', group: 'queues', area: 'seller_kyb' },
+  { key: 'listings', label: 'Listing review', to: '/gadgets?status=pending', icon: Camera, match: ['/gadgets'], count: 'listing_review', tint: 'blue', group: 'queues', area: 'listings' },
+  { key: 'hub', label: 'Inspection hub', to: '/backoffice', icon: Box, match: ['/backoffice'], count: 'inspection_hub', tint: 'amber', group: 'queues', area: 'inspections' },
+  { key: 'disputes', label: 'Disputes', to: '/disputes', icon: Flag, match: ['/disputes', '/support'], count: 'disputes', tint: 'red', group: 'queues', area: 'disputes' },
+  { key: 'reports', label: 'Listing reports', to: '/reports', icon: ShieldAlert, match: ['/reports'], count: 'listing_reports', tint: 'red', group: 'queues', area: 'listings' },
+  { key: 'auctions', label: 'Live auctions', to: '/auctions', icon: Gavel, match: ['/auctions'], tint: 'teal', group: 'queues', area: 'auctions' },
+  { key: 'money', label: 'Payouts & escrow', to: '/payouts', icon: Wallet, match: ['/payouts', '/payments', '/orders'], tint: 'green', group: 'queues', area: 'payouts' },
 
-  { key: 'rules', label: 'Fees & rules', to: '/rules', icon: ListChecks, match: ['/rules'], group: 'settings' },
-  { key: 'audit', label: 'Audit logs', to: '/audit', icon: ScrollText, match: ['/audit'], group: 'settings' },
-  { key: 'roles', label: 'Roles & permissions', to: '/admins', icon: KeyRound, match: ['/admins'], group: 'settings' },
+  { key: 'rules', label: 'Fees & rules', to: '/rules', icon: ListChecks, match: ['/rules'], group: 'settings', area: 'rules' },
+  { key: 'device-models', label: 'Device models', to: '/device-models', icon: Smartphone, match: ['/device-models'], group: 'settings', area: 'rules' },
+  { key: 'audit', label: 'Audit logs', to: '/audit', icon: ScrollText, match: ['/audit'], group: 'settings', area: 'audit' },
+  { key: 'roles', label: 'Roles & permissions', to: '/settings/roles', icon: KeyRound, match: ['/settings/roles'], group: 'settings', area: 'team' },
   { key: 'settings', label: 'Settings', to: '/settings', icon: Settings, match: ['/settings'], group: 'settings' },
 ];
 
 export const NOTIFICATIONS_ICON = Bell;
 
+export type SubNavItem = {
+  label: string;
+  to: string;
+  /** Lit for these addresses too (Team stays lit on a team member's page). */
+  also?: string[];
+  area?: AdminArea | AdminArea[];
+  need?: 'view' | 'manage';
+};
+
 /** Sibling pages reached with pills under the header (design guide: Money and Team areas). */
-export const SUB_NAV: { match: string[]; items: { label: string; to: string }[] }[] = [
-  {
-    match: ['/buyers', '/sellers'],
-    items: [
-      { label: 'Buyers', to: '/buyers' },
-      { label: 'Sellers', to: '/sellers' },
-    ],
-  },
+export const SUB_NAV: { match: string[]; items: SubNavItem[] }[] = [
   {
     match: ['/payouts', '/payments', '/orders'],
     items: [
-      { label: 'Payouts', to: '/payouts' },
-      { label: 'Payments', to: '/payments' },
-      { label: 'Orders', to: '/orders' },
+      { label: 'Payouts', to: '/payouts', area: 'payouts' },
+      { label: 'Payments', to: '/payments', area: 'payouts' },
+      { label: 'Orders', to: '/orders', area: ['payouts', 'inspections'] },
     ],
   },
   {
@@ -93,7 +100,20 @@ export const SUB_NAV: { match: string[]; items: { label: string; to: string }[] 
       { label: 'Support chats', to: '/support' },
     ],
   },
+  {
+    match: ['/settings'],
+    items: [
+      { label: 'Team', to: '/settings/team', area: 'team' },
+      { label: 'Invite', to: '/settings/invite', area: 'team', need: 'manage' },
+      { label: 'Roles & permissions', to: '/settings/roles', area: 'team' },
+      { label: 'My account', to: '/settings/account' },
+    ],
+  },
 ];
+
+/** The pill group for an address (prefix match, so /settings/team/<id> keeps Settings' pills). */
+export const subNavFor = (pathname: string) =>
+  SUB_NAV.find(g => g.match.some(m => pathname === m || pathname.startsWith(`${m}/`)));
 
 const GROUP_LABEL: Record<NavItem['group'], string | null> = {
   main: null,
@@ -114,18 +134,27 @@ export function activeItem(pathname: string, search: string): NavItem | undefine
 }
 
 const PAGE_TITLES: Record<string, string> = {
-  '/buyers': 'Buyers',
-  '/sellers': 'Sellers',
   '/payments': 'Payments',
   '/orders': 'Orders',
   '/support': 'Support chats',
   '/gadgets': 'Listings',
 };
 
+const SETTINGS_TITLES: [string, string][] = [
+  ['/settings/team', 'Team'],
+  ['/settings/invite', 'Invite'],
+  ['/settings/account', 'My account'],
+];
+
 /** Breadcrumb for the panel header: group › section › page. */
 export function crumbsFor(pathname: string, search: string): string[] {
   const item = activeItem(pathname, search);
   if (!item) return ['Not found'];
+  // Settings › Team (› Ngozi Eze), Settings › Invite, Settings › My account.
+  if (item.key === 'settings') {
+    const page = SETTINGS_TITLES.find(([p]) => pathname === p || pathname.startsWith(`${p}/`))?.[1];
+    return page ? ['Settings', page] : ['Settings'];
+  }
   const crumbs: string[] = [];
   const group = GROUP_LABEL[item.group];
   if (group) crumbs.push(group);

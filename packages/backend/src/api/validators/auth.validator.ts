@@ -168,9 +168,10 @@ export const validateSignupComplete: ValidationChain[] = [
 
 export const validateLoginTwoFactor: ValidationChain[] = [
   body('verification_id').isUUID().withMessage('This sign-in has expired. Log in again.'),
+  // The 6-digit code, or a backup code ("abcd-efgh-jk").
   body('otp')
     .trim()
-    .matches(/^[0-9]{6}$/)
+    .matches(/^([0-9]{6}|[a-zA-Z0-9]{4}[- ]?[a-zA-Z0-9]{4}[- ]?[a-zA-Z0-9]{2})$/)
     .withMessage('Enter the 6-digit code'),
   body('account_type')
     .optional()

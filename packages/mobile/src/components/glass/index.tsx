@@ -9,8 +9,9 @@ import {
   StyleProp,
   Platform,
   ImageSourcePropType,
+  KeyboardAvoidingView,
 } from 'react-native';
-import { SafeAreaView, Edge } from 'react-native-safe-area-context';
+import { SafeAreaView, Edge, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { fonts } from '../../constants';
@@ -59,6 +60,12 @@ export const G = {
 /** Labels use Satoshi too (all type is Satoshi); kept as a name so callers don't change. */
 export const MONO = 'Satoshi-Medium';
 
+/**
+ * The side insets always apply: on iPhone Duo the camera, clock and Wi-Fi sit in a column down the
+ * right edge, so content there would slide under them. On other iPhones in portrait they're 0.
+ */
+const withSides = (edges: Edge[]): Edge[] => Array.from(new Set<Edge>([...edges, 'left', 'right']));
+
 /** Full-screen glass background with safe area. */
 export const GlassScreen: React.FC<{
   children: React.ReactNode;
@@ -68,11 +75,32 @@ export const GlassScreen: React.FC<{
   <View style={styles.root}>
     <StatusBar style="dark" />
     <Image source={require('../../../assets/backgrounds/glass-bg.jpg')} style={styles.bg} />
-    <SafeAreaView style={[styles.flex, style]} edges={edges}>
+    <SafeAreaView style={[styles.flex, style]} edges={withSides(edges)}>
       <View style={styles.flex}>{children}</View>
     </SafeAreaView>
   </View>
 );
+
+/**
+ * Keeps a screen's content and footer above the keyboard inside GlassScreen. GlassScreen pads the
+ * top safe area, so a plain KeyboardAvoidingView under-measures by that much and the footer button
+ * ends up behind the keyboard.
+ */
+export const GlassKeyboardView: React.FC<{ children: React.ReactNode; style?: StyleProp<ViewStyle> }> = ({
+  children,
+  style,
+}) => {
+  const insets = useSafeAreaInsets();
+  return (
+    <KeyboardAvoidingView
+      style={[styles.flex, style]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={insets.top}
+    >
+      {children}
+    </KeyboardAvoidingView>
+  );
+};
 
 /** Centered screen title row, optional back button and right action. */
 export const GlassHeader: React.FC<{

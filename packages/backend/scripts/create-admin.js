@@ -43,15 +43,18 @@ async function main() {
   if (existing.rows.length > 0) {
     await client.query(
       `UPDATE users
-       SET role = 'admin', password_hash = $1, full_name = $2, email = $3, is_verified = true, updated_at = NOW()
+       SET role = 'admin', password_hash = $1, full_name = $2, email = $3, is_verified = true, updated_at = NOW(),
+           team_removed_at = NULL,
+           admin_role_id = COALESCE(admin_role_id, (SELECT id FROM admin_roles WHERE key = 'super_admin'))
        WHERE phone_number = $4`,
       [passwordHash, fullName, email, phone]
     );
     console.log(`Updated existing user to admin: ${phone}`);
   } else {
     const user = await client.query(
-      `INSERT INTO users (phone_number, password_hash, full_name, email, role, is_verified)
-       VALUES ($1, $2, $3, $4, 'admin', true)
+      // Accounts made here are Super admins; invite everyone else from Settings › Invite.
+      `INSERT INTO users (phone_number, password_hash, full_name, email, role, is_verified, admin_role_id)
+       VALUES ($1, $2, $3, $4, 'admin', true, (SELECT id FROM admin_roles WHERE key = 'super_admin'))
        RETURNING id`,
       [phone, passwordHash, fullName, email]
     );

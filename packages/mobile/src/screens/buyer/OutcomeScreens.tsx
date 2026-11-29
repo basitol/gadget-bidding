@@ -118,10 +118,18 @@ export const MissedPaymentScreen: React.FC<{ navigation: any; route: any }> = ({
   const faqs = [
     {
       q: 'Was I charged anything?',
-      a:
+      a: [
         m.forfeited_amount > 0
-          ? `We kept the ${formatCurrency(m.forfeited_amount)} bid commitment that was held when you bid. Nothing else was taken from your wallet or card.`
-          : 'No. Nothing was taken from your wallet or card.',
+          ? `We kept the ${formatCurrency(m.forfeited_amount)} bid commitment that was held when you bid.`
+          : 'Nothing was taken from your wallet or card.',
+        m.fee_amount > 0
+          ? m.fee_paid_at
+            ? `You paid the ${formatCurrency(m.fee_amount)} fee to bid again on ${new Date(m.fee_paid_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}.`
+            : `To bid again, pay the ${formatCurrency(m.fee_amount)} fee from your wallet.`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
     },
     {
       q: 'Can I still buy it?',
@@ -195,10 +203,18 @@ export const MissedPaymentScreen: React.FC<{ navigation: any; route: any }> = ({
         </GlassCard>
       </ScrollView>
       <FooterBar>
-        <PrimaryButton
-          label="Browse similar auctions"
-          onPress={() => navigation.navigate('MainTabs', { screen: 'Explore', params: { category: m.category_slug } })}
-        />
+        {m.fee_due > 0 ? (
+          // Bidding is blocked until the fee is paid; the Account screen takes the payment.
+          <PrimaryButton
+            label={`Pay ${formatCurrency(m.fee_due)} to bid again`}
+            onPress={() => navigation.navigate('AccountPaused')}
+          />
+        ) : (
+          <PrimaryButton
+            label="Browse similar auctions"
+            onPress={() => navigation.navigate('MainTabs', { screen: 'Explore', params: { category: m.category_slug } })}
+          />
+        )}
         <TextButton label="Turn on payment reminders" onPress={turnOnPaymentReminders} />
       </FooterBar>
     </GlassScreen>

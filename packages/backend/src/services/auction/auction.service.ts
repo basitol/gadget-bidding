@@ -4,6 +4,7 @@ import {
   CreateAuctionRequest,
   AuctionStatus,
   AuctionWithGadget,
+  listingDisclosures,
 } from '@gadget-bidding/shared';
 import logger from '../../utils/logger';
 import config from '../../config';
@@ -205,6 +206,10 @@ export const getAuctionById = async (
       images: auction.gadget.images,
       category_name: auction.gadget.category?.name,
       category_slug: auction.gadget.category?.slug,
+      // Listing-flow repairs, damage and faults as "Buyers will see" lines (empty for older listings).
+      disclosures: listingDisclosures(auction.gadget.specifications as any),
+      // "Add a note for bidders": only once our team has checked it (never the pending one).
+      bidder_note: auction.gadget.bidderNote ?? null,
     },
     // Buyers only ever see a seller's code ("Verified seller CV-1042"), never a name or photo.
     seller: {
@@ -377,9 +382,24 @@ export const updateAuction = async (
       throw new Error('Auction not found or unauthorized');
     }
 
-    // Can only update scheduled auctions
-    if (auction.status !== 'scheduled') {
-      throw new Error('Can only update scheduled auctions');
+    // Scheduled auctions can change anything; a live one only its prices, and only before the first bid.
+    const liveNoBids = auction.status === 'active' && (auction.totalBids ?? 0) === 0;
+    if (auction.status !== 'scheduled' && !liveNoBids) {
+      throw new Error(
+        auction.status === 'active' ? "This listing has bids, so it can't be changed now" : 'Can only update scheduled auctions'
+      );
+    }
+    if (liveNoBids && (updates.start_time || updates.end_time)) {
+      throw new Error("A live listing's times can't change. You can change its prices or end it.");
+    }
+    if (liveNoBids && (await tx.bid.count({ where: { auctionId } })) > 0) {
+      throw new Error("This listing has bids, so it can't be changed now");
+    }
+    const nextStart = Number(updates.starting_price ?? auction.startingPrice);
+    const nextBuyNow =
+      updates.buy_now_price !== undefined ? updates.buy_now_price : auction.buyNowPrice != null ? Number(auction.buyNowPrice) : null;
+    if (nextBuyNow != null && Number(nextBuyNow) <= nextStart) {
+      throw new Error('The buy-now price has to be higher than the starting price');
     }
 
     // Build update data
@@ -521,13 +541,14 @@ const MAX_RELIST_HOURS = 7 * 24;
 
 /**
  * Put an unsold gadget up again: same settings as the last run (its length, starting price,
- * reserve, bid step, buy-now), starting now. The seller may lower the starting price or the
- * reserve. Not allowed after a sale, while another run is open, or when the team stopped it.
+ * reserve, bid step, buy-now), starting now. The seller may change the starting price, the
+ * reserve or the run length. Not allowed after a sale, while another run is open, or when the
+ * team stopped it.
  */
 export const relistAuction = async (
   sellerId: string,
   auctionId: string,
-  changes: { starting_price?: number; reserve_price?: number | null } = {}
+  changes: { starting_price?: number; reserve_price?: number | null; duration_hours?: number } = {}
 ): Promise<Auction> => {
   const last = await prisma.auction.findFirst({
     where: { id: auctionId, sellerId },
@@ -554,7 +575,7 @@ export const relistAuction = async (
     changes.reserve_price === null ? null : changes.reserve_price ?? (last.reservePrice == null ? null : toNumber(last.reservePrice));
   const hours = Math.min(
     MAX_RELIST_HOURS,
-    Math.max(1, Math.round((last.endTime.getTime() - last.startTime.getTime()) / 3_600_000))
+    Math.max(1, changes.duration_hours ?? Math.round((last.endTime.getTime() - last.startTime.getTime()) / 3_600_000))
   );
   const now = Date.now();
 

@@ -4,6 +4,7 @@ import * as walletValidator from '../validators/wallet.validator';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
 import { authenticate } from '../middlewares/auth.middleware';
 import {
+  accountResolveRateLimiter,
   paymentVerificationRateLimiter,
   walletFundingRateLimiter,
   walletWithdrawalRateLimiter,
@@ -95,6 +96,7 @@ router.get('/banks', walletController.listBanks);
 router.get(
   '/resolve-account',
   authenticate,
+  accountResolveRateLimiter,
   walletValidator.validateResolveAccount,
   handleValidationErrors,
   walletController.resolveAccount

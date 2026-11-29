@@ -2,7 +2,8 @@
 // User Types
 // ============================================================================
 
-export type UserRole = 'bidder' | 'seller' | 'admin';
+/** 'staff': someone a seller added to drop off and collect at the hub for their store. */
+export type UserRole = 'bidder' | 'seller' | 'admin' | 'staff';
 
 export type AccountType = 'buyer' | 'seller';
 
@@ -297,7 +298,7 @@ export interface BidHold {
 
 export type PaymentStatusType = 'pending' | 'paid' | 'refunded';
 
-export type PayoutStatus = 'pending' | 'ready' | 'held' | 'paid';
+export type PayoutStatus = 'pending' | 'ready' | 'held' | 'sending' | 'paid';
 
 export type FulfillmentStatus =
   | 'pending'
@@ -423,6 +424,7 @@ export type NotificationType =
   | 'saved_search_match'
   | 'store_new_listing'
   | 'seller_application'
+  | 'listing_bid'
   | 'payment_initiated'
   | 'order_created'
   | 'order_shipped'
@@ -578,8 +580,10 @@ export const DEFAULT_BID_INCREMENT = 100; // ₦100
 export const DEFAULT_AUCTION_DURATION_HOURS = 24;
 export const AUTO_EXTEND_MINUTES = 5;
 export const PLATFORM_FEE_PERCENTAGE = 5; // 5% platform fee
-export const BID_COMMITMENT_AMOUNT = 1000; // ₦1,000 commitment hold to bid
-export const BID_DEFAULT_PENALTY_AMOUNT = 5000; // ₦5,000 reactivation penalty
+/** ₦1,000 held from the wallet on a buyer's first bid in an auction; kept if they win and don't pay. */
+export const BID_COMMITMENT_AMOUNT = 1000;
+/** ₦5,000 fee a buyer pays (from their wallet) after each missed payment before they can bid again. */
+export const BID_DEFAULT_PENALTY_AMOUNT = 5000;
 export const BID_PAYMENT_DEADLINE_HOURS = 24;
 export const MIN_WALLET_BALANCE = BID_COMMITMENT_AMOUNT;
 

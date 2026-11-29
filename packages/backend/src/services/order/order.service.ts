@@ -8,7 +8,7 @@ import {
   ShippingAddress,
   FulfillmentStatus,
   PaymentStatusType,
-  PLATFORM_FEE_PERCENTAGE,
+  platformFeeFor,
   PaystackInitializeResponse,
 } from '@gadget-bidding/shared';
 import * as paystackService from '../payment/paystack.service';
@@ -46,6 +46,8 @@ export const OFFER_WINDOW_HOURS = Number(process.env.SECOND_CHANCE_OFFER_HOURS |
 export const MISSED_PAYMENT_LIMIT = 3;
 export const MISSED_PAYMENT_LOOKBACK_DAYS = 90;
 export const BIDDING_PAUSE_DAYS = 30;
+/** Fee per missed payment, paid from the wallet before the buyer can bid again. */
+export const MISSED_PAYMENT_FEE = BID_DEFAULT_PENALTY_AMOUNT;
 /** One-time transfer accounts stay open this long. */
 export const TRANSFER_ACCOUNT_MINUTES = 30;
 
@@ -286,60 +288,67 @@ export const createOrderFromAuction = async (
   auctionId: string,
   winnerId: string,
   finalPrice: number
+): Promise<Order> =>
+  prisma.$transaction(tx => createOrderFromAuctionInTx(tx, auctionId, winnerId, finalPrice));
+
+/** Same as createOrderFromAuction, inside the caller's transaction (buy-now uses this). */
+export const createOrderFromAuctionInTx = async (
+  tx: Prisma.TransactionClient,
+  auctionId: string,
+  winnerId: string,
+  finalPrice: number
 ): Promise<Order> => {
-  return prisma.$transaction(async tx => {
-    // Get auction with gadget
-    const auction = await tx.auction.findUnique({
-      where: { id: auctionId },
-      include: { gadget: true },
-    });
-
-    if (!auction) {
-      throw new Error('Auction not found');
-    }
-
-    // Check if order already exists
-    const existingOrder = await tx.order.findUnique({
-      where: { auctionId },
-    });
-
-    if (existingOrder) {
-      logger.info(`Order already exists for auction ${auctionId}`);
-      return transformOrder(existingOrder);
-    }
-
-    // Calculate fees
-    const platformFee = (finalPrice * PLATFORM_FEE_PERCENTAGE) / 100;
-    const sellerPayout = finalPrice - platformFee;
-
-    // Create order: winning bid + flat delivery (delivery goes to the platform, not the seller)
-    const deliveryFee = config.deliveryFee;
-    const order = await tx.order.create({
-      data: {
-        auctionId,
-        buyerId: winnerId,
-        sellerId: auction.gadget?.sellerId,
-        orderNumber: generateOrderNumber(),
-        totalAmount: finalPrice + deliveryFee,
-        deliveryFee,
-        platformFee,
-        sellerPayout,
-        payoutStatus: 'pending',
-        paymentStatus: 'pending',
-        fulfillmentStatus: 'pending',
-      },
-    });
-
-    // Ensure auction points to the winner even when order creation is retried
-    await tx.auction.update({
-      where: { id: auctionId },
-      data: { status: 'ended', winnerId },
-    });
-
-    logger.info(`Order created: ${order.orderNumber} for auction ${auctionId}`);
-
-    return transformOrder(order);
+  // Get auction with gadget
+  const auction = await tx.auction.findUnique({
+    where: { id: auctionId },
+    include: { gadget: true },
   });
+
+  if (!auction) {
+    throw new Error('Auction not found');
+  }
+
+  // Check if order already exists
+  const existingOrder = await tx.order.findUnique({
+    where: { auctionId },
+  });
+
+  if (existingOrder) {
+    logger.info(`Order already exists for auction ${auctionId}`);
+    return transformOrder(existingOrder);
+  }
+
+  // Fee by price band (seller agreement): taken from the seller's payout.
+  const platformFee = platformFeeFor(finalPrice);
+  const sellerPayout = finalPrice - platformFee;
+
+  // Create order: winning bid + flat delivery (delivery goes to the platform, not the seller)
+  const deliveryFee = config.deliveryFee;
+  const order = await tx.order.create({
+    data: {
+      auctionId,
+      buyerId: winnerId,
+      sellerId: auction.gadget?.sellerId,
+      orderNumber: generateOrderNumber(),
+      totalAmount: finalPrice + deliveryFee,
+      deliveryFee,
+      platformFee,
+      sellerPayout,
+      payoutStatus: 'pending',
+      paymentStatus: 'pending',
+      fulfillmentStatus: 'pending',
+    },
+  });
+
+  // Ensure auction points to the winner even when order creation is retried
+  await tx.auction.update({
+    where: { id: auctionId },
+    data: { status: 'ended', winnerId },
+  });
+
+  logger.info(`Order created: ${order.orderNumber} for auction ${auctionId}`);
+
+  return transformOrder(order);
 };
 
 /**
@@ -577,7 +586,7 @@ const reassignToNextBidder = async (tx: any, orderId: string) => {
   if (!nextBid?.bidderId || !nextBid.bidder) throw new Error('No second-place bidder is available');
 
   const amount = toNumber(nextBid.amount);
-  const platformFee = (amount * PLATFORM_FEE_PERCENTAGE) / 100;
+  const platformFee = platformFeeFor(amount);
 
   // Void the previous buyer's pending payment references so they can never settle this order.
   await tx.paymentTransaction.updateMany({
@@ -716,6 +725,9 @@ export const updateShippingAddress = async (
  */
 export const confirmPayment = async (orderId: string): Promise<Order> => {
   const updated = await prisma.$transaction(async tx => {
+    // Same lock as card payments and the expiry job: only one of them can settle this order.
+    await lockOrderRow(tx, orderId);
+
     // Get order
     const order = await tx.order.findUnique({
       where: { id: orderId },
@@ -725,14 +737,10 @@ export const confirmPayment = async (orderId: string): Promise<Order> => {
       throw new Error('Order not found');
     }
 
-    if (order.paymentStatus === 'paid') {
-      throw new Error('Order already paid');
-    }
-
-    if (order.deliveryMethod !== 'pickup' && !hasCompleteShippingAddress(order.shippingAddress)) {
-      throw new Error(
-        'Please add a shipping address before paying for this order'
-      );
+    // Already paid, cancelled, waiting on an offer, past its deadline, or no address yet.
+    assertPayable(order);
+    if (order.buyerId) {
+      await tx.$queryRaw`SELECT id FROM wallets WHERE user_id = ${order.buyerId}::uuid FOR UPDATE`;
     }
 
     // Get winning bid
@@ -847,6 +855,7 @@ export const confirmPayment = async (orderId: string): Promise<Order> => {
         error
       );
     });
+  import('../seller/sellerAlerts').then(a => a.notifySellerSold(updated.id)).catch(() => {});
 
   return updated;
 };
@@ -941,7 +950,8 @@ export const adminUpdateOrder = async (
   }
 ): Promise<Order> => {
   const allowedPayment = ['pending', 'paid', 'refunded'];
-  const allowedPayout = ['pending', 'ready', 'held', 'paid'];
+  // 'sending' only as "unchanged": the 6 pm payout run sets it (services/seller/payouts.service.ts).
+  const allowedPayout = ['pending', 'ready', 'held', 'sending', 'paid'];
   const allowedFulfillment = [
     'pending',
     'processing',
@@ -979,6 +989,28 @@ export const adminUpdateOrder = async (
     const nextPayment = updates.payment_status ?? prevPayment;
     const prevPayout = order.payoutStatus || 'pending';
     const nextPayout = updates.payout_status ?? prevPayout;
+
+    // An order in a 6 pm payout is paid (or not) with that payout, never on its own here,
+    // so it can't be paid twice. Edits that leave the payout as it is still go through.
+    const payoutChanged =
+      nextPayout !== prevPayout ||
+      (updates.payout_reference !== undefined &&
+        (updates.payout_reference || null) !== (order.payoutReference || null));
+    if (order.payoutBatchId && payoutChanged) {
+      const batch = await tx.sellerPayout.findUnique({
+        where: { id: order.payoutBatchId },
+        select: { reference: true, status: true },
+      });
+      const ref = batch?.reference ?? 'a seller payout';
+      throw new Error(
+        batch?.status === 'paid'
+          ? `This order was paid out in ${ref}. Its payout can't be changed here.`
+          : `This order is in payout ${ref}, which is on its way. Mark that payout paid or failed in Payouts › Seller payouts.`
+      );
+    }
+    if (nextPayout === 'sending' && prevPayout !== 'sending') {
+      throw new Error('Payouts are sent by the 6 pm run. Mark the order ready instead.');
+    }
     let nextFulfillment =
       (updates.fulfillment_status as FulfillmentStatus) ?? prevFulfillment;
 
@@ -1141,6 +1173,12 @@ export const adminUpdateOrder = async (
     );
 
     return transformOrder(finalOrder);
+  }).then(result => {
+    // Marked paid by our team: the seller hears it sold, same as any payment.
+    if (updates.payment_status === 'paid' && result.payment_status === 'paid') {
+      import('../seller/sellerAlerts').then(a => a.notifySellerSold(orderId)).catch(() => {});
+    }
+    return result;
   });
 };
 
@@ -1274,6 +1312,7 @@ export const createDispute = async (
     .catch(error => {
       logger.error('Failed to notify backoffice about dispute:', error);
     });
+  import('../seller/sellerAlerts').then(a => a.notifySellerCaseOpened(result.dispute.id)).catch(() => {});
 
   riskService.recordDisputeOpened(userId, result.dispute.id).catch(error => {
     logger.error('Failed to record dispute risk:', error);
@@ -1511,7 +1550,10 @@ export const processOrderPayment = async (
   amount: number,
   gatewayResponse?: any
 ): Promise<Order> => {
-  return prisma.$transaction(async tx => {
+  const outcome = await prisma.$transaction(async (tx): Promise<{ order: Order; orphan?: OrphanCharge }> => {
+    // One payment path at a time per order (card webhook, verify, wallet, saved card, expiry job).
+    await lockOrderRow(tx, orderId);
+
     // Get order
     const order = await tx.order.findUnique({
       where: { id: orderId },
@@ -1528,48 +1570,76 @@ export const processOrderPayment = async (
       throw new Error('Order not found');
     }
 
-    if (order.paymentStatus === 'paid') {
-      logger.info(`Order ${order.orderNumber} already paid`);
-      return transformOrder(order);
-    }
-
-    // Locate the payment transaction for this reference and validate it
-    // against the CURRENT order state. This prevents a stale reference from
-    // an earlier buyer (e.g. after second-place reassignment) from settling
-    // the order, and catches amount drift between initialization and payment.
+    // Locate the payment transaction for this reference and validate it against the CURRENT
+    // order state (after the lock). Paystack has already taken this money, so a charge that
+    // can't settle the order (already paid by another charge, order reassigned or cancelled,
+    // amount changed) is claimed once and refunded — never kept, never silently dropped.
     const paymentTx = await tx.paymentTransaction.findFirst({
       where: { gatewayReference: reference },
     });
 
-    if (paymentTx) {
-      const txMetadata = (paymentTx.metadata as Record<string, unknown>) || {};
+    if (!paymentTx) {
+      // Every way to pay creates this row first; a charge without one isn't ours to apply.
+      logger.error(`Order payment ${reference} for ${order.orderNumber} has no payment record; not applied`);
+      return { order: transformOrder(order), orphan: { reference, orderId, orderNumber: order.orderNumber, userId: null, reason: 'no_payment_record', amount, claimed: false } };
+    }
+    if (paymentTx.status === 'success') {
+      // This exact charge was already applied (or already refunded as an orphan): a replay.
+      return { order: transformOrder(order) };
+    }
 
-      if (txMetadata.purpose !== 'order_payment' || txMetadata.order_id !== orderId) {
-        throw new Error('Payment reference does not match this order');
-      }
+    const txMetadata = (paymentTx.metadata as Record<string, unknown>) || {};
+    if (txMetadata.purpose !== 'order_payment' || txMetadata.order_id !== orderId) {
+      throw new Error('Payment reference does not match this order');
+    }
 
-      if (paymentTx.userId && paymentTx.userId !== order.buyerId) {
-        throw new Error('Payment reference does not belong to the order buyer');
-      }
+    const currentTotal = toNumber(order.totalAmount);
+    const orphanReason =
+      order.paymentStatus === 'paid'
+        ? 'order_already_paid'
+        : order.paymentStatus === 'refunded' || order.fulfillmentStatus === 'cancelled'
+          ? 'order_closed'
+          : paymentTx.userId && paymentTx.userId !== order.buyerId
+            ? 'order_reassigned'
+            : Math.abs(toNumber(paymentTx.amount) - currentTotal) > 0.01
+              ? 'order_total_changed'
+              : Math.abs(toNumber(paymentTx.amount) - amount) > 0.01
+                ? 'paid_amount_mismatch'
+                : null;
 
-      const currentTotal = toNumber(order.totalAmount);
-      if (Math.abs(toNumber(paymentTx.amount) - currentTotal) > 0.01) {
-        throw new Error(
-          `Order payment amount mismatch for ${reference}: expected ${currentTotal}, got ${toNumber(paymentTx.amount)}`
-        );
-      }
-
-      await tx.paymentTransaction.update({
-        where: { id: paymentTx.id },
+    if (orphanReason) {
+      const claimed = await tx.paymentTransaction.updateMany({
+        where: { id: paymentTx.id, status: { not: 'success' } },
         data: {
           status: 'success',
           gatewayResponse: gatewayResponse || {},
+          metadata: { ...txMetadata, orphaned: orphanReason, orphaned_at: new Date().toISOString() },
           updatedAt: new Date(),
         },
       });
-    } else {
-      logger.warn(`No payment transaction found for reference: ${reference}`);
+      logger.warn(`Order payment ${reference} can't settle ${order.orderNumber} (${orphanReason}); refunding`);
+      return {
+        order: transformOrder(order),
+        orphan: {
+          reference,
+          orderId,
+          orderNumber: order.orderNumber,
+          userId: paymentTx.userId,
+          reason: orphanReason,
+          amount,
+          claimed: claimed.count === 1,
+        },
+      };
     }
+
+    await tx.paymentTransaction.update({
+      where: { id: paymentTx.id },
+      data: {
+        status: 'success',
+        gatewayResponse: gatewayResponse || {},
+        updatedAt: new Date(),
+      },
+    });
 
     // Release any bid holds for this order (if they exist)
     const winningBid = await tx.bid.findFirst({
@@ -1617,15 +1687,17 @@ export const processOrderPayment = async (
       }
     }
 
-    // Update order status (use 'paid' as per DB constraint)
-    const updatedOrder = await tx.order.update({
-      where: { id: orderId },
+    // Settle only from pending (the lock makes this the only writer, the condition makes it certain).
+    const settled = await tx.order.updateMany({
+      where: { id: orderId, paymentStatus: 'pending' },
       data: {
         paymentStatus: 'paid',
         fulfillmentStatus: 'processing',
         updatedAt: new Date(),
       },
     });
+    if (settled.count !== 1) throw new Error(`Order ${order.orderNumber} changed while being paid`);
+    const updatedOrder = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
 
     logger.info(`Order payment completed: ${order.orderNumber} - ₦${amount}`);
 
@@ -1642,12 +1714,8 @@ export const processOrderPayment = async (
           ['push']
         );
 
-        // Notify seller
-        await notificationService.notifyPaymentReceived(
-          order.sellerId!,
-          order.orderNumber,
-          amount
-        );
+        // Tell the seller it sold (once per order). Lazy import: the alerts read this file.
+        await import('../seller/sellerAlerts').then(a => a.notifySellerSold(orderId));
 
         await notificationService.notifyBackofficeOrderPaid(
           orderId,
@@ -1659,14 +1727,94 @@ export const processOrderPayment = async (
       }
     });
 
-    return transformOrder(updatedOrder);
+    return { order: transformOrder(updatedOrder) };
   });
+
+  if (outcome.orphan) await handleOrphanCharge(outcome.orphan);
+  return outcome.order;
+};
+
+
+/* ---------------- Charges that can't settle an order ---------------- */
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Row lock on the order for the rest of the transaction: payments, expiry and reassignment queue. */
+const lockOrderRow = async (tx: Prisma.TransactionClient, orderId: string) => {
+  if (!UUID_RE.test(orderId)) throw new Error('Order not found');
+  await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+};
+
+type OrphanCharge = {
+  reference: string;
+  orderId: string;
+  orderNumber: string;
+  userId: string | null;
+  reason: string;
+  amount: number;
+  /** This call claimed the payment row (so it, and only it, starts the refund). */
+  claimed: boolean;
+};
+
+/**
+ * A successful Paystack charge that couldn't settle its order (double tap, a second way to pay
+ * left open, paid after the order moved to the next bidder, …). The money goes back to the
+ * payer through Paystack, and the team is told either way.
+ */
+const handleOrphanCharge = async (o: OrphanCharge) => {
+  let refund: { id: string; status: string } | null = null;
+  let refundError: string | null = null;
+  if (o.claimed) {
+    try {
+      refund = await paystackService.refundTransaction(o.reference, `Gadgets Bidding refund: payment not needed (${o.orderNumber})`);
+    } catch (error: any) {
+      refundError = error?.message || 'Refund could not be started';
+    }
+    const row = await prisma.paymentTransaction.findFirst({ where: { gatewayReference: o.reference } });
+    if (row) {
+      await prisma.paymentTransaction
+        .update({
+          where: { id: row.id },
+          data: {
+            metadata: {
+              ...((row.metadata as Record<string, unknown>) || {}),
+              orphan_refund: refund ? { id: refund.id, status: refund.status } : { error: refundError },
+            },
+          },
+        })
+        .catch(err => logger.error('Failed to record orphan refund:', err));
+    }
+    if (refund && o.userId) {
+      notificationService
+        .createNotification(
+          o.userId,
+          'payment_failed',
+          'We refunded a payment',
+          `We didn't need your payment of ₦${o.amount.toLocaleString()} for order ${o.orderNumber}, so we've sent it back to the card or account you paid with.`,
+          { orderId: o.orderId, orderNumber: o.orderNumber, reference: o.reference },
+          ['push']
+        )
+        .catch(err => logger.error('Failed to tell payer about refund:', err));
+    }
+  }
+  if (!o.claimed && o.reason !== 'no_payment_record') return; // another call is handling it
+  notificationService
+    .notifyAdmins(
+      'payment_failed',
+      refund ? 'Extra payment refunded' : 'Payment needs a refund',
+      refund
+        ? `A payment of ₦${o.amount.toLocaleString()} (${o.reference}) couldn't be used for order ${o.orderNumber} (${o.reason.replace(/_/g, ' ')}). It's being refunded.`
+        : `A payment of ₦${o.amount.toLocaleString()} (${o.reference}) couldn't be used for order ${o.orderNumber} (${o.reason.replace(/_/g, ' ')}). ${refundError ? `Refund failed: ${refundError}. ` : ''}Refund it in Paystack.`,
+      { orderId: o.orderId, orderNumber: o.orderNumber, reference: o.reference, route: '/payments' }
+    )
+    .catch(err => logger.error('Failed to alert admins about orphan charge:', err));
 };
 
 /**
  * Expire unpaid winner orders after their payment window.
- * The ₦1,000 bid commitment is kept and the miss is recorded; after
- * MISSED_PAYMENT_LIMIT misses in a year, bidding pauses for BIDDING_PAUSE_DAYS.
+ * The ₦1,000 bid commitment is kept and the miss is recorded with a MISSED_PAYMENT_FEE (₦5,000)
+ * the buyer must pay before bidding again; after MISSED_PAYMENT_LIMIT misses in
+ * MISSED_PAYMENT_LOOKBACK_DAYS, bidding also pauses for BIDDING_PAUSE_DAYS.
  * The order then goes to the next highest bidder as a second-chance offer.
  */
 export const expirePendingOrders = async (): Promise<number> => {
@@ -1692,8 +1840,18 @@ export const expirePendingOrders = async (): Promise<number> => {
   for (const order of expiredOrders) {
     try {
       const result = await prisma.$transaction(async tx => {
+        // Payments take the same lock: a payment that lands now either settles first (and this
+        // skips the order) or waits until this has passed the order on. Overlapping job runs
+        // queue here too, and the second finds the order no longer matches.
+        await lockOrderRow(tx, order.id);
         const freshOrder = await tx.order.findFirst({
-          where: { id: order.id, paymentStatus: 'pending', fulfillmentStatus: 'pending', offerExpiresAt: null },
+          where: {
+            id: order.id,
+            buyerId: order.buyerId,
+            paymentStatus: 'pending',
+            fulfillmentStatus: 'pending',
+            offerExpiresAt: null,
+          },
         });
         if (!freshOrder || !order.buyerId) return;
 
@@ -1714,24 +1872,33 @@ export const expirePendingOrders = async (): Promise<number> => {
           // Keep the bid commitment (the deterrent the buyer agreed to when bidding).
           if (winningBid?.bidHold?.status === 'held') {
             const heldAmount = toNumber(winningBid.bidHold.amount);
-            forfeitedAmount = heldAmount;
             await tx.bidHold.update({
               where: { id: winningBid.bidHold.id },
               data: { status: 'charged', releasedAt: new Date() },
             });
             if (winningBid.bidHold.walletId) {
-              const { balanceBefore, balanceAfter } = await applyBalanceDelta(tx, winningBid.bidHold.walletId, -heldAmount);
-              await tx.walletTransaction.create({
-                data: {
-                  walletId: winningBid.bidHold.walletId,
-                  transactionType: 'fee',
-                  amount: heldAmount,
-                  balanceBefore,
-                  balanceAfter,
-                  description: `Bid commitment kept for unpaid order ${order.orderNumber}`,
-                  status: 'completed',
-                },
-              });
+              // Take at most what's in the wallet: if holds ever exceeded the balance, a short
+              // wallet must not block the order from moving on (the CHECK would roll it all back).
+              const [w] = await tx.$queryRaw<{ balance: unknown }[]>`
+                SELECT balance FROM wallets WHERE id = ${winningBid.bidHold.walletId}::uuid FOR UPDATE`;
+              const take = Math.min(heldAmount, Math.max(0, toNumber(w?.balance)));
+              forfeitedAmount = take;
+              if (take > 0) {
+                const { balanceBefore, balanceAfter } = await applyBalanceDelta(tx, winningBid.bidHold.walletId, -take);
+                await tx.walletTransaction.create({
+                  data: {
+                    walletId: winningBid.bidHold.walletId,
+                    transactionType: 'fee',
+                    amount: take,
+                    balanceBefore,
+                    balanceAfter,
+                    // One per hold: a second run can never keep it twice (unique reference).
+                    reference: `COMMITMENT-${winningBid.bidHold.id}`,
+                    description: `Bid commitment kept for unpaid order ${order.orderNumber}`,
+                    status: 'completed',
+                  },
+                });
+              }
             }
           }
 
@@ -1754,6 +1921,8 @@ export const expirePendingOrders = async (): Promise<number> => {
             winningBid: winningAmount,
             forfeitedAmount,
             auctionEndedAt: auction?.endTime ?? null,
+            // Owner's rule: no bidding until this is paid (bidding.service assertCanBid).
+            feeAmount: MISSED_PAYMENT_FEE,
           },
         });
 
@@ -1804,14 +1973,17 @@ export const expirePendingOrders = async (): Promise<number> => {
       });
 
       const pauseNote = result.pausedUntil
-        ? ` That's ${MISSED_PAYMENT_LIMIT} missed payments, so bidding is paused for ${BIDDING_PAUSE_DAYS} days.`
+        ? ` That's ${MISSED_PAYMENT_LIMIT} missed payments, so bidding is also paused for ${BIDDING_PAUSE_DAYS} days.`
         : '';
+      const where = result.hasNextBidder
+        ? "so it's been offered to the next highest bidder"
+        : 'so the sale was cancelled';
       notificationService
         .createNotification(
           order.buyerId!,
           'bid_defaulted',
           'Your time to pay ran out',
-          `We didn't get payment for the ${result.gadgetTitle}, so it's been offered to the next highest bidder.${pauseNote}`,
+          `We didn't get payment for the ${result.gadgetTitle}, ${where}. We kept the ₦${result.forfeitedAmount.toLocaleString()} bid commitment. To bid again, pay the ₦${MISSED_PAYMENT_FEE.toLocaleString()} fee from your wallet.${pauseNote}`,
           { missedPaymentId: result.missedId, orderNumber: order.orderNumber },
           ['push']
         )
@@ -2201,6 +2373,8 @@ export const acceptSecondChance = async (orderId: string, buyerId: string): Prom
  */
 const passOnOffer = async (orderId: string, buyerId: string, reason: 'declined' | 'expired') => {
   const offer = await prisma.$transaction(async tx => {
+    // Decline taps and the expiry job queue here; the second finds the offer already moved on.
+    await lockOrderRow(tx, orderId);
     const order = await tx.order.findFirst({
       where: { id: orderId, buyerId, paymentStatus: 'pending', NOT: { offerExpiresAt: null } },
     });
