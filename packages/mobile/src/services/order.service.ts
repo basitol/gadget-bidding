@@ -1,4 +1,5 @@
 import api, { getErrorMessage } from './api';
+import { postOnce } from './idempotency';
 import {
   Order,
   Dispute,
@@ -62,7 +63,7 @@ class OrderService {
   // Confirm payment (buyer)
   async confirmPayment(orderId: string): Promise<ApiResponse<Order>> {
     try {
-      const response = await api.post(`/orders/${orderId}/confirm-payment`);
+      const response = await postOnce(`/orders/${orderId}/confirm-payment`);
       return response.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));
@@ -110,7 +111,7 @@ class OrderService {
 
   async startBankTransfer(orderId: string): Promise<BankTransferDetails> {
     try {
-      return (await api.post(`/orders/${orderId}/payment/bank-transfer`)).data.data;
+      return (await postOnce(`/orders/${orderId}/payment/bank-transfer`)).data.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));
     }
@@ -118,7 +119,7 @@ class OrderService {
 
   async startUssd(orderId: string, bank: UssdBank): Promise<UssdDetails> {
     try {
-      return (await api.post(`/orders/${orderId}/payment/ussd`, { bank })).data.data;
+      return (await postOnce(`/orders/${orderId}/payment/ussd`, { bank })).data.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));
     }
@@ -200,7 +201,7 @@ class OrderService {
     }>
   > {
     try {
-      const response = await api.post(`/orders/${orderId}/payment/initialize`, {
+      const response = await postOnce(`/orders/${orderId}/payment/initialize`, {
         callback_url: callbackUrl,
         channel,
       });

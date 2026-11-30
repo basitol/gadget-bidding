@@ -5,6 +5,7 @@ import { handleValidationErrors } from '../middlewares/validation.middleware';
 import { authenticate } from '../middlewares/auth.middleware';
 import { bidRateLimiter } from '../middlewares/security.middleware';
 import { biddingGate } from '../middlewares/appGate.middleware';
+import { idempotent } from '../middlewares/idempotency.middleware';
 
 const router: Router = Router();
 
@@ -64,6 +65,7 @@ router.post(
   authenticate,
   bidValidator.validatePlaceBid,
   handleValidationErrors,
+  idempotent('bid.place'), // Idempotency-Key: a retried bid is placed once
   bidController.placeBid
 );
 
@@ -79,6 +81,7 @@ router.post(
   authenticate,
   bidValidator.validateBuyNow,
   handleValidationErrors,
+  idempotent('bid.buy_now'),
   bidController.buyNow
 );
 

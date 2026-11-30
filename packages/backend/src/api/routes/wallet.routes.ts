@@ -3,6 +3,7 @@ import * as walletController from '../controllers/wallet.controller';
 import * as walletValidator from '../validators/wallet.validator';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
 import { authenticate } from '../middlewares/auth.middleware';
+import { idempotent } from '../middlewares/idempotency.middleware';
 import {
   accountResolveRateLimiter,
   paymentVerificationRateLimiter,
@@ -50,6 +51,7 @@ router.post(
   authenticate,
   walletValidator.validateFundWallet,
   handleValidationErrors,
+  idempotent('wallet.fund'), // Idempotency-Key: a retry returns the same checkout
   walletController.fundWallet
 );
 
@@ -78,6 +80,7 @@ router.post(
   authenticate,
   walletValidator.validateWithdraw,
   handleValidationErrors,
+  idempotent('wallet.withdraw'), // Idempotency-Key: a retry after a timeout never pays out twice
   walletController.withdraw
 );
 

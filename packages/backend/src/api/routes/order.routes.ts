@@ -3,6 +3,7 @@ import * as orderController from '../controllers/order.controller';
 import * as orderValidator from '../validators/order.validator';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
 import { authenticate } from '../middlewares/auth.middleware';
+import { idempotent } from '../middlewares/idempotency.middleware';
 import {
   paymentVerificationRateLimiter,
   walletFundingRateLimiter,
@@ -105,6 +106,8 @@ router.post(
   authenticate,
   orderValidator.validateOrderId,
   handleValidationErrors,
+  // Idempotency-Key: a retried wallet payment debits once
+  idempotent('order.pay.wallet'),
   orderController.confirmPayment
 );
 
@@ -119,6 +122,7 @@ router.post(
   authenticate,
   orderValidator.validateOrderId,
   handleValidationErrors,
+  idempotent('order.pay.checkout'),
   orderController.initializePayment
 );
 
@@ -199,6 +203,7 @@ router.post(
   walletFundingRateLimiter,
   orderValidator.validateOrderId,
   handleValidationErrors,
+  idempotent('order.pay.transfer'),
   orderController.startBankTransfer
 );
 router.post(
@@ -207,6 +212,7 @@ router.post(
   walletFundingRateLimiter,
   orderValidator.validateOrderId,
   handleValidationErrors,
+  idempotent('order.pay.ussd'),
   orderController.startUssd
 );
 router.get(

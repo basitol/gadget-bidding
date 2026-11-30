@@ -1,5 +1,6 @@
 import axios from 'axios';
 import api, { getErrorMessage } from './api';
+import { postOnce } from './idempotency';
 
 /** A seller's payout account and payouts: /api/v1/seller/payout-account and /api/v1/wallet/withdraw. */
 
@@ -98,7 +99,8 @@ export const payoutService = {
   /** Sellers: always paid to the saved payout account. */
   async withdraw(amount: number): Promise<{ payout: PayoutSent; message?: string }> {
     try {
-      const res = await api.post('/wallet/withdraw', { amount });
+      // Idempotency-Key: retrying after a timeout can't pay out twice.
+      const res = await postOnce('/wallet/withdraw', { amount });
       return { payout: res.data.data, message: res.data.message };
     } catch (error) {
       throw toPayoutError(error);
