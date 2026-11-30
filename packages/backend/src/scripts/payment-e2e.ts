@@ -1,18 +1,82 @@
 import crypto from 'crypto';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import prisma, { disconnectDatabase } from '../config/prisma';
 import config from '../config';
 import { query } from '../config/database';
+import app from '../app';
+import { initializeSocket } from '../services/socket/socket.service';
+import { generateAccessToken } from '../utils/jwt';
 import * as orderService from '../services/order/order.service';
 import * as walletService from '../services/wallet/wallet.service';
 import * as paystackService from '../services/payment/paystack.service';
 import * as biddingService from '../services/bidding/bidding.service';
 import * as missedPaymentService from '../services/buyer/missedPayment.service';
+import * as idempotencyService from '../services/idempotency/idempotency.service';
 import { Client } from 'pg';
 import {
   BID_COMMITMENT_AMOUNT,
   BID_DEFAULT_PENALTY_AMOUNT,
   BID_PAYMENT_DEADLINE_HOURS,
 } from '@gadget-bidding/shared';
+
+/* ---- Nothing leaves this machine: no Paystack, no SMS, no email, no push ---- */
+
+// scripts/payment-e2e.sh blanks these before .env loads; this is the second lock.
+config.email.resendApiKey = '';
+config.termii.apiKey = '';
+process.env.PUSH_NOTIFICATIONS_DISABLED = 'true';
+
+/** Every Paystack call the code made, answered here instead of by Paystack. */
+const paystackCalls: Array<{ method: string; path: string; body: Record<string, any> }> = [];
+/** Per-path delay, to hold a request open while a duplicate arrives. */
+const paystackDelayMs: Record<string, number> = {};
+const paystackCallCount = (path: string, match: (body: Record<string, any>) => boolean = () => true) =>
+  paystackCalls.filter(c => c.path === path && match(c.body)).length;
+
+const fakePaystack = async (cfg: InternalAxiosRequestConfig) => {
+  const url = new URL(String(cfg.url));
+  const method = String(cfg.method || 'get').toUpperCase();
+  const body = (typeof cfg.data === 'string' ? JSON.parse(cfg.data) : cfg.data) || {};
+  paystackCalls.push({ method, path: url.pathname, body });
+  const wait = paystackDelayMs[url.pathname] || 0;
+  if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+  const answer = (status: number, data: unknown) => ({
+    data,
+    status,
+    statusText: status === 200 ? 'OK' : 'Not Found',
+    headers: {},
+    config: cfg,
+    request: {},
+  });
+  const ok = (data: unknown) => answer(200, { status: true, message: 'ok', data });
+  const n = paystackCalls.length;
+  if (method === 'POST' && url.pathname === '/transaction/initialize') {
+    return ok({ authorization_url: `https://checkout.paystack.test/${body.reference}`, access_code: `e2e-${n}`, reference: body.reference });
+  }
+  if (method === 'POST' && url.pathname === '/transferrecipient') return ok({ recipient_code: `RCP_e2e_${n}` });
+  if (method === 'POST' && url.pathname === '/transfer') {
+    return ok({ transfer_code: `TRF_e2e_${n}`, reference: body.reference, status: 'pending' });
+  }
+  if (method === 'POST' && url.pathname === '/transaction/charge_authorization') {
+    return ok({ status: 'success', reference: body.reference, amount: body.amount, currency: 'NGN', channel: 'card', gateway_response: 'Approved', metadata: body.metadata });
+  }
+  const missing = answer(404, { status: false, message: 'Not answered by the payment E2E harness' });
+  throw new AxiosError(`Paystack ${method} ${url.pathname} is not stubbed`, AxiosError.ERR_BAD_REQUEST, cfg, {}, missing as never);
+};
+
+axios.interceptors.request.use(cfg => {
+  const url = String(cfg.url || '');
+  if (url.startsWith('https://api.paystack.co/')) {
+    cfg.adapter = fakePaystack as never;
+    return cfg;
+  }
+  if (/^https?:\/\//i.test(url) && !/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(url)) {
+    throw new Error(`Payment E2E: outbound call to ${new URL(url).host} blocked`);
+  }
+  return cfg;
+});
 
 type UserSeed = {
   id: string;
@@ -64,6 +128,11 @@ const requireTestDatabase = () => {
   assert(
     databaseUrl.includes('_payment_e2e'),
     'DATABASE_URL must point to a throwaway payment E2E database containing _payment_e2e'
+  );
+  // Paystack is answered in-process above, but never run with a live key loaded at all.
+  assert(
+    !config.paystack.secretKey || config.paystack.secretKey.startsWith('sk_test_'),
+    'Refusing payment E2E: PAYSTACK_SECRET_KEY must be a test key (sk_test_…)'
   );
 };
 
@@ -1036,6 +1105,346 @@ const testOrderUpdateNotifies = async () => {
   }
 };
 
+/* ---------------- Idempotency keys on the money POSTs (ROADMAP #25), through the real API ---------------- */
+
+let apiBase = '';
+/** The real Express app (routes, auth, validators, idempotency) on a free local port. */
+const startApi = async (): Promise<string> => {
+  if (apiBase) return apiBase;
+  const server = http.createServer(app);
+  initializeSocket(server); // controllers emit bid/auction events
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+  apiBase = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/${config.apiVersion}`;
+  return apiBase;
+};
+
+type ApiReply = { status: number; text: string; body: any; replayed: boolean };
+
+const apiPost = async (
+  path: string,
+  as: { id: string; role?: 'bidder' | 'seller' },
+  options: { key?: string; body?: unknown } = {}
+): Promise<ApiReply> => {
+  const base = await startApi();
+  const token = generateAccessToken({ user_id: as.id, phone_number: '+2348000000000', role: as.role ?? 'bidder' });
+  const res = await fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(options.key ? { 'Idempotency-Key': options.key } : {}),
+    },
+    body: JSON.stringify(options.body ?? {}),
+  });
+  const text = await res.text();
+  let body: any = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+  return { status: res.status, text, body, replayed: res.headers.get('idempotent-replayed') === 'true' };
+};
+
+const newKey = () => crypto.randomUUID();
+
+/** Same key twice in a row: the second is the first answer again, byte for byte. */
+const assertReplay = (first: ApiReply, second: ApiReply, what: string) => {
+  assert(!first.replayed, `${what}: the first request was answered as a replay`);
+  assert(second.replayed, `${what}: the retry was not answered from the stored response`);
+  assert(
+    second.status === first.status && second.text === first.text,
+    `${what}: the retry's answer differs from the first (${first.status} vs ${second.status})`
+  );
+};
+
+/** Same key with a different request: 422 and nothing happens. */
+const assertReused = (reply: ApiReply, what: string) => {
+  assert(
+    reply.status === 422 && reply.body?.code === 'IDEMPOTENCY_KEY_REUSED',
+    `${what}: same key with a different request got ${reply.status} ${reply.body?.code ?? reply.text}`
+  );
+};
+
+/** Two requests with one key at once: one runs; the other is told it's in flight (or, if the
+ *  first already answered, gets that answer). Returns the one that ran. */
+const assertOneRan = (replies: ApiReply[], okStatus: number, what: string): ApiReply => {
+  const ran = replies.filter(r => r.status === okStatus && !r.replayed);
+  const other = replies.filter(r => !ran.includes(r));
+  assert(ran.length === 1, `${what}: ${ran.length} of ${replies.length} simultaneous duplicates ran (expected 1): ${replies.map(r => r.status).join(', ')}`);
+  for (const r of other) {
+    const inFlight = r.status === 409 && r.body?.code === 'IDEMPOTENCY_IN_PROGRESS';
+    const replay = r.replayed && r.text === ran[0].text;
+    assert(inFlight || replay, `${what}: the duplicate got ${r.status} ${r.body?.code ?? ''} instead of 409 or the same answer`);
+  }
+  return ran[0];
+};
+
+const keyRow = (userId: string, key: string) =>
+  prisma.idempotencyKey.findUnique({ where: { userId_key: { userId, key } } });
+
+/** POST /wallet/fund: a retry gets the same checkout link; Paystack is asked once. */
+const testIdempotentWalletFunding = async () => {
+  const buyer = await createUser('bidder', 15001, 0);
+  const fund = { amount: 5000, email: 'idem-fund@example.com' };
+  const paymentRows = () => prisma.paymentTransaction.count({ where: { userId: buyer.id } });
+  const inits = () => paystackCallCount('/transaction/initialize', b => b.metadata?.user_id === buyer.id);
+
+  const key = newKey();
+  const first = await apiPost('/wallet/fund', buyer, { key, body: fund });
+  const second = await apiPost('/wallet/fund', buyer, { key, body: fund });
+  assert(first.status === 200 && first.body?.data?.reference, `Wallet funding failed: ${first.status} ${first.text}`);
+  assertReplay(first, second, 'Wallet funding');
+  assert((await paymentRows()) === 1 && (await inits()) === 1, 'A retried wallet funding started a second checkout');
+  const row = await keyRow(buyer.id, key);
+  assert(row?.status === 'completed' && row.scope === 'wallet.fund' && row.responseStatus === 200, 'Funding key not stored as completed');
+
+  assertReused(await apiPost('/wallet/fund', buyer, { key, body: { ...fund, amount: 6000 } }), 'Wallet funding');
+  assert((await paymentRows()) === 1, 'A reused key with a new amount started a checkout');
+
+  paystackDelayMs['/transaction/initialize'] = 400;
+  const both = newKey();
+  try {
+    assertOneRan(
+      await Promise.all([apiPost('/wallet/fund', buyer, { key: both, body: fund }), apiPost('/wallet/fund', buyer, { key: both, body: fund })]),
+      200,
+      'Wallet funding'
+    );
+  } finally {
+    delete paystackDelayMs['/transaction/initialize'];
+  }
+  assert((await paymentRows()) === 2 && (await inits()) === 2, 'Simultaneous duplicate fundings started two checkouts');
+
+  // Old app builds send no key: unchanged behaviour, nothing stored.
+  const plain = await apiPost('/wallet/fund', buyer, { body: fund });
+  assert(plain.status === 200 && !plain.replayed, 'Funding without a key no longer works');
+  assert((await prisma.idempotencyKey.count({ where: { userId: buyer.id } })) === 2, 'A request without a key stored one');
+};
+
+/** POST /orders/:id/confirm-payment (wallet): the wallet is debited once. */
+const testIdempotentWalletOrderPayment = async () => {
+  const a = await createOrderFixture(1521, { buyerBalance: 201000, totalAmount: 200000 });
+  const path = `/orders/${a.orderId}/confirm-payment`;
+  const purchases = (f: OrderFixture) =>
+    walletTransactionCount(f.buyer.walletId, 'purchase', `${f.orderNumber}-BUYER-PAYMENT`);
+
+  const key = newKey();
+  const first = await apiPost(path, a.buyer, { key });
+  const second = await apiPost(path, a.buyer, { key });
+  assert(first.status === 200 && first.body?.data?.payment_status === 'paid', `Wallet order payment failed: ${first.status} ${first.text}`);
+  assertReplay(first, second, 'Wallet order payment');
+  assert((await walletBalance(a.buyer.id)) === 1000 && (await purchases(a)) === 1, 'A retried wallet payment debited twice');
+  assertReused(await apiPost(path, a.buyer, { key, body: { note: 'different' } }), 'Wallet order payment');
+
+  const b = await createOrderFixture(1522, { buyerBalance: 201000, totalAmount: 200000 });
+  const both = newKey();
+  const bPath = `/orders/${b.orderId}/confirm-payment`;
+  assertOneRan(await Promise.all([apiPost(bPath, b.buyer, { key: both }), apiPost(bPath, b.buyer, { key: both })]), 200, 'Wallet order payment');
+  assert((await walletBalance(b.buyer.id)) === 1000 && (await purchases(b)) === 1, 'Simultaneous duplicate wallet payments debited twice');
+};
+
+/** POST /me/orders/:id/pay-with-card: the saved card is charged once (no charge-then-refund). */
+const testIdempotentCardPayment = async () => {
+  const savedCard = (userId: string, n: number) =>
+    prisma.savedCard.create({
+      data: {
+        userId,
+        authorizationCode: `AUTH_e2e_${n}`,
+        signature: `SIG_e2e_${n}`,
+        email: `idem-card-${n}@example.com`,
+        brand: 'visa',
+        last4: '4081',
+        expMonth: '12',
+        expYear: '2030',
+      },
+    });
+  const charges = (orderId: string) =>
+    paystackCallCount('/transaction/charge_authorization', b => b.metadata?.order_id === orderId);
+  const refundsBefore = stubbedRefunds.length;
+
+  const a = await createOrderFixture(1531, { buyerBalance: 1000, totalAmount: 120000 });
+  const cardA = await savedCard(a.buyer.id, 1);
+  const key = newKey();
+  const path = `/me/orders/${a.orderId}/pay-with-card`;
+  const first = await apiPost(path, a.buyer, { key, body: { card_id: cardA.id } });
+  const second = await apiPost(path, a.buyer, { key, body: { card_id: cardA.id } });
+  assert(first.status === 200, `Saved-card payment failed: ${first.status} ${first.text}`);
+  assertReplay(first, second, 'Saved-card payment');
+  assert((await charges(a.orderId)) === 1, 'A retried saved-card payment charged the card twice');
+  const paidA = await prisma.order.findUniqueOrThrow({ where: { id: a.orderId } });
+  assert(paidA.paymentStatus === 'paid', 'Saved-card payment did not mark the order paid');
+
+  const b = await createOrderFixture(1532, { buyerBalance: 1000, totalAmount: 120000 });
+  const cardB = await savedCard(b.buyer.id, 2);
+  const bPath = `/me/orders/${b.orderId}/pay-with-card`;
+  assertReused(await apiPost(bPath, a.buyer, { key, body: { card_id: cardA.id } }), 'Saved-card payment (other order)');
+
+  paystackDelayMs['/transaction/charge_authorization'] = 400;
+  const both = newKey();
+  try {
+    assertOneRan(
+      await Promise.all([
+        apiPost(bPath, b.buyer, { key: both, body: { card_id: cardB.id } }),
+        apiPost(bPath, b.buyer, { key: both, body: { card_id: cardB.id } }),
+      ]),
+      200,
+      'Saved-card payment'
+    );
+  } finally {
+    delete paystackDelayMs['/transaction/charge_authorization'];
+  }
+  assert((await charges(b.orderId)) === 1, 'Simultaneous duplicate card payments charged the card twice');
+  assert(stubbedRefunds.length === refundsBefore, 'A duplicate card payment had to be refunded (it should never have been charged)');
+};
+
+/** POST /wallet/withdraw: a retry after a timeout never pays out twice. */
+const testIdempotentWithdraw = async () => {
+  // Payouts are open with test keys; don't depend on which key .env has.
+  const payoutsOpen = walletService.sellerPayoutsOpen;
+  (walletService as any).sellerPayoutsOpen = () => true;
+  try {
+    const seller = await createUser('seller', 15101, 50000);
+    await prisma.user.update({
+      where: { id: seller.id },
+      data: {
+        twoFactorEnabled: true,
+        payoutBankCode: '001',
+        payoutBankName: 'E2E Test Bank',
+        payoutAccountNumber: '0000000001',
+        payoutAccountName: 'Payment E2E Seller',
+      },
+    });
+    const as = { id: seller.id, role: 'seller' as const };
+    const withdrawals = () => walletTransactionCount(seller.walletId, 'withdrawal');
+    const transfers = () => paystackCallCount('/transfer'); // only this test sends transfers
+
+    const key = newKey();
+    const first = await apiPost('/wallet/withdraw', as, { key, body: { amount: 10000 } });
+    const second = await apiPost('/wallet/withdraw', as, { key, body: { amount: 10000 } });
+    assert(first.status === 200 && first.body?.data?.reference, `Withdrawal failed: ${first.status} ${first.text}`);
+    assertReplay(first, second, 'Withdrawal');
+    assert((await walletBalance(seller.id)) === 40000 && (await withdrawals()) === 1, 'A retried withdrawal paid out twice');
+    assert((await transfers()) === 1, 'A retried withdrawal sent two Paystack transfers');
+
+    assertReused(await apiPost('/wallet/withdraw', as, { key, body: { amount: 20000 } }), 'Withdrawal');
+    assert((await walletBalance(seller.id)) === 40000, 'A reused key with a new amount paid out');
+
+    paystackDelayMs['/transfer'] = 500;
+    const both = newKey();
+    let ran: ApiReply;
+    try {
+      ran = assertOneRan(
+        await Promise.all([
+          apiPost('/wallet/withdraw', as, { key: both, body: { amount: 5000 } }),
+          apiPost('/wallet/withdraw', as, { key: both, body: { amount: 5000 } }),
+        ]),
+        200,
+        'Withdrawal'
+      );
+    } finally {
+      delete paystackDelayMs['/transfer'];
+    }
+    assert((await walletBalance(seller.id)) === 35000 && (await withdrawals()) === 2, 'Simultaneous duplicate withdrawals paid out twice');
+    assert((await transfers()) === 2, 'Simultaneous duplicate withdrawals sent two transfers');
+    const later = await apiPost('/wallet/withdraw', as, { key: both, body: { amount: 5000 } });
+    assert(later.replayed && later.text === ran.text, 'A retry after the simultaneous pair did not get the stored answer');
+
+    // Buyers' withdraw is still off (503): the same route, so the answer is kept and replayed too.
+    const buyer = await createUser('bidder', 15102, 9000);
+    const buyerKey = newKey();
+    const body = { amount: 5000, bank_code: '001', account_number: '0000000002', account_name: 'Payment E2E Buyer' };
+    const off = await apiPost('/wallet/withdraw', buyer, { key: buyerKey, body });
+    const offAgain = await apiPost('/wallet/withdraw', buyer, { key: buyerKey, body });
+    assert(off.status === 503, `Buyer withdraw should be off (503), got ${off.status}`);
+    assertReplay(off, offAgain, 'Buyer withdraw');
+    assert((await walletBalance(buyer.id)) === 9000, 'Buyer withdraw moved money');
+  } finally {
+    (walletService as any).sellerPayoutsOpen = payoutsOpen;
+  }
+};
+
+/** POST /bids: a retried bid is placed once (one bid, one ₦1,000 hold). */
+const testIdempotentBid = async () => {
+  const { auctionId } = await createLiveAuction(1541);
+  const first = await createUser('bidder', 15412, 5000);
+  const second = await createUser('bidder', 15413, 5000);
+  const bids = () => prisma.bid.count({ where: { auctionId } });
+
+  const key = newKey();
+  const a = await apiPost('/bids', first, { key, body: { auction_id: auctionId, amount: 10500 } });
+  const b = await apiPost('/bids', first, { key, body: { auction_id: auctionId, amount: 10500 } });
+  assert(a.status === 201, `Bid failed: ${a.status} ${a.text}`);
+  assertReplay(a, b, 'Bid');
+  assert((await bids()) === 1, 'A retried bid was placed twice');
+  assert((await prisma.bidHold.count({ where: { walletId: first.walletId } })) === 1, 'A retried bid made two holds');
+
+  assertReused(await apiPost('/bids', first, { key, body: { auction_id: auctionId, amount: 11000 } }), 'Bid');
+  assert((await bids()) === 1, 'A reused key with a new amount placed a bid');
+
+  const both = newKey();
+  assertOneRan(
+    await Promise.all([
+      apiPost('/bids', second, { key: both, body: { auction_id: auctionId, amount: 11000 } }),
+      apiPost('/bids', second, { key: both, body: { auction_id: auctionId, amount: 11000 } }),
+    ]),
+    201,
+    'Bid'
+  );
+  const auction = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert((await bids()) === 2 && toNumber(auction.currentPrice) === 11000, 'Simultaneous duplicate bids placed two bids');
+};
+
+/** Bad keys, a key moved to another endpoint, a stuck claim, expiry and clean-up. */
+const testIdempotencyKeyRules = async () => {
+  const user = await createUser('bidder', 15501, 0);
+  const fund = { amount: 2500, email: 'idem-rules@example.com' };
+
+  const bad = await apiPost('/wallet/fund', user, { key: 'short', body: fund });
+  assert(bad.status === 400 && bad.body?.code === 'IDEMPOTENCY_KEY_INVALID', `Malformed key got ${bad.status}`);
+
+  const key = newKey();
+  const funded = await apiPost('/wallet/fund', user, { key, body: fund });
+  assert(funded.status === 200, `Funding failed: ${funded.status}`);
+  const { auctionId } = await createLiveAuction(1551);
+  assertReused(await apiPost('/bids', user, { key, body: { auction_id: auctionId, amount: 10500 } }), 'Key moved to another endpoint');
+  assert((await prisma.bid.count({ where: { auctionId } })) === 0, 'A key from another endpoint placed a bid');
+
+  // A claim that never answered (process died mid-request): 409, never run again.
+  const stuck = newKey();
+  await prisma.idempotencyKey.create({
+    data: {
+      userId: user.id,
+      key: stuck,
+      scope: 'wallet.fund',
+      requestHash: idempotencyService.requestHash('POST', `/api/${config.apiVersion}/wallet/fund`, fund),
+      expiresAt: new Date(Date.now() + idempotencyService.IDEMPOTENCY_TTL_MS),
+    },
+  });
+  const rowsBefore = await prisma.paymentTransaction.count({ where: { userId: user.id } });
+  const held = await apiPost('/wallet/fund', user, { key: stuck, body: fund });
+  assert(held.status === 409 && held.body?.code === 'IDEMPOTENCY_IN_PROGRESS', `Stuck claim got ${held.status}`);
+  assert((await prisma.paymentTransaction.count({ where: { userId: user.id } })) === rowsBefore, 'A stuck claim ran again');
+
+  // After 24 h a key is forgotten: the same key starts a new request.
+  await prisma.idempotencyKey.update({
+    where: { userId_key: { userId: user.id, key } },
+    data: { expiresAt: new Date(Date.now() - 1000) },
+  });
+  const again = await apiPost('/wallet/fund', user, { key, body: fund });
+  assert(again.status === 200 && !again.replayed && again.text !== funded.text, 'An expired key was replayed');
+  const renewed = await keyRow(user.id, key);
+  assert(renewed && renewed.expiresAt.getTime() > Date.now(), 'An expired key was not claimed afresh');
+
+  // The job tick's clean-up removes expired rows and leaves live ones.
+  await prisma.idempotencyKey.update({
+    where: { userId_key: { userId: user.id, key: stuck } },
+    data: { expiresAt: new Date(Date.now() - 1000) },
+  });
+  const removed = await idempotencyService.deleteExpiredKeys();
+  assert(removed >= 1 && !(await keyRow(user.id, stuck)), 'Expired keys were not cleaned up');
+  assert(Boolean(await keyRow(user.id, key)), 'Clean-up removed a live key');
+};
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -1052,6 +1461,12 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Late payment after reassignment is refunded', testLatePaymentAfterReassignIsRefunded],
   ['Parallel bids cannot hold more than the wallet has', testParallelBidsCannotOverHold],
   ['Overlapping expiry runs act once', testOverlappingExpiryRunsOnce],
+  ['Idempotency key: wallet funding starts one checkout', testIdempotentWalletFunding],
+  ['Idempotency key: wallet order payment debits once', testIdempotentWalletOrderPayment],
+  ['Idempotency key: saved-card payment charges once', testIdempotentCardPayment],
+  ['Idempotency key: withdrawal pays out once', testIdempotentWithdraw],
+  ['Idempotency key: bid is placed once', testIdempotentBid],
+  ['Idempotency key: bad key, other endpoint, stuck claim, expiry', testIdempotencyKeyRules],
 ];
 
 const run = async () => {

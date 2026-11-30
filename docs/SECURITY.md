@@ -24,7 +24,6 @@ DATABASE_URL=postgresql://abdulbasitquadri@localhost:5432/gadget_bidding
 
 | Variable                                                                 | Purpose                                                               |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| `REDIS_URL`                                                              | Redis connection string for sockets/jobs; must not point to localhost |
 | `PAYSTACK_SECRET_KEY`                                                    | Payments and webhook verification; must be `sk_live_...`              |
 | `PAYSTACK_PUBLIC_KEY`                                                    | Client-side Paystack initialization; must be `pk_live_...`            |
 | `PAYSTACK_WEBHOOK_URL`                                                   | HTTPS backend webhook endpoint ending in `/webhooks/paystack`         |
@@ -34,6 +33,8 @@ DATABASE_URL=postgresql://abdulbasitquadri@localhost:5432/gadget_bidding
 | `MOBILE_APP_URL`                                                         | Production app deep link or HTTPS app URL for CORS/socket origin      |
 | `NODE_ENV=production`                                                    | Enables strict validation and hardened runtime behavior               |
 | `APP_ENV=staging` or `APP_ENV=production`                                | Selects staging or live payment-key validation                        |
+
+`REDIS_URL` is optional (nothing uses Redis on one instance; required again for multiple instances, ROADMAP #14). If you set it, use a hosted Redis, not localhost, and keep it off the public internet.
 
 Generate strong secrets:
 

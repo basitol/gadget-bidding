@@ -29,8 +29,11 @@ Where real values live: local `.env` files (gitignored), Render dashboard (backe
 | Variable | Meaning |
 | --- | --- |
 | `DATABASE_URL` | Postgres connection string. **The** source of truth for Prisma and the pg pool. |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_MIN`, `DB_POOL_MAX` | Legacy split settings / pool size. Prefer `DATABASE_URL`. |
-| `REDIS_URL` (`REDIS_HOST`, `REDIS_PORT`) | Redis connection. Startup awaits `connectRedis()`, which throws if Redis is unreachable — so run Redis locally too. Today it's only used for the health ping (no socket adapter, no queues). |
+| `DB_POOL_MAX` | Most connections the app's one pg pool opens (Prisma and raw SQL share it; `config/database.ts`). Default 20. Each backend instance also holds 1 LISTEN connection, so keep instances × (pool + 1) well under Postgres `max_connections`. Local `.env` files made before 2026-11-30 say 10: fine for dev, or raise it to 20. |
+| `DB_POOL_ACQUIRE_TIMEOUT_MS` | How long a query or transaction waits for a free pool connection before failing with "timeout exceeded when trying to connect" (ms). Default 5000. Prisma's interactive-transaction `maxWait` is this + 1 s, so the pool, not Prisma, decides. |
+| `DB_POOL_MIN` | Idle connections the pool keeps instead of closing after 30 s idle. Default 2. |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Legacy split settings. `DATABASE_URL` is required at startup and its values win; a part the URL leaves out (e.g. the password) falls back to these. |
+| `REDIS_URL` | **Optional** (2026-11-30, ROADMAP #27). Nothing uses Redis on one instance: sockets, rate limits, the job and idempotency keys run in-process or in Postgres. Unset → no client, `/api/v1/health` reports `redis: disabled`. Set → the backend connects and health reports `ok`/`down`, information only (health stays 200 while Postgres is up). An unreachable Redis never stops startup: one warning per outage, retried in the background (backoff to 30 s). Not checked by `validateEnvironment()` (a localhost value in staging/production only logs a warning). Becomes required again for multiple instances (ROADMAP #14: socket adapter, shared rate-limit store, one job runner). `REDIS_HOST` / `REDIS_PORT` are parsed but never read. |
 
 ### Auth
 | Variable | Meaning |

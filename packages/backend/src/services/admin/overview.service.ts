@@ -44,27 +44,67 @@ const startOfLagosDay = (offsetDays = 0) => {
   return new Date(lagos.getTime() + shift + offsetDays * DAY);
 };
 
+/**
+ * One admin page load used to fire ~22 queries at once, enough to take every connection in the
+ * pool while buyers waited. Each load now runs at most this many at a time (its own limiter), and
+ * the queue counts are one statement.
+ */
+const LOAD_PARALLEL = 3;
+
+type Run = <T>(task: () => Promise<T>) => Promise<T>;
+
+/** Runs the tasks given to it at most `size` at a time; the rest wait their turn, in order. */
+const limiter = (size: number): Run => {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async task => {
+    if (active < size) active++;
+    else await new Promise<void>(resolve => waiting.push(resolve)); // slot handed over below
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+};
+
+type QueueRow = {
+  kyb: number;
+  listing: number;
+  hub: number;
+  disputes: number;
+  live: number;
+  payouts_ready: number;
+  unread: number;
+  reports: number;
+};
+
+/** Sidebar and rail counts. One statement (one connection): every open admin tab polls this. */
 export const getQueueCounts = async (adminId?: string) => {
-  const [kyb, listing, hub, disputes, live, payoutsReady, unread, reports] = await Promise.all([
-    prisma.user.count({ where: { role: 'seller', sellerKybStatus: 'pending' } }),
-    prisma.gadget.count({ where: { status: 'pending' } }),
-    prisma.order.count({ where: { fulfillmentStatus: 'received_by_backoffice', paymentStatus: 'paid' } }),
-    prisma.dispute.count({ where: { status: { in: OPEN_DISPUTE } } }),
-    prisma.auction.count({ where: { status: 'active' } }),
-    // 6 pm payouts waiting for our team to send by hand (while live payouts are off).
-    prisma.sellerPayout.count({ where: { status: 'sending', transferCode: null } }),
-    adminId ? prisma.notification.count({ where: { userId: adminId, isRead: false } }) : Promise.resolve(0),
-    prisma.listingReport.count({ where: { status: 'open' } }),
-  ]);
+  const [c] = await prisma.$queryRaw<QueueRow[]>`
+    SELECT
+      (SELECT count(*) FROM users WHERE role = 'seller' AND seller_kyb_status = 'pending')::int AS kyb,
+      (SELECT count(*) FROM gadgets WHERE status = 'pending')::int AS listing,
+      (SELECT count(*) FROM orders
+        WHERE fulfillment_status = 'received_by_backoffice' AND payment_status = 'paid')::int AS hub,
+      (SELECT count(*) FROM disputes WHERE status = ANY(${OPEN_DISPUTE}::text[]))::int AS disputes,
+      (SELECT count(*) FROM auctions WHERE status = 'active')::int AS live,
+      -- 6 pm payouts waiting for our team to send by hand (while live payouts are off).
+      (SELECT count(*) FROM seller_payouts WHERE status = 'sending' AND transfer_code IS NULL)::int AS payouts_ready,
+      (SELECT count(*) FROM notifications
+        WHERE user_id = ${adminId ?? null}::uuid AND is_read = false)::int AS unread,
+      (SELECT count(*) FROM listing_reports WHERE status = 'open')::int AS reports`;
   return {
-    kyb,
-    listing_review: listing,
-    inspection_hub: hub,
-    disputes,
-    live_auctions: live,
-    payouts_ready: payoutsReady,
-    unread_notifications: unread,
-    listing_reports: reports,
+    kyb: c.kyb,
+    listing_review: c.listing,
+    inspection_hub: c.hub,
+    disputes: c.disputes,
+    live_auctions: c.live,
+    payouts_ready: c.payouts_ready,
+    unread_notifications: c.unread,
+    listing_reports: c.reports,
   };
 };
 
@@ -92,21 +132,21 @@ const hubStep = (inspection: unknown) => {
 };
 
 /** Everything waiting on our team, soonest due first. */
-export const getAttention = async (limit = 50) => {
+export const getAttention = async (limit = 50, run: Run = limiter(LOAD_PARALLEL)) => {
   const [sellers, gadgets, disputes, hubOrders, payouts, awaitingDropoff] = await Promise.all([
-    prisma.user.findMany({
+    run(() => prisma.user.findMany({
       where: { role: 'seller', sellerKybStatus: 'pending' },
       select: { id: true, fullName: true, businessName: true, sellerKybSubmittedAt: true, createdAt: true },
       orderBy: { sellerKybSubmittedAt: 'asc' },
       take: limit,
-    }),
-    prisma.gadget.findMany({
+    })),
+    run(() => prisma.gadget.findMany({
       where: { status: 'pending' },
       select: { id: true, title: true, brand: true, createdAt: true, seller: { select: { businessName: true, fullName: true } } },
       orderBy: { createdAt: 'asc' },
       take: limit,
-    }),
-    prisma.dispute.findMany({
+    })),
+    run(() => prisma.dispute.findMany({
       where: { status: { in: OPEN_DISPUTE } },
       select: {
         id: true,
@@ -117,8 +157,8 @@ export const getAttention = async (limit = 50) => {
       },
       orderBy: { createdAt: 'asc' },
       take: limit,
-    }),
-    prisma.order.findMany({
+    })),
+    run(() => prisma.order.findMany({
       where: { fulfillmentStatus: 'received_by_backoffice', paymentStatus: 'paid' },
       select: {
         id: true,
@@ -129,14 +169,14 @@ export const getAttention = async (limit = 50) => {
         events: { where: { kind: 'fulfillment', status: 'received_by_backoffice' }, select: { createdAt: true }, take: 1, orderBy: { createdAt: 'desc' } },
       },
       take: limit,
-    }),
-    prisma.sellerPayout.aggregate({
+    })),
+    run(() => prisma.sellerPayout.aggregate({
       where: { status: 'sending', transferCode: null },
       _sum: { amount: true },
       _count: true,
-    }),
+    })),
     // Paid, but the seller hasn't brought it to the hub yet (overdue ones are picked out below).
-    prisma.order.findMany({
+    run(() => prisma.order.findMany({
       where: { paymentStatus: 'paid', fulfillmentStatus: { in: ['pending', 'processing'] } },
       select: {
         id: true,
@@ -148,7 +188,7 @@ export const getAttention = async (limit = 50) => {
         events: { where: { kind: 'payment', status: 'paid' }, select: { kind: true, status: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
       },
       take: 200,
-    }),
+    })),
   ]);
 
   // Sellers who missed the drop-off deadline (6 pm the next working day after payment).
@@ -224,26 +264,26 @@ export const getAttention = async (limit = 50) => {
 
 type SeriesRow = { day: string; value: number };
 
-const dailySeries = async () => {
+const dailySeries = async (run: Run) => {
   const since = startOfLagosDay(-(SERIES_DAYS - 1));
   // Stored timestamps are UTC without a zone; turn them into Lagos calendar days.
   const [gmv, bids, users] = await Promise.all([
-    prisma.$queryRaw<SeriesRow[]>`
+    run(() => prisma.$queryRaw<SeriesRow[]>`
       SELECT to_char((e.created_at AT TIME ZONE 'UTC') AT TIME ZONE ${TZ}, 'YYYY-MM-DD') AS day,
              COALESCE(SUM(o.total_amount), 0)::float8 AS value
         FROM order_events e JOIN orders o ON o.id = e.order_id
        WHERE e.kind = 'payment' AND e.status = 'paid' AND e.created_at >= ${since}
-       GROUP BY 1`,
-    prisma.$queryRaw<SeriesRow[]>`
+       GROUP BY 1`),
+    run(() => prisma.$queryRaw<SeriesRow[]>`
       SELECT to_char((b.bid_time AT TIME ZONE 'UTC') AT TIME ZONE ${TZ}, 'YYYY-MM-DD') AS day,
              COUNT(*)::float8 AS value
         FROM bids b WHERE b.bid_time >= ${since}
-       GROUP BY 1`,
-    prisma.$queryRaw<SeriesRow[]>`
+       GROUP BY 1`),
+    run(() => prisma.$queryRaw<SeriesRow[]>`
       SELECT to_char((u.created_at AT TIME ZONE 'UTC') AT TIME ZONE ${TZ}, 'YYYY-MM-DD') AS day,
              COUNT(*)::float8 AS value
         FROM users u WHERE u.created_at >= ${since}
-       GROUP BY 1`,
+       GROUP BY 1`),
   ]);
   const map = (rows: SeriesRow[]) => new Map(rows.map(r => [r.day, Number(r.value)]));
   const [g, b, u] = [map(gmv), map(bids), map(users)];
@@ -256,23 +296,25 @@ const dailySeries = async () => {
 export const getOverview = async (adminId?: string) => {
   const now = new Date();
   const since30 = new Date(now.getTime() - SERIES_DAYS * DAY);
+  // One limiter for the whole page: its 14 queries share LOAD_PARALLEL connections.
+  const run = limiter(LOAD_PARALLEL);
   const [queues, paid30, endingSoon, bidsToday, escrow, series, attention] = await Promise.all([
-    getQueueCounts(adminId),
-    prisma.order.aggregate({
+    run(() => getQueueCounts(adminId)),
+    run(() => prisma.order.aggregate({
       where: { events: { some: { kind: 'payment', status: 'paid', createdAt: { gte: since30 } } } },
       _sum: { totalAmount: true },
       _count: true,
-    }),
-    prisma.auction.count({ where: { status: 'active', endTime: { gt: now, lte: new Date(now.getTime() + HOUR) } } }),
-    prisma.bid.count({ where: { bidTime: { gte: startOfLagosDay() } } }),
+    })),
+    run(() => prisma.auction.count({ where: { status: 'active', endTime: { gt: now, lte: new Date(now.getTime() + HOUR) } } })),
+    run(() => prisma.bid.count({ where: { bidTime: { gte: startOfLagosDay() } } })),
     // In escrow: paid, not refunded, and the seller hasn't been released yet.
-    prisma.order.aggregate({
+    run(() => prisma.order.aggregate({
       where: { paymentStatus: 'paid', payoutStatus: { in: ['pending', 'held'] } },
       _sum: { totalAmount: true },
       _count: true,
-    }),
-    dailySeries(),
-    getAttention(5),
+    })),
+    dailySeries(run),
+    getAttention(5, run),
   ]);
 
   return {

@@ -12,7 +12,7 @@ When `NODE_ENV=production`, `validateEnvironment()` enforces production-grade in
 The shared checks are:
 
 - `DATABASE_URL` is set and does not point to localhost or private LAN addresses.
-- `REDIS_URL` is set and does not point to localhost or private LAN addresses.
+- `REDIS_URL` is optional and not checked (nothing needs Redis on one instance; ROADMAP #14 makes it required again for multiple instances). If it points to localhost or a private LAN address, startup logs a warning.
 - `JWT_SECRET` and `JWT_REFRESH_SECRET` are both strong random values of at least 48 characters.
 - JWT access and refresh secrets are different.
 - `PAYSTACK_SECRET_KEY` and `PAYSTACK_PUBLIC_KEY` match the selected `APP_ENV`.
@@ -39,7 +39,7 @@ Generate separate values for `JWT_SECRET` and `JWT_REFRESH_SECRET`.
 NODE_ENV=production
 APP_ENV=production
 DATABASE_URL=postgresql://gadgetbid_app:...@db.example.com:5432/gadget_bidding
-REDIS_URL=rediss://default:...@redis.example.com:6379
+# REDIS_URL=rediss://default:...@redis.example.com:6379   (optional)
 JWT_SECRET=<48+ char random secret>
 JWT_REFRESH_SECRET=<different 48+ char random secret>
 PAYSTACK_SECRET_KEY=sk_live_...
@@ -60,7 +60,7 @@ LOG_LEVEL=info
 NODE_ENV=production
 APP_ENV=staging
 DATABASE_URL=postgresql://...
-REDIS_URL=rediss://...
+# REDIS_URL=rediss://...   (optional)
 JWT_SECRET=<48+ char random secret>
 JWT_REFRESH_SECRET=<different 48+ char random secret>
 PAYSTACK_SECRET_KEY=sk_test_...

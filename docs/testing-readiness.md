@@ -4,7 +4,7 @@ Use this before controlled buyer/seller/admin testing. The goal is to make stagi
 
 ## 1. Prepare staging backend
 
-Staging must have its own PostgreSQL database, Redis instance, API URL, socket URL, Paystack sandbox keys, and webhook URL. Do not point staging mobile/admin clients at a local laptop API.
+Staging must have its own PostgreSQL database (Redis is optional), API URL, socket URL, Paystack sandbox keys, and webhook URL. Do not point staging mobile/admin clients at a local laptop API.
 
 Required first pass:
 

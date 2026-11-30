@@ -1,51 +1,127 @@
 import { createClient, RedisClientType } from 'redis';
 import config from './index';
+import logger from '../utils/logger';
 
-// Create Redis client
-const redisClient: RedisClientType = createClient({
-  url: config.redis.url,
-  socket: {
-    reconnectStrategy: (retries: number) => {
-      if (retries > 10) {
-        console.error('Redis reconnection failed after 10 attempts');
-        return new Error('Redis reconnection failed');
-      }
-      return retries * 100;
-    },
-  },
-});
+// Redis is optional (ROADMAP #27). Nothing needs it on one instance: sockets, rate limits, the
+// auction job and idempotency keys all run in-process or in Postgres. It becomes required again
+// for a second instance (ROADMAP #14: socket adapter, shared rate-limit store, one job runner).
+// REDIS_URL unset → no client at all. Set → we connect, but a missing or dropped Redis never
+// stops startup, never crashes the process and is logged once per outage.
 
-redisClient.on('connect', () => {
-  console.log('Connected to Redis');
-});
+export type RedisStatus = 'disabled' | 'ok' | 'down';
 
-redisClient.on('error', (err: Error) => {
-  console.error('❌ Redis Client Error:', err);
-});
+/** Longest wait between reconnect attempts while Redis is unreachable. */
+const MAX_RECONNECT_DELAY_MS = 30_000;
+/** How long startup waits for the first connection attempt before carrying on without it. */
+const FIRST_ATTEMPT_WAIT_MS = 3_000;
+/** Health ping and graceful quit give up after this. */
+const COMMAND_TIMEOUT_MS = 1_000;
 
-redisClient.on('reconnecting', () => {
-  console.log('🔄 Reconnecting to Redis...');
-});
+let client: RedisClientType | null = null;
+let outageLogged = false;
 
-// Connect to Redis
-export const connectRedis = async () => {
+const describe = (err: unknown): string => {
+  const e = err as NodeJS.ErrnoException | undefined;
+  return e?.code || e?.message || e?.name || String(err);
+};
+
+const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
+
+/** Connect if REDIS_URL is set. Never throws and never holds startup for more than a few seconds. */
+export const connectRedis = async (): Promise<void> => {
+  if (!config.redis.url) {
+    logger.info('Redis disabled (REDIS_URL not set)');
+    return;
+  }
+
+  let redis: RedisClientType;
   try {
-    await redisClient.connect();
+    redis = createClient({
+      url: config.redis.url,
+      // Fail commands at once while disconnected instead of queueing them in memory.
+      disableOfflineQueue: true,
+      socket: {
+        // Keep retrying in the background (1 s, 2 s, 4 s … capped at 30 s) so Redis coming back
+        // is picked up without a restart; the 'error' handler logs only the first failure.
+        reconnectStrategy: (retries: number) =>
+          Math.min(1000 * 2 ** Math.min(retries, 5), MAX_RECONNECT_DELAY_MS),
+      },
+    });
   } catch (error) {
-    console.error('Failed to connect to Redis:', error);
-    throw error;
+    // e.g. a malformed REDIS_URL. Never log the URL itself: it can carry a password.
+    logger.warn(
+      `Redis unavailable (${describe(error)}): REDIS_URL could not be used; running without Redis`
+    );
+    return;
+  }
+
+  // An EventEmitter 'error' without a listener would crash the process: always listen.
+  redis.on('error', (err: unknown) => {
+    if (outageLogged) return;
+    outageLogged = true;
+    logger.warn(
+      `Redis unavailable (${describe(err)}): running without it, retrying in the background`
+    );
+  });
+  redis.on('ready', () => {
+    logger.info(outageLogged ? 'Redis reconnected' : 'Redis connected');
+    outageLogged = false;
+  });
+
+  client = redis;
+
+  // Wait for the first attempt (ready or failed), at most FIRST_ATTEMPT_WAIT_MS; reconnects then
+  // carry on in the background. connect() only settles once Redis is ready or we disconnect.
+  await new Promise<void>(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      redis.off('ready', done);
+      redis.off('error', done);
+      resolve();
+    };
+    const timer = setTimeout(done, FIRST_ATTEMPT_WAIT_MS);
+    redis.once('ready', done);
+    redis.once('error', done);
+    redis.connect().catch(() => {
+      // Already reported by the 'error' handler.
+    });
+  });
+};
+
+/** For /api/v1/health: information only, never makes the API unhealthy. */
+export const getRedisStatus = async (): Promise<RedisStatus> => {
+  if (!config.redis.url) return 'disabled';
+  if (!client?.isReady) return 'down';
+  try {
+    await withTimeout(client.ping(), COMMAND_TIMEOUT_MS);
+    return 'ok';
+  } catch {
+    return 'down';
   }
 };
 
-// Disconnect from Redis
-export const disconnectRedis = async () => {
-  try {
-    if (redisClient.isOpen) {
-      await redisClient.quit();
-    }
-  } catch (error) {
-    console.error('Failed to disconnect from Redis:', error);
-  }
-};
+/** Close the client if there is one. Returns true when a live connection was closed. */
+export const disconnectRedis = async (): Promise<boolean> => {
+  const redis = client;
+  client = null;
+  if (!redis?.isOpen) return false;
 
-export default redisClient;
+  if (!redis.isReady) {
+    // Still retrying: just stop.
+    await redis.disconnect().catch(() => undefined);
+    return false;
+  }
+
+  try {
+    await withTimeout(redis.quit(), COMMAND_TIMEOUT_MS);
+  } catch (error) {
+    logger.warn(`Redis quit failed (${describe(error)})`);
+  }
+  return true;
+};

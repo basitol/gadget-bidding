@@ -1,4 +1,5 @@
 import http from 'http';
+import type { Server as SocketServer } from 'socket.io';
 import app from './app';
 import config from './config';
 import { validateEnvironment } from './config/env';
@@ -14,6 +15,7 @@ const server = http.createServer(app);
 
 // Track if we're shutting down
 let isShuttingDown = false;
+let io: SocketServer | null = null;
 
 // Initialize connections and start server
 async function startServer() {
@@ -23,12 +25,12 @@ async function startServer() {
     // Connect to database with Prisma
     await connectDatabase();
 
-    // Connect to Redis
+    // Redis is optional (REDIS_URL): skipped when unset; when set, a failed connection is
+    // logged and retried in the background, never fatal (ROADMAP #27).
     await connectRedis();
-    logger.info('Redis connected');
 
     // Initialize Socket.io
-    initializeSocket(server);
+    io = initializeSocket(server);
     logger.info('Socket.io initialized');
     startOrderUpdateListener();
 
@@ -77,8 +79,11 @@ async function gracefulShutdown(signal: string) {
   isShuttingDown = true;
   logger.info(`${signal} signal received: closing HTTP server`);
 
-  // Stop accepting new connections
-  server.close(async () => {
+  // Stop accepting new connections. socket.io's close() disconnects every websocket first, then
+  // closes the HTTP server: an open app or dashboard would otherwise keep server.close() from
+  // ever finishing, and the forced exit below would skip closing the job, Redis and the DB pool.
+  const closeServer = (done: () => void) => (io ? void io.close(() => done()) : server.close(() => done()));
+  closeServer(async () => {
     logger.info('HTTP server closed');
 
     try {
@@ -87,11 +92,12 @@ async function gracefulShutdown(signal: string) {
       await stopOrderUpdateListener();
       logger.info('Background jobs stopped');
 
-      // Close Redis connection
-      await disconnectRedis();
-      logger.info('Redis connection closed');
+      // Close Redis connection (only if one was made)
+      if (await disconnectRedis()) {
+        logger.info('Redis connection closed');
+      }
 
-      // Close database connection (Prisma)
+      // Close Prisma and the shared pg pool (once)
       await disconnectDatabase();
       logger.info('Database connection closed');
 

@@ -10,6 +10,7 @@ import * as buyerAlerts from '../services/notification/buyerAlerts';
 import { isMaintenanceActive } from '../services/app/appConfig.service';
 import { liftExpiredRestrictions } from '../services/admin/people.service';
 import * as payoutsService from '../services/seller/payouts.service';
+import { deleteExpiredKeys } from '../services/idempotency/idempotency.service';
 
 let auctionJobInterval: NodeJS.Timeout | null = null;
 let tickRunning = false;
@@ -313,6 +314,20 @@ const runSellerPayouts = async (): Promise<void> => {
   }
 };
 
+/** Idempotency keys past their 24 h (money POST retries), cleared at most once an hour. */
+const KEY_CLEANUP_EVERY_MS = 60 * 60 * 1000;
+let lastKeyCleanup = 0;
+const clearExpiredIdempotencyKeys = async (): Promise<void> => {
+  if (Date.now() - lastKeyCleanup < KEY_CLEANUP_EVERY_MS) return;
+  lastKeyCleanup = Date.now();
+  try {
+    const removed = await deleteExpiredKeys();
+    if (removed > 0) logger.info(`Removed ${removed} expired idempotency keys`);
+  } catch (error) {
+    logger.error('Removing expired idempotency keys failed:', error);
+  }
+};
+
 /**
  * Start auction processing job
  * Runs every 30 seconds
@@ -348,6 +363,7 @@ export const startAuctionJob = (): void => {
       await runSellerPayouts();
       // Suspensions and listing pauses that ran their 7 or 30 days end by themselves.
       await liftExpiredRestrictions().catch(err => logger.error('Lifting expired restrictions failed:', err));
+      await clearExpiredIdempotencyKeys();
     } catch (err) {
       logger.error('Auction job tick failed:', err);
     } finally {

@@ -18,7 +18,7 @@ Run from the repo root.
 - [ ] **No secrets** in the diff (keys, passwords, QA credentials, real phone numbers/emails).
 - [ ] **[CONSTRAINTS.md](CONSTRAINTS.md)** — nothing on the blacklist was touched.
 
-Automated tests: the database-backed **payment E2E harness** (10 checks: funding, order payment, refunds, payout release, missed payment, simultaneous bids, buy-now, auction end, order notify). Run it for any money, bidding, order or payout change:
+Automated tests: the database-backed **payment E2E harness** (21 checks: funding, order payment, refunds, payout release, missed payment, simultaneous bids, buy-now, auction end, order notify, and idempotency-key replays through the real HTTP API for fund, wallet pay, saved-card pay, withdraw and bid). Paystack is answered in-process and SMS/email/push keys are blanked, so nothing leaves the machine. Run it for any money, bidding, order or payout change (locally the URL needs your Postgres user: `postgresql://$(whoami)@localhost:5432/…`):
 ```bash
 createdb gadget_bidding_payment_e2e
 ```
@@ -47,7 +47,7 @@ There are no unit tests yet (`pnpm test` passes with none). Everything else is c
 ```bash
 pnpm dev:backend
 ```
-- [ ] Server starts without errors; `GET /healthz` returns OK.
+- [ ] Server starts without errors; `GET /api/v1/health` returns 200 (what Render checks; it fails when Postgres is down).
 - [ ] Hit the changed endpoint(s) with curl or the app; check the response shape `{ success, data | error }`.
 - [ ] Watch logs for Prisma errors, unhandled rejections, job failures.
 

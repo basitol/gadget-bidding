@@ -23,9 +23,9 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | 22 | Re-authenticate for email/phone change, 2-step change, account delete | todo (same) | Each asks for the password (and code when 2-step is on). |
 | 23 | Price-scaled deposit (incl. buy-now) and account linking | needs decision | Owner signs off the proposal doc. |
 | 24 | Case window + clawback when refunding after payout; refund to original method | needs decision | Refund after payout creates a SellerCharge; no wallet refunds for card payers. |
-| 25 | Idempotency keys on money POSTs (withdraw, pay, fund, bid) | todo | A replayed request never charges or pays twice. |
-| 26 | DB pool: one pool, acquire timeout, no `process.exit` on idle errors; stagger the admin overview queries | todo | No P2028 under the load test. |
-| 27 | Stop requiring Redis until a second instance needs it | todo | Backend starts and `/api/v1/health` is 200 with no Redis. |
+| 25 | Idempotency keys on money POSTs (withdraw, pay, fund, bid) | done (2026-11-30; socket `bid:place` not keyed: no client uses it) | A replayed request never charges or pays twice. Proven by 6 replay checks in the payment E2E harness (same key twice, different body → 422, simultaneous duplicates, stuck claim, expiry). |
+| 26 | DB pool: one pool, acquire timeout, no `process.exit` on idle errors; stagger the admin overview queries | done (2026-11-30; local load test with a simulated DB round trip, not staging: #28) | No P2028 under the load test. Before: 146 P2028 at 300 clients / 20 ms round trip; after: 0 errors at the same load. |
+| 27 | Stop requiring Redis until a second instance needs it | done (2026-11-30) | Backend starts and `/api/v1/health` is 200 with no Redis. Checked with `REDIS_URL` unset, pointing at a closed port, and real Redis dropping and coming back; Postgres down still 503. |
 | 28 | Load test (k6) on staging: browsing, hot auction, mass ending, admin polling | todo | p95 targets in the performance review met. |
 
 ## Earlier — correctness risks
@@ -45,7 +45,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | --- | --- | --- | --- |
 | 12 | Settle Paystack transfer webhooks → enable `SELLER_PAYOUTS_LIVE` on staging | needs decision | A staging payout completes end to end without staff marking it. |
 | 13 | Buyer wallet withdrawals (currently 503) | needs decision | Product rules agreed; flow built with 2-step. |
-| 14 | Multi-instance readiness: Redis socket adapter, shared rate-limit store, single job runner | todo | Two backend instances run without double jobs or lost socket events. |
+| 14 | Multi-instance readiness: Redis socket adapter, shared rate-limit store, single job runner (makes `REDIS_URL` required again: see DECISIONS › Platform) | todo | Two backend instances run without double jobs or lost socket events. |
 | 15 | Expo SDK upgrade (54 → current) | needs decision | Separate branch; dev build + EAS build pass on both platforms. |
 | 16 | Wire `expo-updates` (OTA) or remove it | needs decision | |
 | 17 | Remove unused deps (`bull`, `crypto` placeholder) and dead `migrate:*` scripts | done | Install + build + type-check pass. |

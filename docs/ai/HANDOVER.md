@@ -2,19 +2,34 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
 ## Where things are
 
 - **Branch:** `feat/buyer-app-revamp`. Pushed to `origin`: `c4d4e52` (admin roles, missed-payment fee, money/realtime fixes — one commit), then the landing responsive commit `cd95b42`; both merged into `main` (PRs basitol/gadget-bidding#2 and basitol/gadget-bidding#3). Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).
-- **Uncommitted:** gopaddi-style landing rail, category story and phone cards (see "Just finished" below). `.claude/launch.json` has a `web` entry (port 4321) for the landing dev server.
-- **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261128210000_missed_payment_fee`. Not checked: the app on a device (fee screen, reconnect behaviour).
+- **2026-11-30:** #25 idempotency keys, #26 one DB pool, #27 Redis optional and Render's health check on `/api/v1/health` are committed on `feat/buyer-app-revamp` and go to `main` in one PR (after #4). Local `main` is behind `origin/main`; pull before branching. `.claude/launch.json` has a `metro` entry so Metro can be started from the app.
+- **iPhone Duo (2026-11-29, in `HEAD`):** screens pad the left/right safe-area insets (status bar sits down the right edge), and the tab-bar pill is placed with a 0-duration native animation. Checked closed, half-open and open. See DECISIONS › Mobile and BUGS › Patterns #8.
+- **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261130100000_idempotency_keys`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
 ## In progress (another session)
 
 Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.ts`, admin `lib/hubApi.ts`, `BackofficePage`). Backend hub routes are wired. Check `git status` before editing these files.
 
-## Just finished: gopaddi-style landing (uncommitted, 2026-11-29)
+## Just finished: Redis optional (committed, 2026-11-30, ROADMAP #27)
+
+- No `REDIS_URL` → no client, health says `redis: disabled`. Set but down → startup carries on (≤3 s wait), one warning per outage, background retries to 30 s. `/api/v1/health` is 503 only for Postgres; Redis is information only. `env.ts` no longer requires it. Files: `config/redis.ts` (rewritten), `app.ts` (health), `index.ts` (2 small edits on top of #26), `config/index.ts` (default `''`), `config/env.ts`, `.env.example`, `render.yaml` comment, SETUP/README/SECURITY/launch/env-audit docs. Redis is required again with ROADMAP #14 (DECISIONS › Platform). Render's `healthCheckPath` is now `/api/v1/health` (fails when Postgres is down; owner's call, DECISIONS › Platform); takes effect on the next blueprint sync.
+- Checked on throwaway backends (port 3100, E2E DB, SMS/email/push blanked): unset, closed port (1 log line in 35 s), real Redis, Redis killed and restarted (down → reconnected), Postgres cut off (503 either way), SIGINT exit 0 each; production `validateEnvironment()` has no Redis error; payment E2E 21/21; `pnpm -r type-check`, backend lint.
+
+## Just finished: one DB pool (committed, 2026-11-30, ROADMAP #26)
+
+- One `pg` pool in `config/database.ts` for Prisma + raw SQL (`DB_POOL_MAX` 20, `DB_POOL_ACQUIRE_TIMEOUT_MS` 5 s), idle errors logged not fatal, admin Overview/Tasks ≤3 queries at a time, shutdown closes socket.io first. Load test: P2028 146 → 0, browsing p95 ~6.7 s → ~2.1 s (BUGS › Fixed). Local `.env` still says `DB_POOL_MAX=10` (works; raise to 20 to match prod). Files: `config/{database,prisma,index}.ts`, `index.ts`, `services/admin/overview.service.ts`, `.env.example`.
+
+## Just finished: idempotency keys on money POSTs (committed, 2026-11-30, ROADMAP #25)
+
+- `Idempotency-Key` honoured on fund, withdraw, order pay (wallet/checkout/transfer/USSD/saved card), missed-payment fee, bids, buy-now: `api/middlewares/idempotency.middleware.ts` + `services/idempotency/idempotency.service.ts`, table `idempotency_keys` (migration `20261130100000_idempotency_keys`, applied locally), expired rows cleared hourly by the job tick. Optional header (old builds unchanged). App: `postOnce` in `mobile/src/services/idempotency.ts`. See DECISIONS › Money, FLOW §11.
+- Checked: payment E2E harness 21/21 (6 new replay checks over the real HTTP API; harness now fakes Paystack in-process and blanks SMS/email/push keys); `pnpm -r type-check`, backend lint; migrations on a clean DB; dev server smoke (buyer withdraw replayed). Not checked: the app on a device (Metro wasn't running); socket `bid:place` has no key (unused by clients).
+
+## Just finished: gopaddi-style landing (committed in `04fa263`, PR #4, 2026-11-29)
 
 - On top of `db4cfe7` (real app screenshots + softer reveals): new `Benefits.astro` "Why bid here" cards after the Statement section (4×2 grid on desktop; below 1100px the section pins and the row slides sideways); Live auctions is a pinned glass category story on desktop; app cards burst out of the product phone; panels open upwards from a clip. See DECISIONS › Platform.
 - `astro.config.mjs` pre-bundles gsap and three, so Vite no longer re-bundles mid-load (that left Astro's dev toolbar on a 504).
@@ -52,7 +67,7 @@ Open review findings are in BUGS.md › Open and ROADMAP #20–28. Auth findings
 ## Gotchas for the next session
 
 - Several sessions may share this checkout. `git status` before you start; leave files you didn't touch alone.
-- Run Redis locally — the backend won't start without it.
+- Redis is optional (ROADMAP #27): with `REDIS_URL` unset the backend runs without it; set but down → one warning, health still 200. Local `.env` still sets it, so the dev server connects to the local Redis.
 - Running `pnpm type-check` in `packages/web` (it runs `astro sync`) while `astro dev` is up can leave the dev server on stale component CSS or a dead dep cache. If the landing looks wrong or won't load, restart the dev server (clear `packages/web/node_modules/.vite` if 504s persist). Edits to a component's `<style>` can also fail to reach the running dev server (the HTML updates, the CSS doesn't); restart it.
 - Physical iPhone needs a dev build (Expo Go on device is SDK 58; the app is SDK 54).
 - Paystack test mode: only 3 real bank-account resolves per day; test bank code `001` resolves anything.

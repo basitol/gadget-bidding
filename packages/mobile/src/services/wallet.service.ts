@@ -1,4 +1,5 @@
 import api, { getErrorMessage } from './api';
+import { postOnce } from './idempotency';
 import {
   Wallet,
   WalletTransaction,
@@ -77,7 +78,7 @@ class WalletService {
     data: InitiateDepositData
   ): Promise<ApiResponse<DepositResponse>> {
     try {
-      const response = await api.post('/wallet/fund', data);
+      const response = await postOnce('/wallet/fund', data);
       return response.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));
@@ -103,7 +104,7 @@ class WalletService {
     data: InitiateWithdrawalData
   ): Promise<ApiResponse<WalletTransaction>> {
     try {
-      const response = await api.post('/wallet/withdraw', data);
+      const response = await postOnce('/wallet/withdraw', data);
       return response.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));

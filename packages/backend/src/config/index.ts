@@ -38,6 +38,7 @@ interface Config {
     password: string;
     poolMin: number;
     poolMax: number;
+    poolAcquireTimeoutMs: number;
   };
 
   // Redis
@@ -161,12 +162,18 @@ const config: Config = {
     user: process.env.DB_USER || 'postgres',
     password: process.env.DB_PASSWORD || '',
     poolMin: parseInt(process.env.DB_POOL_MIN || '2', 10),
-    poolMax: parseInt(process.env.DB_POOL_MAX || '10', 10),
+    // The one pg pool (Prisma + raw SQL, config/database.ts): most connections it opens.
+    poolMax: Math.max(1, parseInt(process.env.DB_POOL_MAX || '20', 10) || 20),
+    // How long a query or transaction waits for a free connection before it fails.
+    poolAcquireTimeoutMs: Math.max(
+      100,
+      parseInt(process.env.DB_POOL_ACQUIRE_TIMEOUT_MS || '5000', 10) || 5000
+    ),
   },
 
-  // Redis
+  // Redis — optional: empty means no Redis (config/redis.ts). Needed again for ROADMAP #14.
   redis: {
-    url: process.env.REDIS_URL || 'redis://localhost:6379',
+    url: process.env.REDIS_URL?.trim() || '',
     host: process.env.REDIS_HOST || 'localhost',
     port: parseInt(process.env.REDIS_PORT || '6379', 10),
   },

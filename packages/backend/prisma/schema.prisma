@@ -139,6 +139,7 @@ model User {
   deviceModelsAdded     DeviceModel[]        @relation("DeviceModelsAdded")
 
   sellerCharges SellerCharge[]
+  idempotencyKeys IdempotencyKey[]
 
   @@index([phoneNumber], map: "idx_users_phone")
   @@index([role], map: "idx_users_role")
@@ -653,6 +654,33 @@ model PaymentTransaction {
   @@index([status, createdAt(sort: Desc)], map: "idx_payment_transactions_status")
   @@index([userId], map: "idx_payment_transactions_user")
   @@map("payment_transactions")
+}
+
+/// An Idempotency-Key sent with a money POST (wallet fund/withdraw, order pay, bids, missed-payment
+/// fee). The first request claims it (in_progress); its response is stored when it answers
+/// (completed). A retry with the same key gets that stored response back and nothing runs again.
+/// Kept 24 h, then deleted by the job tick. See services/idempotency/idempotency.service.ts.
+model IdempotencyKey {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  key            String    @db.VarChar(255)
+  /// Which endpoint the key was first used on (e.g. "wallet.withdraw").
+  scope          String    @db.VarChar(50)
+  /// sha256 of method + path + body: the same key with a different request is refused (422).
+  requestHash    String    @map("request_hash") @db.VarChar(64)
+  status         String    @default("in_progress") @db.VarChar(20)
+  responseStatus Int?      @map("response_status")
+  /// The JSON body exactly as first sent, so a replay is byte-for-byte the same.
+  responseBody   String?   @map("response_body")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  completedAt    DateTime? @map("completed_at") @db.Timestamp(6)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamp(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([userId, key], map: "idempotency_keys_user_key")
+  @@index([expiresAt], map: "idx_idempotency_keys_expires")
+  @@map("idempotency_keys")
 }
 
 model AuditLog {

@@ -1,4 +1,5 @@
 import api, { getErrorMessage } from './api';
+import { postOnce } from './idempotency';
 import {
   Auction,
   Gadget,
@@ -293,7 +294,8 @@ class AuctionService {
   // Place bid
   async placeBid(auctionId: string, amount: number): Promise<ApiResponse<Bid>> {
     try {
-      const response = await api.post('/bids', {
+      // Idempotency-Key: a retry of the same bid is placed once.
+      const response = await postOnce('/bids', {
         auction_id: auctionId,
         amount,
       });
@@ -315,7 +317,7 @@ class AuctionService {
     }>
   > {
     try {
-      const response = await api.post(`/bids/buy-now/${auctionId}`);
+      const response = await postOnce(`/bids/buy-now/${auctionId}`);
       return response.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));

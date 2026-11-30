@@ -55,8 +55,9 @@ sequenceDiagram
   participant API as POST /bids (or socket bid:place)
   participant TX as placeBid transaction
   participant S as socket rooms
-  B->>API: { auction_id, amount } + X-App-Version
+  B->>API: { auction_id, amount } + X-App-Version + Idempotency-Key
   API->>API: biddingGate (426 old app, 503 maintenance), rate limit
+  API->>API: idempotency key (§11): seen → stored answer / 409 / 422, else claim
   API->>TX: begin
   TX->>TX: assertBiddingOpen, lockAuction (row lock: concurrent bids queue)
   TX->>TX: auction active, not own listing, account active, not staff, not bidding-paused
@@ -100,7 +101,7 @@ sequenceDiagram
   participant App
   participant API
   participant PS as Paystack
-  App->>API: POST /wallet/fund {amount}
+  App->>API: POST /wallet/fund {amount} + Idempotency-Key (§11)
   API->>PS: initialize (kobo)
   API->>API: PaymentTransaction pending (reference)
   API-->>App: authorization_url → in-app browser
@@ -167,3 +168,32 @@ Files: `services/seller/payouts.service.ts`, `services/seller/payoutSchedule.ts`
 ## 10. App gates and maintenance
 
 Admin › Settings sets min/latest version and maintenance windows (`services/app/appConfig.service.ts`). Mobile reads `GET /app-config` on launch and foreground; bid endpoints return 426/503 with a body `code` the mobile interceptor turns into full-screen gates. Ending maintenance gives lost time back to affected auctions and emits `auction:extended`.
+
+## 11. Retries on money POSTs (Idempotency-Key)
+
+```mermaid
+sequenceDiagram
+  participant App
+  participant API as idempotent(scope)
+  participant DB as idempotency_keys
+  participant H as handler + money tx
+  App->>API: POST + Idempotency-Key K (same K on every retry of this action)
+  API->>DB: INSERT (user, K, scope, sha256 of method+path+body) ON CONFLICT DO NOTHING
+  alt claimed
+    API->>H: run (locks, ledger, Paystack as before)
+    H-->>API: res.json(answer)
+    API->>DB: store status + JSON text (completed)
+    API-->>App: answer
+  else K answered before, same request
+    API-->>App: stored answer, Idempotent-Replayed: true (nothing runs)
+  else K used with another request
+    API-->>App: 422 IDEMPOTENCY_KEY_REUSED
+  else K still running (or never answered)
+    API-->>App: 409 IDEMPOTENCY_IN_PROGRESS (app keeps K, tries later)
+  end
+```
+
+- Routes: wallet fund and withdraw, order confirm-payment / payment initialize / bank-transfer / USSD, saved-card pay, missed-payment fee, bids, buy-now. No header = old behaviour (old builds).
+- The app (`postOnce`) reuses K while it doesn't know how the last try ended (timeout, offline, a gateway error page, 409); any answer from our API ends the action. Keys live 24 h; the job tick deletes expired rows hourly.
+- Webhooks and `verify` stay idempotent on the Paystack reference as before; socket `bid:place` has no key (no client uses it).
+- Files: `api/middlewares/idempotency.middleware.ts`, `services/idempotency/idempotency.service.ts`, mobile `src/services/idempotency.ts`.

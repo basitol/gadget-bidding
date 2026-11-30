@@ -18,7 +18,7 @@ Services: Paystack (payments, payouts), Cloudinary (images, private documents), 
 
 ## Local setup
 
-Prerequisites: Node 20, pnpm 10 (`packageManager` is pinned), PostgreSQL 14+, Redis 6+ (the backend won't start without it).
+Prerequisites: Node 20, pnpm 10 (`packageManager` is pinned), PostgreSQL 14+. Redis is optional (leave `REDIS_URL` unset; needed only for multiple backend instances, ROADMAP #14).
 
 ```bash
 pnpm install

@@ -1,4 +1,5 @@
 import api, { getErrorMessage } from './api';
+import { postOnce } from './idempotency';
 
 /** The signed-in buyer's own things: /api/v1/me (see backend me.routes.ts). */
 
@@ -172,7 +173,7 @@ export const meService = {
     >(api.get(`/me/missed-payments/${id}`)),
   /** Pay every unpaid missed-payment fee from the wallet. Fails with "Add ₦… to your wallet" if short. */
   payMissedPaymentFee: () =>
-    call<{ paid: number; reference: string | null; fee_due: number }>(api.post('/me/missed-payments/fee')),
+    call<{ paid: number; reference: string | null; fee_due: number }>(postOnce('/me/missed-payments/fee')),
   /** Upload photos for a problem report; returns their URLs. */
   uploadPhotos: async (localUris: string[]): Promise<string[]> => {
     if (!localUris.length) return [];
@@ -238,7 +239,7 @@ export const meService = {
   /** After the Paystack page: save the card and refund the ₦50. Errors are plain words. */
   finishAddCard: (reference: string) => call<CardCheckDone>(api.post('/me/cards/add/verify', { reference })),
   payWithCard: (orderId: string, cardId: string) =>
-    call(api.post(`/me/orders/${orderId}/pay-with-card`, { card_id: cardId })),
+    call(postOnce(`/me/orders/${orderId}/pay-with-card`, { card_id: cardId })),
 
   myRating: (orderId: string) =>
     call<{ score: number; comment: string | null } | null>(api.get(`/me/ratings/${orderId}`)),

@@ -22,6 +22,7 @@ import * as gadgetController from '../controllers/gadget.controller';
 import { uploadGadgetImages } from '../middlewares/upload.middleware';
 import { uploadRateLimiter } from '../middlewares/security.middleware';
 import { biddingGate } from '../middlewares/appGate.middleware';
+import { idempotent } from '../middlewares/idempotency.middleware';
 
 /**
  * /api/v1/me — the signed-in buyer's own things: profile, watchlist, auto-bids, alerts,
@@ -204,6 +205,7 @@ router.put('/cards/:id/default', ...mutate, [uuid('id')], handleValidationErrors
 router.post('/orders/:orderId/pay-with-card', ...mutate,
   [uuid('orderId'), body('card_id').isUUID().withMessage('Choose a card')],
   handleValidationErrors,
+  idempotent('order.pay.card'), // Idempotency-Key: a retry or double tap charges the card once
   handle((req, uid) => savedCardService.payOrder(uid, req.params.orderId, req.body.card_id), 'Payment successful'));
 
 /* ---- Ratings ---- */
@@ -225,7 +227,7 @@ router.get('/missed-payments', handle((_req, uid) => missedPaymentService.listMi
 router.get('/missed-payments/:id', [uuid('id')], handleValidationErrors,
   handle((req, uid) => missedPaymentService.getMissedPayment(uid, req.params.id)));
 /** Pay every unpaid ₦5,000 missed-payment fee from the wallet so the buyer can bid again. */
-router.post('/missed-payments/fee', paymentVerificationRateLimiter, async (req: Request, res: Response) => {
+router.post('/missed-payments/fee', paymentVerificationRateLimiter, idempotent('fee.missed_payment'), async (req: Request, res: Response) => {
   if (!req.user) return sendError(res, 'User not authenticated', 401);
   try {
     const result = await missedPaymentService.payFees(req.user.user_id);
