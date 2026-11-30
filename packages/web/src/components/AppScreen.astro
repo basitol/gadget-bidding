@@ -1,0 +1,39 @@
+---
+// A real screenshot of the app (iOS Simulator, iPhone 17 Pro, 600px wide) in a device frame.
+// Screenshots live in public/img/app; see DECISIONS › Platform › "Landing app screenshots".
+interface Props {
+  src: string;
+  alt: string;
+  class?: string;
+  loading?: 'lazy' | 'eager';
+}
+
+const { src, alt, class: className, loading = 'lazy' } = Astro.props;
+---
+
+<div class:list={['app-screen', className]}>
+  <img src={src} alt={alt} width="600" height="1304" loading={loading} decoding="async" />
+</div>
+
+<style>
+  .app-screen {
+    flex-shrink: 0;
+    width: 250px;
+    max-width: 100%;
+    height: 520px;
+    overflow: hidden;
+    border: 8px solid var(--ink);
+    border-radius: 40px;
+    background: var(--ink);
+    box-shadow: 0 32px 64px -28px rgba(11, 18, 32, 0.45);
+  }
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 32px;
+    object-fit: cover;
+    object-position: top;
+  }
+</style>

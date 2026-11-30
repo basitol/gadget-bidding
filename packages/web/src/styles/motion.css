@@ -39,7 +39,7 @@
    [data-reveal=rise]   rises further (phones, big panels)
    --i (0,1,2…) staggers siblings. */
 html.js [data-reveal] {
-  --from: translateY(48px);
+  --from: translateY(32px);
   opacity: 0;
   transform: var(--from);
   transition:
@@ -49,19 +49,19 @@ html.js [data-reveal] {
 }
 
 html.js [data-reveal='left'] {
-  --from: translateX(-64px);
+  --from: translateX(-40px);
 }
 
 html.js [data-reveal='right'] {
-  --from: translateX(64px);
+  --from: translateX(40px);
 }
 
 html.js [data-reveal='zoom'] {
-  --from: translateY(28px) scale(0.92);
+  --from: translateY(28px) scale(0.97);
 }
 
 html.js [data-reveal='rise'] {
-  --from: translateY(120px);
+  --from: translateY(72px);
 }
 
 html.js [data-reveal].in {
@@ -77,7 +77,8 @@ html.js [data-reveal].in {
       transition: none;
       animation: gb-into-place linear both;
       animation-timeline: view();
-      animation-range: entry calc(var(--i, 0) * 6%) cover calc(28% + var(--i, 0) * 6%);
+      animation-range: entry calc(var(--i, 0) * 6%) cover
+        calc(28% + var(--i, 0) * 6%);
     }
 
     @keyframes gb-into-place {
@@ -143,7 +144,9 @@ html.js [data-reveal].in {
   border-radius: 999px;
   background: #fff1e7;
   color: #c2410c;
-  font: 700 11px Manrope, sans-serif;
+  font:
+    700 11px Manrope,
+    sans-serif;
   display: inline-flex;
   align-items: center;
   pointer-events: none;
@@ -172,8 +175,31 @@ html.js [data-reveal].in {
 
 /* ---------- Live auction cards: stagger in on category switch / search ---------- */
 .gb-card-in {
-  animation: gb-rise 400ms var(--ease-out) both;
+  animation: gb-card-in 600ms var(--ease-out) both;
   animation-delay: var(--d, 0ms);
+}
+
+@keyframes gb-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.96);
+  }
+}
+
+/* ---------- Cards lift under the pointer ---------- */
+@media (hover: hover) and (pointer: fine) {
+  .la-results article,
+  .quotes .quote {
+    transition:
+      transform 250ms var(--ease-out),
+      box-shadow 250ms var(--ease-out);
+  }
+
+  .la-results article:hover,
+  .quotes .quote:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 18px 40px -24px rgba(11, 18, 32, 0.35);
+  }
 }
 
 /* ---------- How it works: checks draw themselves ---------- */

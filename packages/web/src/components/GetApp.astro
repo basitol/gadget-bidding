@@ -1,7 +1,6 @@
 ---
 import Icon3D from './Icon3D.astro';
-import PhoneBrowse from './PhoneBrowse.astro';
-import PhoneOrder from './PhoneOrder.astro';
+import AppScreen from './AppScreen.astro';
 import type { Icon3DName } from '../data/icons';
 import { site } from '../data/site';
 
@@ -43,8 +42,8 @@ const perks: { icon: Icon3DName; text: string }[] = [
     </div>
 
     <div class="stage" aria-hidden="true" data-reveal="rise" style="--i: 1">
-      <PhoneBrowse class="back" />
-      <PhoneOrder class="front" />
+      <AppScreen class="back" src="/img/app/explore.webp" alt="" />
+      <AppScreen class="front" src="/img/app/detail.webp" alt="" />
     </div>
   </div>
 </section>
