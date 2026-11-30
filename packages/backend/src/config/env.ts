@@ -167,9 +167,12 @@ export function validateEnvironment(): void {
     requireProductionValue(errors, 'DATABASE_URL', config.database.url, {
       noLocal: true,
     });
-    requireProductionValue(errors, 'REDIS_URL', config.redis.url, {
-      noLocal: true,
-    });
+    // REDIS_URL is optional until a second instance needs it (ROADMAP #14); see config/redis.ts.
+    if (config.redis.url && isLocalUrl(config.redis.url)) {
+      logger.warn(
+        'REDIS_URL points to localhost or a private LAN address; Redis is optional, so leave it unset or use a hosted Redis'
+      );
+    }
     requirePaystackKey(
       errors,
       'PAYSTACK_SECRET_KEY',

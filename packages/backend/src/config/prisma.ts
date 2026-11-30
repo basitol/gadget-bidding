@@ -1,18 +1,24 @@
 import { PrismaClient } from '../generated/prisma';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Pool } from 'pg';
+import config from './index';
+import pool from './database';
 import logger from '../utils/logger';
 
-// Create PostgreSQL connection pool
-const connectionString = process.env.DATABASE_URL;
-const pool = new Pool({ connectionString });
-
-// Create Prisma adapter
+// Prisma runs on the app's one pg pool (config/database.ts), the same one raw SQL uses.
 const adapter = new PrismaPg(pool);
 
 const createClient = () =>
   new PrismaClient({
     adapter,
+    // Interactive transactions ($transaction(async tx => …)): the pool's acquire timeout decides
+    // when a starved transaction gives up, so Prisma waits a little longer than the pool does
+    // (otherwise Prisma abandons the wait, P2028, while the pool still hands it a connection to
+    // roll back). 10 s to finish leaves room for row-lock waits (lockAuction, lockOrderRow)
+    // when many requests hit one auction or order.
+    transactionOptions: {
+      maxWait: config.database.poolAcquireTimeoutMs + 1_000,
+      timeout: 10_000,
+    },
     // The full IMEI / serial is staff-only. Left out of every query (including `include: { gadget: true }`)
     // unless a query asks for it with `omit: { deviceIdentifier: false }` (admin listing review only).
     omit: {
@@ -63,10 +69,10 @@ export const connectDatabase = async (): Promise<void> => {
   }
 };
 
-// Disconnect from database
+// Disconnect from database: Prisma first, then the shared pool (once).
 export const disconnectDatabase = async (): Promise<void> => {
   await prisma.$disconnect();
-  await pool.end();
+  if (!pool.ending) await pool.end();
   logger.info('Prisma disconnected from database');
 };
 

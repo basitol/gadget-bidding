@@ -7,7 +7,7 @@ import config from './config';
 import logger from './utils/logger';
 import { sendError } from './utils/response';
 import { prisma } from './config/prisma';
-import redisClient from './config/redis';
+import { getRedisStatus } from './config/redis';
 import {
   globalRateLimiter,
   pollingRateLimiter,
@@ -73,8 +73,10 @@ const apiRouteGroups = [
   { name: 'webhooks', path: `/api/${config.apiVersion}/webhooks` },
 ] as const;
 
+type ServiceCheck = { name: string; status: string; optional?: boolean };
+
 const getServiceChecks = async () => {
-  const checks = [
+  const checks: ServiceCheck[] = [
     {
       name: 'api',
       status: 'ok',
@@ -89,13 +91,9 @@ const getServiceChecks = async () => {
     logger.warn('Health check database probe failed:', error);
   }
 
-  try {
-    await redisClient.ping();
-    checks.push({ name: 'redis', status: 'ok' });
-  } catch (error) {
-    checks.push({ name: 'redis', status: 'degraded' });
-    logger.warn('Health check redis probe failed:', error);
-  }
+  // Redis is optional and unused on one instance (ROADMAP #27): 'disabled' | 'ok' | 'down',
+  // reported for information only. It never makes the API unhealthy.
+  checks.push({ name: 'redis', status: await getRedisStatus(), optional: true });
 
   return checks;
 };
@@ -159,7 +157,7 @@ app.get('/healthz', (req: Request, res: Response) => {
 
 app.get(`/api/${config.apiVersion}/health`, async (req: Request, res: Response) => {
   const checks = await getServiceChecks();
-  const unhealthy = checks.some(check => check.status !== 'ok');
+  const unhealthy = checks.some(check => !check.optional && check.status !== 'ok');
 
   res.status(unhealthy ? 503 : 200).json({
     status: unhealthy ? 'degraded' : 'ok',

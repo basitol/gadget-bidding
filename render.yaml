@@ -21,7 +21,10 @@ services:
     rootDir: packages/backend
     plan: starter
     region: frankfurt # EU region; adjust to your team's preference
-    healthCheckPath: /healthz
+    # Checks the database too (SELECT 1): 503 when Postgres is unreachable, so Render
+    # holds a deploy and restarts the instance on a database outage. Redis is reported
+    # but never fails it. /healthz always answers 200 and is for the app's offline ping.
+    healthCheckPath: /api/v1/health
     buildCommand: >-
       pnpm install --frozen-lockfile &&
       pnpm prisma:generate &&
@@ -42,9 +45,9 @@ services:
         fromDatabase:
           name: gadget-bid-db-staging
           property: connectionString
-      # Redis — create an external Redis (e.g. Render Redis or Upstash) and set
-      # the full URL, e.g. rediss://...:6379. Socket.io and Bull queues fail
-      # gracefully without it, but use it on staging to match production.
+      # Redis — optional. Nothing uses it on one instance; leave it empty and the
+      # backend runs without it (/api/v1/health reports "disabled"). Set a hosted
+      # Redis URL (rediss://...) only when running several instances (ROADMAP #14).
       - key: REDIS_URL
         sync: false
       # Strong, distinct secrets: openssl rand -base64 48 (must be 48+ chars
