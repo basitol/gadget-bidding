@@ -28,7 +28,7 @@
 
 ## Production Readiness
 
-- Environment: run the production env audit and verify `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, Paystack live keys/webhook URL, `FRONTEND_URL`, `MOBILE_APP_URL`, mobile API URL, and socket URL.
+- Environment: run the production env audit and verify `DATABASE_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, Paystack live keys/webhook URL, `FRONTEND_URL`, `MOBILE_APP_URL`, mobile API URL, and socket URL. `REDIS_URL` is optional (only for multiple backend instances, ROADMAP #14).
 - Webhooks: verify Paystack signature in production, replay a signed staging webhook, and confirm webhook URL points to the production backend.
 - Admins: create at least two admin accounts and remove test admin credentials.
 - Backups: schedule automated PostgreSQL backups and test one restore before launch.

@@ -5,7 +5,7 @@
 1. **Node.js** >= 18.0.0
 2. **pnpm** >= 8.0.0
 3. **PostgreSQL** >= 14
-4. **Redis** >= 6
+4. **Redis** >= 6 — optional. Nothing needs it on one backend instance; it's only for running several instances later (ROADMAP #14).
 
 ## Installation Steps
 
@@ -32,7 +32,9 @@ pnpm prisma:generate
 
 Don't load `src/database/schema.sql` or the SQL files in `src/database/migrations/`; they're legacy and miss most tables.
 
-### 3. Set Up Redis
+### 3. Set Up Redis (optional)
+
+Skip this unless you want `/api/v1/health` to report Redis. With `REDIS_URL` unset the backend runs without it; if it's set but Redis is down, the backend logs one warning and carries on.
 
 ```bash
 # macOS (using Homebrew)
@@ -67,8 +69,8 @@ PORT=3000
 # Database (adjust if needed)
 DATABASE_URL=postgresql://postgres:password@localhost:5432/gadget_bidding
 
-# Redis
-REDIS_URL=redis://localhost:6379
+# Redis (optional; leave unset to run without it)
+# REDIS_URL=redis://localhost:6379
 
 # JWT Secrets (change these!)
 JWT_SECRET=your_super_secret_jwt_key_here
@@ -97,7 +99,7 @@ pnpm dev:backend
 You should see:
 ```
 ✅ Database connected
-✅ Redis connected
+Redis disabled (REDIS_URL not set)   (or "Redis connected" if you set it)
 🚀 Server running on port 3000 in development mode
 📡 API available at http://localhost:3000/api/v1
 ```
@@ -272,6 +274,8 @@ psql gadget_bidding -c "SELECT 1"
 
 ### Redis Connection Issues
 
+Redis is optional: a "Redis unavailable" warning never stops the backend. Unset `REDIS_URL` to silence it, or start Redis:
+
 ```bash
 # Check if Redis is running
 redis-cli ping
@@ -355,6 +359,6 @@ Full API documentation available at:
 
 For issues:
 1. Check logs in terminal
-2. Verify PostgreSQL and Redis are running
+2. Verify PostgreSQL is running (and Redis, only if `REDIS_URL` is set)
 3. Check environment variables
 4. Review database schema

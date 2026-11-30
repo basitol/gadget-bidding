@@ -25,14 +25,14 @@ flowchart LR
     J[auction.job.ts<br/>30 s tick]
   end
   DB[(PostgreSQL)]
-  R[(Redis<br/>health only)]
+  R[(Redis<br/>optional, unused)]
   M -- HTTPS + JWT --> API
   A -- HTTPS + JWT --> API
   M <-- websocket --> S
   A <-- websocket --> S
   API --> DB
   J --> DB
-  API --> R
+  API -. health report only .-> R
   API --> PS[Paystack]
   PS -- webhooks --> API
   API --> CL[Cloudinary]
@@ -44,18 +44,18 @@ flowchart LR
 ## Backend (`packages/backend/src`)
 
 ### Layout
-- `index.ts` — startup: `validateEnvironment()` → Prisma connect → `connectRedis()` (throws if down) → `initializeSocket` → `startAuctionJob()` → listen. Graceful shutdown on SIGTERM/SIGINT.
+- `index.ts` — startup: `validateEnvironment()` → Prisma connect → `connectRedis()` (optional: skipped when `REDIS_URL` is unset; never throws, waits ≤3 s, retries in the background) → `initializeSocket` → `startAuctionJob()` → listen. Graceful shutdown on SIGTERM/SIGINT: socket.io close (drops websockets, then closes the HTTP server) → job + LISTEN stopped → Redis (only if connected) → `disconnectDatabase()` (Prisma, then the pool, once); forced exit after 5 s.
 - `app.ts` — middleware and route mounting.
-- `api/routes`, `api/controllers`, `api/middlewares` (auth, appGate, security/rate limits, upload, validation), `api/validators` (express-validator).
-- `services/<domain>/` — business logic: address, admin, app, auction, audit, auth, bidding, buyer, gadget, media, notification, order, payment, risk, seller, socket, support, wallet.
-- `config/` — `env.ts` (startup checks), `index.ts` (config object, loads `packages/backend/.env`), `prisma.ts` (client + global `omit`), `database.ts` (raw `pg` pool, still used in a few places), `redis.ts`.
+- `api/routes`, `api/controllers`, `api/middlewares` (auth, appGate, security/rate limits, upload, validation, idempotency), `api/validators` (express-validator).
+- `services/<domain>/` — business logic: address, admin, app, auction, audit, auth, bidding, buyer, gadget, idempotency, media, notification, order, payment, risk, seller, socket, support, wallet.
+- `config/` — `env.ts` (startup checks), `index.ts` (config object, loads `packages/backend/.env`), `prisma.ts` (client + global `omit` + interactive-transaction `maxWait`/`timeout`), `database.ts` (**the one `pg` pool**, shared by Prisma's adapter and the raw-SQL helpers `query`/`transaction`; `DB_POOL_MAX`, acquire timeout, idle errors logged), `redis.ts` (optional client, `getRedisStatus()` → `disabled`/`ok`/`down`; nothing else uses Redis). Connections per instance = pool max + 1 LISTEN (`services/socket/orderUpdates.ts`).
 - `jobs/auction.job.ts` — the only scheduler.
 - `utils/` — jwt, otp, password, logger, response, errors, `wallet-balance.ts` (`applyBalanceDelta`), `bidderLabel.ts`.
 - `generated/prisma` — generated client (gitignored; `build` copies it to `dist/`).
 - `database/` — **legacy** `schema.sql` and SQL migrations. Not used for deploys.
 
 ### Middleware order (`app.ts`)
-trust proxy (deployed) → helmet → cors → **`/api/v1/webhooks` with `express.raw`** → `express.json` (10 MB) → polling + global rate limiters → morgan (dev) → health (`/health`, `/healthz`, `/api/v1/health`) → `GET /wallet/verify` (Paystack browser callback) → static `/uploads` → routers → 404 → error handler.
+trust proxy (deployed) → helmet → cors → **`/api/v1/webhooks` with `express.raw`** → `express.json` (10 MB) → polling + global rate limiters → morgan (dev) → health (`/health`, `/healthz`: no checks; `/api/v1/health`: 503 only when Postgres fails, Redis reported for information) → `GET /wallet/verify` (Paystack browser callback) → static `/uploads` → routers → 404 → error handler.
 
 ### Routes (all under `/api/v1`)
 | Prefix | Purpose |
@@ -116,7 +116,7 @@ Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone 
 | --- | --- |
 | Users & auth | User, SocialAccount, RefreshToken, UserVerification, TrustedDevice, UserAddress, PushToken |
 | Listings & auctions | GadgetCategory, Gadget, DeviceModel, Auction, Bid, AutoBid, Watch, SavedSearch, AuctionViewDay, ListingReport |
-| Wallet | Wallet, WalletTransaction (ledger), BidHold, PaymentTransaction, SavedCard |
+| Wallet | Wallet, WalletTransaction (ledger), BidHold, PaymentTransaction, SavedCard, IdempotencyKey (money POST retries, 24 h) |
 | Orders & payouts | Order, OrderEvent (trigger-written), MissedPayment, SellerPayout, SellerCharge, Rating |
 | Cases | Dispute, DisputeMessage, DisputeReturn |
 | Sellers | SellerApplication, StoreStaff, Follow |
@@ -141,7 +141,7 @@ Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone 
 - **Entry:** `index.ts` → `initSentry()` → `App.tsx` (fonts, `AppGates`, `OfflineOverlay`, `Sentry.wrap`).
 - **Navigation (`src/navigation`):** `RootNavigator` runs `checkAuth()` then picks: `AuthNavigator` (signed out) · `StaffNavigator` (role staff, one screen) · `SellerNavigator` (tabs Home/Listings/Orders/Payouts/Store) · `BuyerNavigator` (tabs Home/Explore/Watchlist/Bids/Profile, ~60 stack screens). Buyer vs seller mode is chosen at sign-in (`interfaceType`, stored in SecureStore); switching = sign out and back in. Deep links: `gadgetbid://wallet/verify`, `gadgetbid://auction/:id`; push taps route via `navigationRef`.
 - **State (`src/store`, zustand):** `authStore`, `auctionStore` (+ socket room join), `walletStore`, `watchStore`, `sellerDashboardStore`, `appGateStore` (update/maintenance gates), `networkStore` (offline), `toastStore`, `errorLogStore`.
-- **API (`src/services/api.ts`, axios, 30 s):** adds `X-App-Version` + Bearer; on 401 refreshes once with a queue, else signs out; maps body codes `MAINTENANCE` / `APP_UPDATE_REQUIRED` to full-screen gates; tracks online/offline. Base URL from `src/constants/config.ts` (`EXPO_PUBLIC_API_HOST` in dev, `EXPO_PUBLIC_API_URL` in prod).
+- **API (`src/services/api.ts`, axios, 30 s):** money POSTs go through `postOnce` (`src/services/idempotency.ts`: `Idempotency-Key`, reused while a try's outcome is unknown); adds `X-App-Version` + Bearer; on 401 refreshes once with a queue, else signs out; maps body codes `MAINTENANCE` / `APP_UPDATE_REQUIRED` to full-screen gates; tracks online/offline. Base URL from `src/constants/config.ts` (`EXPO_PUBLIC_API_HOST` in dev, `EXPO_PUBLIC_API_URL` in prod).
 - **Socket (`src/services/socket.service.ts`):** websocket only, token auth, reconnects with a fresh token.
 - **Screens:** `screens/auth`, `screens/buyer/*` (grouped files: AuctionFlow, Checkout, Pay, Orders, Case, Help, Legal, Account, Address, Gate, State), `screens/sell/*` (tabs, listing wizard, onboarding, store, money, case, paused, staff, hub, manage), plus older single-purpose folders.
 - **UI kit:** `components/glass` (blur surfaces, `GlassScreen`, `GlassKeyboardView`, `GlassTabBar`), `components/motion` (tokens, BottomSheet), `components/states`. Tokens in `src/constants/theme.ts`; Satoshi fonts in `assets/fonts`.

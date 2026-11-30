@@ -30,6 +30,16 @@
         "dev"
       ],
       "port": 4321
+    },
+    {
+      "name": "metro",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--filter",
+        "mobile",
+        "start"
+      ],
+      "port": 8081
     }
   ]
 }

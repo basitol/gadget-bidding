@@ -43,7 +43,7 @@ The approved dependency list. If a package is not here, don't add it without ask
 Runtime: `@gadget-bidding/shared`, `@prisma/adapter-pg`, `@prisma/client`, `@prisma/client-runtime-utils`, `@socket.io/redis-adapter`, `axios`, `bcrypt`, `cloudinary`, `cors`, `dotenv`, `express`, `express-rate-limit`, `express-validator`, `helmet`, `jsonwebtoken`, `morgan`, `multer`, `pg`, `redis`, `resend`, `socket.io`, `winston`.
 Dev: `prisma`, `jest`, `ts-jest`, `ts-node`, `nodemon`, `typescript`, `@types/*`.
 
-Installed but unused: `@socket.io/redis-adapter` — kept for the multi-instance task (ROADMAP #14); sockets run on one instance today and Redis is only pinged for health. (`bull` and the `crypto` npm placeholder were removed on 2026-11-28.)
+Installed but unused: `@socket.io/redis-adapter` — kept for the multi-instance task (ROADMAP #14); sockets run on one instance today. `redis` is kept: Redis is optional since 2026-11-30 (ROADMAP #27) and only connected (health report) when `REDIS_URL` is set; #14 needs it again. (`bull` and the `crypto` npm placeholder were removed on 2026-11-28.)
 
 ### mobile
 Expo SDK `~54.0.33`, `react-native 0.81.5`, `react 19.1.0`.
