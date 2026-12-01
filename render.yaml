@@ -67,6 +67,11 @@ services:
         sync: false
       - key: PAYSTACK_WEBHOOK_URL
         value: https://gadget-bid-backend-staging.onrender.com/api/v1/webhooks/paystack
+      # Google / Apple sign-in: comma-separated client IDs. Unset = that sign-in is refused (503).
+      - key: GOOGLE_CLIENT_IDS
+        sync: false
+      - key: APPLE_CLIENT_IDS
+        sync: false
       - key: TERMII_API_KEY
         sync: false
       - key: TERMII_SENDER_ID

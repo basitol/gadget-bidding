@@ -42,7 +42,7 @@ Where real values live: local `.env` files (gitignored), Render dashboard (backe
 | `JWT_REFRESH_SECRET` | Signs refresh tokens. Must differ from `JWT_SECRET`. |
 | `JWT_ACCESS_EXPIRY`, `JWT_REFRESH_EXPIRY` | Token lifetimes (`.env.example`: 15m / 30d; code default for access is 24h). The stored `refresh_tokens.expires_at` is hard-coded to +30 days regardless. |
 | `TWO_FACTOR_KEY` | Encrypts authenticator-app secrets at rest. If unset, derived from `JWT_SECRET` — so **never rotate `JWT_SECRET` without setting this first**, or saved 2-step secrets become unreadable. |
-| `GOOGLE_CLIENT_IDS`, `APPLE_CLIENT_IDS` | Comma-separated client IDs accepted when verifying Google / Apple sign-in tokens. |
+| `GOOGLE_CLIENT_IDS`, `APPLE_CLIENT_IDS` | Comma-separated client IDs accepted when verifying Google / Apple sign-in tokens (web, iOS and Android Google IDs; Apple: the app's bundle id / services id). **Unset → that sign-in is refused (503)**; a deployed server logs a warning at start. Set both wherever the app offers Google / Apple sign-in. |
 | `BCRYPT_SALT_ROUNDS` | Password hashing cost. |
 | `OTP_EXPIRY_MINUTES` | How long a sign-up / verification code lives. |
 

@@ -1,6 +1,7 @@
 import { randomUUID, timingSafeEqual } from 'crypto';
 import prisma from '../../config/prisma';
 import { Prisma } from '../../generated/prisma';
+import type { User as UserRow } from '../../generated/prisma';
 import { hashPassword, comparePassword } from '../../utils/password';
 import { generateAccessToken, generateRefreshToken } from '../../utils/jwt';
 import { generateOTP, getOTPExpiry, isOTPExpired } from '../../utils/otp';
@@ -8,6 +9,7 @@ import { sendOTPSMS } from '../notification/sms.service';
 import { sendOTPEmail, sendPasswordResetEmail } from '../notification/email.service';
 import config from '../../config';
 import {
+  AccountType,
   User,
   UserRegistration,
   UserLogin,
@@ -316,12 +318,22 @@ export const verifyOTP = async (data: OTPVerification): Promise<AuthTokens> => {
   });
 };
 
+/** How a sign-in request arrived: the app side, the phone (2-step trusts it once it passes), the browser. */
+export type SignInContext = {
+  account_type?: AccountType;
+  device_id?: string;
+  device_label?: string;
+  client?: ClientInfo;
+};
+
+/** 2-step is on and this phone isn't trusted: no tokens yet, POST /auth/login/2fa finishes. */
+export type TwoFactorChallengeResponse = Awaited<ReturnType<typeof startTwoFactorChallenge>>;
+export type SignInResult = AuthTokens | TwoFactorChallengeResponse;
+
 /**
  * Login user with an email address or phone number
  */
-export const loginUser = async (
-  data: UserLogin & { device_id?: string; device_label?: string; client?: ClientInfo }
-): Promise<AuthTokens> => {
+export const loginUser = async (data: UserLogin & SignInContext): Promise<SignInResult> => {
   const identifier = data.identifier.trim();
 
   // Find user by email (case-insensitive) or phone number
@@ -350,55 +362,9 @@ export const loginUser = async (
     throw new Error('Invalid email/phone number or password');
   }
 
-  // Taken off the team in Settings › Team.
-  if (user.role === 'admin' && user.teamRemovedAt) {
-    throw new Error("You're no longer on the Gadgets Bidding team. Ask a Super admin to invite you again.");
-  }
-
-  // Switched off. Team members see who paused them, when and why.
-  if (!user.isActive) {
-    if (user.role === 'admin') throw new AccountPausedError(await pauseDetailsFor(user));
-    // Suspended by our team: say until when, and how to appeal.
-    const suspension = await prisma.accountRestriction.findFirst({
-      where: { userId: user.id, kind: 'suspend', status: 'active' },
-      select: { until: true },
-    });
-    if (suspension) {
-      const until = suspension.until
-        ? ` until ${suspension.until.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Africa/Lagos' })}`
-        : '';
-      throw new Error(`Your account is suspended${until}. Check your email for why, or reply to it to appeal.`);
-    }
-    throw new Error('Account has been deactivated. Please contact support');
-  }
-
-  // A seller who closed their store can't log in (they're still paid what's due). Our team reopens it.
-  if (user.storeClosedAt) {
-    throw new Error('This store is closed. Contact us to reopen it.');
-  }
-
-  // Check if user is verified
-  if (!user.isVerified) {
-    throw new Error('Please verify your account first');
-  }
-
-  assertAccountTypeAccess(data.account_type, user.role);
-  await assertStaffOnTeam(user);
-
-  // 2-step sign-in: password was right; now ask for a code, unless this phone already passed.
-  const method = liveTwoFactorMethod(user);
-  if (method) {
-    const deviceHash = data.device_id ? hashDeviceId(data.device_id) : undefined;
-    if (!deviceHash || !(await isTrustedDevice(user.id, deviceHash))) {
-      return (await startTwoFactorChallenge(user, method, deviceHash, data.device_label)) as unknown as AuthTokens;
-    }
-  }
-
-  const { access_token, refresh_token } = await issueTokensForUser(user, prisma, data.client);
-
-  logger.info(`User logged in: ${user.id} (${user.phoneNumber})`);
-
-  return { access_token, refresh_token, user: toPublicUser(user) };
+  // Password was right: the same checks and 2-step code as every other way in (Google, Apple).
+  await assertCanSignIn(user, data.account_type);
+  return finishSignIn(user, data, 'password');
 };
 
 /** A paused team account: when, and the reason the admin who paused it gave. */
@@ -540,6 +506,69 @@ const startTwoFactorChallenge = async (
     return { ...challenge, phone_hint: maskPhone(user.twoFactorPhone!) };
   }
   return challenge;
+};
+
+/**
+ * Who may sign in at all, however they proved who they are (password, Google or Apple).
+ * Social sign-in runs this inside its transaction, so a refused sign-in links and creates nothing.
+ */
+const assertCanSignIn = async (user: UserRow, accountType?: AccountType) => {
+  // Taken off the team in Settings › Team.
+  if (user.role === 'admin' && user.teamRemovedAt) {
+    throw new Error("You're no longer on the Gadgets Bidding team. Ask a Super admin to invite you again.");
+  }
+
+  // Switched off. Team members see who paused them, when and why.
+  if (!user.isActive) {
+    if (user.role === 'admin') throw new AccountPausedError(await pauseDetailsFor(user));
+    // Suspended by our team: say until when, and how to appeal.
+    const suspension = await prisma.accountRestriction.findFirst({
+      where: { userId: user.id, kind: 'suspend', status: 'active' },
+      select: { until: true },
+    });
+    if (suspension) {
+      const until = suspension.until
+        ? ` until ${suspension.until.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Africa/Lagos' })}`
+        : '';
+      throw new Error(`Your account is suspended${until}. Check your email for why, or reply to it to appeal.`);
+    }
+    throw new Error('Account has been deactivated. Please contact support');
+  }
+
+  // A seller who closed their store can't log in (they're still paid what's due). Our team reopens it.
+  if (user.storeClosedAt) {
+    throw new Error('This store is closed. Contact us to reopen it.');
+  }
+
+  // Check if user is verified
+  if (!user.isVerified) {
+    throw new Error('Please verify your account first');
+  }
+
+  assertAccountTypeAccess(accountType, user.role);
+  await assertStaffOnTeam(user);
+};
+
+/**
+ * The last step of every sign-in, after assertCanSignIn: with 2-step on, ask for a code unless this
+ * phone already passed it (POST /auth/login/2fa then finishes); otherwise issue the tokens.
+ */
+const finishSignIn = async (
+  user: UserRow,
+  ctx: SignInContext,
+  via: 'password' | SocialProvider
+): Promise<SignInResult> => {
+  const method = liveTwoFactorMethod(user);
+  if (method) {
+    const deviceHash = ctx.device_id ? hashDeviceId(ctx.device_id) : undefined;
+    if (!deviceHash || !(await isTrustedDevice(user.id, deviceHash))) {
+      return startTwoFactorChallenge(user, method, deviceHash, ctx.device_label);
+    }
+  }
+
+  const { access_token, refresh_token } = await issueTokensForUser(user, prisma, ctx.client);
+  logger.info(`User logged in with ${via}: ${user.id}`);
+  return { access_token, refresh_token, user: toPublicUser(user) };
 };
 
 export const completeTwoFactorLogin = async (data: {
@@ -782,10 +811,13 @@ export const makeSyntheticPhone = async (): Promise<string> => {
  * - No social account but email matches an existing user -> link the provider
  *   and login (keeps wallet, bids, and orders on the same account)
  * - Otherwise create a new verified user with a synthetic phone number
+ *
+ * Then the same gate as password sign-in: account checks, and the 2-step code when it's on
+ * (unless this phone already passed it). A 2-step account gets a challenge, not tokens.
  */
 export const socialLogin = async (
-  data: SocialLoginRequest
-): Promise<AuthTokens> => {
+  data: SocialLoginRequest & Omit<SignInContext, 'account_type'>
+): Promise<SignInResult> => {
   const identity =
     data.provider === 'apple'
       ? await socialAuth.verifyAppleIdToken(data.id_token)
@@ -794,41 +826,34 @@ export const socialLogin = async (
   const provider: SocialProvider = data.provider;
   const providerUserId = identity.providerUserId;
 
+  let user: UserRow;
   try {
-    return await runSocialLoginTransaction(data, provider, providerUserId, identity);
+    user = await runSocialLoginTransaction(data, provider, providerUserId, identity);
   } catch (error: any) {
     // Two concurrent sign-ins for the same identity (e.g. a client sending
     // the request twice) can both pass the "no existing link" check and
     // then race to create the same social_accounts row. Rather than fail
-    // the loser, treat it as a successful login for the account the winner
-    // just created/linked.
-    if (error?.code === 'P2002') {
-      const existing = await prisma.socialAccount.findUnique({
-        where: { provider_providerUserId: { provider, providerUserId } },
-        include: { user: true },
-      });
-      if (existing?.user) {
-        assertAccountTypeAccess(data.account_type, existing.user.role);
-        const { access_token, refresh_token } = await issueTokensForUser(
-          existing.user
-        );
-        return {
-          access_token,
-          refresh_token,
-          user: toPublicUser(existing.user),
-        };
-      }
-    }
-    throw error;
+    // the loser, sign in to the account the winner just created/linked.
+    if (error?.code !== 'P2002') throw error;
+    const existing = await prisma.socialAccount.findUnique({
+      where: { provider_providerUserId: { provider, providerUserId } },
+      include: { user: true },
+    });
+    if (!existing?.user) throw error;
+    user = existing.user;
+    await assertCanSignIn(user, data.account_type);
   }
+
+  return finishSignIn(user, data, provider);
 };
 
+/** Find, link or create the account for this identity; refused sign-ins roll back (nothing linked). */
 async function runSocialLoginTransaction(
   data: SocialLoginRequest,
   provider: SocialProvider,
   providerUserId: string,
   identity: socialAuth.SocialIdentity
-): Promise<AuthTokens> {
+): Promise<UserRow> {
   return prisma.$transaction(async tx => {
     const existing = await tx.socialAccount.findUnique({
       where: {
@@ -840,8 +865,7 @@ async function runSocialLoginTransaction(
       include: { user: true },
     });
 
-    type UserRecord = Record<string, any>;
-    let user: UserRecord | null = existing?.user ?? null;
+    let user: UserRow | null = existing?.user ?? null;
 
     if (!user && identity.email) {
       const emailMatch = await tx.user.findFirst({
@@ -889,17 +913,12 @@ async function runSocialLoginTransaction(
             },
           },
         },
-        select: USER_SELECT,
       });
     }
 
-    assertAccountTypeAccess(data.account_type, user.role);
-
-    const { access_token, refresh_token } = await issueTokensForUser(user, tx);
-
-    logger.info(`User signed in with ${provider}: ${user.id}`);
-
-    return { access_token, refresh_token, user: toPublicUser(user) };
+    // Same account checks as password sign-in (suspended, closed store, wrong app side…).
+    await assertCanSignIn(user, data.account_type);
+    return user;
   });
 }
 

@@ -161,12 +161,14 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
     async (result: SocialAuthResult) => {
       clearError();
       try {
-        await socialLogin(
+        const pending = await socialLogin(
           result.provider,
           result.idToken,
           interfaceType,
           acceptedTerms
         );
+        // An existing account with 2-step on: ask for the code on the log-in screen, as password login does.
+        if (pending) navigation.navigate('Login', { interfaceType, challenge: pending });
       } catch (err) {
         Alert.alert(
           'Sign-up failed',
@@ -176,7 +178,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
         );
       }
     },
-    [clearError, socialLogin, interfaceType, acceptedTerms]
+    [clearError, socialLogin, interfaceType, acceptedTerms, navigation]
   );
 
   const handleSocialError = useCallback((message: string) => {

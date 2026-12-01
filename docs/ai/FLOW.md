@@ -9,9 +9,17 @@ sequenceDiagram
   participant App as Mobile / Admin
   participant API as /api/v1/auth
   participant DB as Postgres
-  App->>API: POST /auth/login {email|phone, password, account_type, device_id}
-  API->>DB: check password, role vs account_type, isActive, store_closed_at
-  alt 2-step on and device not trusted
+  alt password
+    App->>API: POST /auth/login {email|phone, password, account_type, device_id}
+    API->>DB: check password
+  else Google / Apple
+    App->>API: POST /auth/social {provider, id_token, account_type, device_id}
+    Note over API: no client IDs set → 503, Google/Apple never called
+    API->>API: verify token (Google tokeninfo: iss + aud; Apple JWKS: signature, iss, aud)
+    API->>DB: find social_accounts link, else link by email, else create user (one transaction)
+  end
+  API->>DB: assertCanSignIn: team removed, isActive / suspension, store_closed_at, verified, role vs account_type, staff team
+  alt 2-step on and device not trusted (finishSignIn)
     API-->>App: two_factor_required + challenge
     App->>API: POST /auth/login/2fa {code}
   end
@@ -26,6 +34,7 @@ sequenceDiagram
 
 - Sign-up variants: phone + OTP (legacy), email-first buyer (`/auth/signup/email → verify → complete`), seller (`/auth/seller/signup/*`), staff join (`/auth/staff/*`), social (`POST /auth/social`, Google/Apple).
 - Mobile picks buyer vs seller at sign-in (`account_type`); the server refuses the wrong one.
+- One gate for every way in (`auth.service`: `assertCanSignIn` → `finishSignIn`): password and Google/Apple get the same refusals and the same 2-step challenge (`two_factor_required`, `method`, `verification_id`, `email_hint`/`phone_hint`), finished by `POST /auth/login/2fa`. Social runs `assertCanSignIn` inside its transaction, so a refused sign-in links nothing; the code is sent after commit. Mobile: Log in opens its code sheet; Sign up / Register navigate to Log in with the challenge (`route.params.challenge`).
 - Revocation: logout = one token; password reset, account delete, store close, staff removal, admin suspend = all refresh tokens. Access JWTs live until expiry, but `isActive` is checked per request. Admin access tokens also carry `sid` and stop as soon as that session is revoked (`SESSION_ENDED`).
 - Team invite: Settings › Invite → `admin_invites` (sha256 token, 72 h) → email link `/invite/<token>` → `GET /auth/team-invite/:token` → `POST …/accept {full_name, phone_number, password}` (signed in) → `/auth/2fa/setup|confirm` (authenticator) → `POST /admin/me/backup-codes`. Sign-in with the app also accepts a backup code.
 - Files: `services/auth/*`, `api/middlewares/auth.middleware.ts`, mobile `src/store/authStore.ts`, `src/services/api.ts`.

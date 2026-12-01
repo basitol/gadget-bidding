@@ -42,7 +42,9 @@ export const SignUpScreen: React.FC<SignUpScreenProps> = ({ navigation }) => {
     async (result: SocialAuthResult) => {
       clearError();
       try {
-        await socialLogin(result.provider, result.idToken, 'buyer', true);
+        const pending = await socialLogin(result.provider, result.idToken, 'buyer', true);
+        // An existing account with 2-step on: ask for the code on the log-in screen, as password login does.
+        if (pending) navigation.navigate('Login', { interfaceType: 'buyer', challenge: pending });
       } catch (err) {
         Alert.alert(
           'Sign-up failed',
@@ -50,7 +52,7 @@ export const SignUpScreen: React.FC<SignUpScreenProps> = ({ navigation }) => {
         );
       }
     },
-    [clearError, socialLogin]
+    [clearError, socialLogin, navigation]
   );
 
   const handleSocialError = useCallback((message: string) => {

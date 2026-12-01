@@ -14,11 +14,11 @@ Run from the repo root.
   ```bash
   pnpm --filter @gadget-bidding/backend lint
   ```
-- [ ] **Backend unit tests** (jest; 111 tests in ~10 s; no database, Redis or network):
+- [ ] **Backend unit tests** (jest; 157 tests in ~10 s; no database, Redis or network):
   ```bash
   pnpm --filter @gadget-bidding/backend test
   ```
-  Tests sit next to the code as `packages/backend/src/**/*.test.ts` (left out of `tsc` builds; ts-jest type-checks them). They never read `.env`, every key is a dummy, and any HTTP call a test didn't mock throws (`packages/backend/jest/setup-env.js`). Pure rules only: `placeBid` rules and lock order, kobo conversions and webhook signatures, idempotency request hashing, the 6 pm schedule and payout pause, payout references and blocks, platform fee bands. Anything that needs Postgres goes in the harness below. `pnpm test` fails if no tests are found.
+  Tests sit next to the code as `packages/backend/src/**/*.test.ts` (left out of `tsc` builds; ts-jest type-checks them). They never read `.env`, every key is a dummy, and any HTTP call a test didn't mock throws (`packages/backend/jest/setup-env.js`). Pure rules only: `placeBid` rules and lock order, kobo conversions and webhook signatures, idempotency request hashing, the 6 pm schedule and payout pause, payout references and blocks, platform fee bands, Google/Apple token checks and the shared sign-in gate (password vs social parity, 2-step challenge). Anything that needs Postgres goes in the harness below. `pnpm test` fails if no tests are found.
 - [ ] **Diff review:** `git diff --stat` touches only files the task needed. No stray edits to generated files, lockfile, `.env`, or someone else's in-progress work.
 - [ ] **No secrets** in the diff (keys, passwords, QA credentials, real phone numbers/emails).
 - [ ] **[CONSTRAINTS.md](CONSTRAINTS.md)** — nothing on the blacklist was touched.
@@ -32,7 +32,7 @@ cd packages/backend && PAYMENT_E2E_DATABASE_URL="postgresql://localhost:5432/gad
 ```
 Everything else is checked by running it (§3–§5).
 
-**CI** (`.github/workflows/ci.yml`, GitHub Actions, on every pull request and every push to `main`) runs, in one job: `pnpm install --frozen-lockfile`, `prisma generate`, `pnpm -r type-check`, backend lint, backend unit tests, and the payment E2E harness against a throwaway `postgres:16` service (session time zone UTC; locally it's Lagos, and the harness passes in both). Dummy env values only, no secrets. Don't merge a red run.
+**CI** (`.github/workflows/ci.yml`, GitHub Actions, on every pull request and every push to `main`) runs, in one job: `pnpm install --frozen-lockfile`, `prisma generate`, `pnpm -r type-check`, backend lint, backend unit tests, and the payment E2E harness against a throwaway `postgres:16` service (session time zone UTC; locally it's Lagos, and the harness passes in both). Dummy env values only, no secrets. The check is required on `main` (branch protection): a PR can't merge until it's green.
 
 ## 2. If you touched…
 

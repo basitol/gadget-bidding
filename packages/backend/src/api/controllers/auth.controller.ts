@@ -3,6 +3,7 @@ import { clientOf } from '../../services/auth/sessions';
 import { sendSuccess, sendError } from '../../utils/response';
 import * as authService from '../../services/auth/auth.service';
 import * as twoFactorService from '../../services/auth/twoFactor.service';
+import { SocialSignInUnavailableError } from '../../services/auth/socialAuth.service';
 import * as riskService from '../../services/risk/risk.service';
 import * as auditService from '../../services/audit/audit.service';
 import logger from '../../utils/logger';
@@ -128,18 +129,30 @@ export const login = async (req: Request, res: Response) => {
  */
 export const socialLogin = async (req: Request, res: Response) => {
   try {
-    const { provider, id_token, account_type, accepted_terms } = req.body;
+    const { provider, id_token, account_type, accepted_terms, device_id, device_label } = req.body;
 
+    // Tokens, or a 2-step challenge (same shape as POST /auth/login) finished by POST /auth/login/2fa.
     const tokens = await authService.socialLogin({
       provider,
       id_token,
       account_type,
       accepted_terms,
+      device_id,
+      device_label,
+      client: clientOf(req),
     });
+    recordAdminSignIn(req, tokens);
 
     sendSuccess(res, tokens, 'Login successful');
   } catch (error: any) {
     logger.error('Social login error:', error);
+    if (error instanceof authService.AccountPausedError) {
+      return res.status(403).json({ success: false, error: error.message, code: error.code, data: error.details });
+    }
+    // No client IDs set for that provider: the server refuses it rather than trust any app's token.
+    if (error instanceof SocialSignInUnavailableError) {
+      return sendError(res, error.message, error.status);
+    }
     sendError(res, error.message || 'Social login failed', 401);
   }
 };

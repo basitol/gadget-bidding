@@ -18,7 +18,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 
 | # | Task | Status | Done when |
 | --- | --- | --- | --- |
-| 20 | Social login: same 2-step challenge as password login; fail closed when Google/Apple client IDs are unset | todo (auth files: coordinate with the session reworking auth) | Social sign-in on a 2-step account asks for the code; missing client IDs refuse sign-in. |
+| 20 | Social login: same 2-step challenge as password login; fail closed when Google/Apple client IDs are unset | done (2026-12-01, uncommitted: `assertCanSignIn` + `finishSignIn` shared by password and social sign-in; no client IDs → 503; Google `iss` checked; Apple key check fixed. 46 new jest tests. App not run on a device) | Social sign-in on a 2-step account asks for the code; missing client IDs refuse sign-in. |
 | 21 | Failed-attempt limit on every 6-digit code | todo (same) | 5 wrong codes delete the code; tested. |
 | 22 | Re-authenticate for email/phone change, 2-step change, account delete | todo (same) | Each asks for the password (and code when 2-step is on). |
 | 23 | Price-scaled deposit (incl. buy-now) and account linking | needs decision | Owner signs off the proposal doc. |
@@ -37,7 +37,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | 8 | Make hold releases atomic with `endAuction` | done | `releaseHold` accepts the caller's `tx`. |
 | 9 | Socket auth checks `isActive`; socket `bid:place` respects the app-version gate | done | Suspended user's socket is refused; old app can't bid via socket. |
 | 10 | Emit `order:updated` from order status changes (or remove the admin listener) | done | Admins receive `order:updated` on commit; queue counts refresh. (Orders list pages don't subscribe yet.) |
-| 11 | First automated tests: wallet funding idempotency, placeBid rules, payout run | doing (2026-11-30: built and passing locally; waiting on the first GitHub Actions run. Backend jest: 111 unit tests (placeBid rules + lock order, kobo, webhook signature, idempotency hash, 6 pm schedule, payout references/blocks, fee bands). Payment E2E harness: 27 checks, 5 new for `runDuePayouts` incl. the live Paystack branch faked in-process, 1 for 3 misses → 30-day pause. CI: `.github/workflows/ci.yml`) | `pnpm test` runs real tests in CI. Last step: the workflow's first run on GitHub is green. |
+| 11 | First automated tests: wallet funding idempotency, placeBid rules, payout run | done (2026-12-01: merged in PR #6; first GitHub Actions run green in 1m42s. Backend jest: 111 unit tests (placeBid rules + lock order, kobo, webhook signature, idempotency hash, 6 pm schedule, payout references/blocks, fee bands). Payment E2E harness: 27 checks, 5 new for `runDuePayouts` incl. the live Paystack branch faked in-process, 1 for 3 misses → 30-day pause. CI: `.github/workflows/ci.yml`) | `pnpm test` runs real tests in CI. |
 
 ## Later — platform
 

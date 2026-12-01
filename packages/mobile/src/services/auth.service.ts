@@ -117,7 +117,10 @@ class AuthService {
   // Social login (Google / Apple)
   async socialLogin(data: SocialLoginData): Promise<LoginResponse> {
     try {
-      const response = await api.post('/auth/social', data);
+      // Same 2-step rules as password login: the device id skips the code on a phone that already passed it.
+      const response = await api.post('/auth/social', { ...data, ...(await deviceFields()) });
+      // 2-step sign-in: no tokens yet, the caller asks for the code.
+      if (response.data.data?.two_factor_required) return response.data;
       const { access_token, refresh_token, user } = response.data.data;
 
       // Store tokens securely
