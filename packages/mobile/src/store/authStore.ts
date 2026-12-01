@@ -14,6 +14,19 @@ export interface TwoFactorChallenge {
   phone_hint?: string;
 }
 
+/** The challenge in a login or social sign-in response, or null when it carried tokens. */
+const challengeIn = (data: unknown): TwoFactorChallenge | null => {
+  const challenge = data as (Partial<TwoFactorChallenge> & { two_factor_required?: boolean }) | undefined;
+  if (!challenge?.two_factor_required || !challenge.verification_id) return null;
+  return {
+    verification_id: challenge.verification_id,
+    // Servers from before methods existed only emailed the code.
+    method: challenge.method ?? 'email',
+    email_hint: challenge.email_hint,
+    phone_hint: challenge.phone_hint,
+  };
+};
+
 interface AuthState {
   user: User | null;
   interfaceType: AppInterfaceType | null;
@@ -34,12 +47,13 @@ interface AuthState {
     otp: string,
     interfaceType: AppInterfaceType
   ) => Promise<void>;
+  /** Resolves with a challenge when the account has 2-step sign-in on (same as login). */
   socialLogin: (
     provider: 'google' | 'apple',
     idToken: string,
     interfaceType: AppInterfaceType,
     acceptedTerms?: boolean
-  ) => Promise<void>;
+  ) => Promise<TwoFactorChallenge | void>;
   register: (
     data: {
       phone_number: string;
@@ -79,16 +93,10 @@ export const useAuthStore = create<AuthState>(set => ({
         password,
         account_type: interfaceType,
       });
-      const challenge = response.data as unknown as Partial<TwoFactorChallenge> & { two_factor_required?: boolean };
-      if (challenge?.two_factor_required && challenge.verification_id) {
+      const challenge = challengeIn(response.data);
+      if (challenge) {
         set({ isLoading: false });
-        return {
-          verification_id: challenge.verification_id,
-          // Servers from before methods existed only emailed the code.
-          method: challenge.method ?? 'email',
-          email_hint: challenge.email_hint,
-          phone_hint: challenge.phone_hint,
-        };
+        return challenge;
       }
       const accessError = validateInterfaceAccess(
         interfaceType,
@@ -138,6 +146,11 @@ export const useAuthStore = create<AuthState>(set => ({
         account_type: interfaceType,
         accepted_terms: acceptedTerms,
       });
+      const challenge = challengeIn(response.data);
+      if (challenge) {
+        set({ isLoading: false });
+        return challenge;
+      }
       const accessError = validateInterfaceAccess(
         interfaceType,
         response.data.user.role

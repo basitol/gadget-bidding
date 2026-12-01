@@ -2,19 +2,25 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-01_
 
 ## Where things are
 
 - **Branch:** `feat/buyer-app-revamp`. Pushed to `origin`: `c4d4e52` (admin roles, missed-payment fee, money/realtime fixes — one commit), then the landing responsive commit `cd95b42`; both merged into `main` (PRs basitol/gadget-bidding#2 and basitol/gadget-bidding#3). Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).
 - **2026-11-30:** #25 idempotency keys, #26 one DB pool, #27 Redis optional and Render's health check on `/api/v1/health` are committed on `feat/buyer-app-revamp` and go to `main` in one PR (after #4). Local `main` is behind `origin/main`; pull before branching. `.claude/launch.json` has a `metro` entry so Metro can be started from the app.
-- **Tests + CI (2026-11-30, ROADMAP #11, committed; PR to `main`):** backend jest (111 unit tests, `pnpm --filter @gadget-bidding/backend test`), payment E2E harness 27/27 (5 new `runDuePayouts` checks incl. the live Paystack branch faked, 1 for 3 misses → pause), `.github/workflows/ci.yml` simulated locally in a clean copy but not yet run on GitHub. See CHECKLIST §1, DECISIONS › Platform.
+- **Tests + CI (2026-11-30, ROADMAP #11, merged to `main` in PR #6, 2026-12-01):** backend jest (111 unit tests, `pnpm --filter @gadget-bidding/backend test`), payment E2E harness 27/27 (5 new `runDuePayouts` checks incl. the live Paystack branch faked, 1 for 3 misses → pause), `.github/workflows/ci.yml` green on its first GitHub run (1m42s, 111 tests + harness). The check is required on `main` (branch protection, 2026-12-01). See CHECKLIST §1, DECISIONS › Platform.
 - **iPhone Duo (2026-11-29, in `HEAD`):** screens pad the left/right safe-area insets (status bar sits down the right edge), and the tab-bar pill is placed with a 0-duration native animation. Checked closed, half-open and open. See DECISIONS › Mobile and BUGS › Patterns #8.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261130100000_idempotency_keys`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
 ## In progress (another session)
 
 Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.ts`, admin `lib/hubApi.ts`, `BackofficePage`). Backend hub routes are wired. Check `git status` before editing these files.
+
+## Just finished: social sign-in through the 2-step gate (committed, 2026-12-01, ROADMAP #20)
+
+- Backend: `auth.service.ts` now has one gate for every way in: `assertCanSignIn` (password login's account checks) + `finishSignIn` (2-step challenge unless the phone is trusted, else tokens). `socialLogin` uses both (checks inside its transaction, so a refused sign-in links nothing; P2002 race path too); `POST /auth/social` takes `device_id`/`device_label`, records admin sign-ins, maps paused admins to 403 and "provider off" to 503. `socialAuth.service.ts`: no client IDs → refused before calling Google/Apple; Google `iss` checked; Apple key built with `crypto.createPublicKey` (the old hand-built PEM was malformed, so Apple sign-in never worked). `env.ts` warns when deployed without `GOOGLE_CLIENT_IDS`/`APPLE_CLIENT_IDS`. `.env.example` and `render.yaml` (`sync: false`) list both; set them on staging/production or that sign-in is refused.
+- Mobile: `authStore.socialLogin` returns the challenge like `login`; Log in opens its code sheet; Sign up / Register navigate to Log in with `challenge` in params. Old builds given a challenge don't sign in (SecureStore rejects the missing token) but show a raw "Invalid value provided to SecureStore…" toast, and the code is still sent.
+- Checked: backend jest 157 (46 new: `socialAuth.service.test.ts`, `socialLogin.test.ts`), `pnpm -r type-check`, backend lint, payment E2E 27/27. Also checked on a throwaway backend with both lists blank: Google and Apple each answer 503 without calling the provider. Not checked: the app on a device, real Google/Apple tokens. The local `.env` sets both lists.
 
 ## Just finished: Redis optional (committed, 2026-11-30, ROADMAP #27)
 
@@ -63,7 +69,7 @@ Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.
 
 ## Next up
 
-Open review findings are in BUGS.md › Open and ROADMAP #20–28. Auth findings (#20–22) sit in files another session is reworking (`auth.service`, `twoFactor`, `jwt`, `auth.middleware`).
+Open review findings are in BUGS.md › Open and ROADMAP #21–28. #20 is done (above). Auth findings #21–22 touch the same files (`auth.service`, `twoFactor`, `jwt`, `auth.middleware`).
 
 ## Gotchas for the next session
 

@@ -55,9 +55,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
   const passwordRef = useRef<TextInput>(null);
 
   const { login, completeTwoFactor, socialLogin, isLoading, error, clearError } = useAuthStore();
-  // 2-step sign-in: password accepted, waiting for the emailed code.
-  const [challenge, setChallenge] = useState<TwoFactorChallenge | null>(null);
+  // 2-step sign-in: password (or Google/Apple) accepted, waiting for the code.
+  const [challenge, setChallenge] = useState<TwoFactorChallenge | null>(route.params.challenge ?? null);
   const [code, setCode] = useState('');
+
+  // A Google/Apple sign-in on the sign-up screens that needs the code lands here with it.
+  const routedChallenge = route.params.challenge;
+  useEffect(() => {
+    if (routedChallenge) {
+      setCode('');
+      setChallenge(routedChallenge);
+    }
+  }, [routedChallenge]);
 
   // authStore.error is global; show it once here, then clear it so it can't leak to another screen.
   useEffect(() => {
@@ -126,7 +135,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
     async (result: SocialAuthResult) => {
       clearError();
       try {
-        await socialLogin(result.provider, result.idToken, interfaceType);
+        const pending = await socialLogin(result.provider, result.idToken, interfaceType);
+        if (pending) {
+          setCode('');
+          setChallenge(pending);
+        }
       } catch (err) {
         toast(err instanceof Error ? err.message : "That didn't work. Try again.");
       }

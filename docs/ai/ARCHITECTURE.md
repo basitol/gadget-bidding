@@ -83,7 +83,7 @@ Route files live in `api/routes/*.routes.ts`; mount order in `app.ts` matters (e
 - JWT access (`JWT_SECRET`) + refresh (`JWT_REFRESH_SECRET`, stored in `refresh_tokens`, not rotated on refresh). `utils/jwt.ts`, `services/auth/auth.service.ts`.
 - `authenticate` loads the user on every request (blocks inactive; `ACCOUNT_PAUSED` for paused admins; staff limited to `STAFF_PATHS`). Guards: `authorize`, `sellerOnly`, `requireSellerKyb` (→ `whyCantList`), `adminOnly`, `optionalAuth`.
 - 2-step: email / TOTP / SMS (`twoFactor.service.ts`, `totp.ts`), trusted devices (max 10).
-- Social: Google (tokeninfo vs `GOOGLE_CLIENT_IDS`), Apple (JWKS vs `APPLE_CLIENT_IDS`).
+- Social: Google (tokeninfo vs `GOOGLE_CLIENT_IDS`), Apple (JWKS vs `APPLE_CLIENT_IDS`); either list unset → that provider is refused. Then the same gate as password sign-in (incl. 2-step).
 - Admin: same login; one role each (`admin_roles`, Settings › Roles & permissions). `adminOnly` checks the route's area (`services/admin/permissions.ts`), audits every mutation and refusal, and rate-limits. Team, invites, roles, My account: `services/admin/team.service.ts`, routes `adminTeam.routes.ts` (`/admin/me|team|roles|approvals`) and `/auth/team-invite/:token`. `pnpm create-admin` makes a Super admin; everyone else is invited.
 
 ### Realtime (`services/socket/socket.service.ts`)

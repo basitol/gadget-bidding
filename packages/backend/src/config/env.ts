@@ -228,6 +228,13 @@ export function validateEnvironment(): void {
     }
     requireProductionValue(errors, 'TERMII_API_KEY', config.termii.apiKey);
     requireProductionValue(errors, 'RESEND_API_KEY', config.email.resendApiKey);
+    // Optional (social sign-in may be unused), but unset means that sign-in is refused.
+    if (!config.google.clientIds.length) {
+      logger.warn('GOOGLE_CLIENT_IDS is not set: Google sign-in is refused until it is');
+    }
+    if (!config.apple.clientIds.length) {
+      logger.warn('APPLE_CLIENT_IDS is not set: Apple sign-in is refused until it is');
+    }
 
     const hasCloudinary =
       Boolean(config.cloudinary.cloudName) ||

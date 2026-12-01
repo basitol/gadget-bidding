@@ -14,10 +14,12 @@ import { SellWithUsScreen } from '../screens/sell/onboarding/SellWithUsScreen';
 import { SellerSignUpScreen } from '../screens/sell/onboarding/SellerSignUpScreen';
 import { StaffJoinScreen } from '../screens/sell/onboarding/StaffJoinScreen';
 import { AppInterfaceType } from '../utils/roles';
+import type { TwoFactorChallenge } from '../store/authStore';
 
 export type AuthStackParamList = {
   Splash: undefined;
-  Login: { interfaceType: AppInterfaceType; email?: string };
+  /** challenge: a Google/Apple sign-in from the sign-up screens that needs the 2-step code. */
+  Login: { interfaceType: AppInterfaceType; email?: string; challenge?: TwoFactorChallenge };
   ResetPassword: { interfaceType: AppInterfaceType; email?: string };
   SignUp: undefined;
   SignUpFlow: undefined;

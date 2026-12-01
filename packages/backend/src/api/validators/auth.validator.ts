@@ -78,6 +78,7 @@ export const validateLogin: ValidationChain[] = [
  * Validate social login request
  */
 export const validateSocialLogin: ValidationChain[] = [
+  ...deviceFields,
   body('provider')
     .trim()
     .isIn(['google', 'apple'])

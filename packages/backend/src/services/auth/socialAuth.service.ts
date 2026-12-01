@@ -1,9 +1,12 @@
+import { createPublicKey } from 'crypto';
 import axios from 'axios';
 import jwt from 'jsonwebtoken';
 import config from '../../config';
 import logger from '../../utils/logger';
 
 const GOOGLE_TOKENINFO_URL = 'https://oauth2.googleapis.com/tokeninfo';
+/** Google signs ID tokens as either of these. */
+const GOOGLE_ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
 const APPLE_KEYS_URL = 'https://appleid.apple.com/auth/keys';
 const APPLE_ISSUER = 'https://appleid.apple.com';
 
@@ -16,18 +19,45 @@ export interface SocialIdentity {
 }
 
 /**
+ * Google or Apple sign-in is off on this server: no client IDs are set, so a token can't be told
+ * apart from one minted for any other app. The controller answers 503.
+ */
+export class SocialSignInUnavailableError extends Error {
+  readonly status = 503;
+  constructor(provider: 'google' | 'apple') {
+    const name = provider === 'google' ? 'Google' : 'Apple';
+    super(`${name} sign-in isn't available right now. Log in with your email instead.`);
+  }
+}
+
+/** Fail closed: with no client IDs we can't check `aud`, so refuse before calling the provider. */
+const requireClientIds = (provider: 'google' | 'apple'): string[] => {
+  const ids = provider === 'google' ? config.google.clientIds : config.apple.clientIds;
+  if (!ids.length) {
+    logger.warn(
+      `${provider} sign-in refused: ${provider === 'google' ? 'GOOGLE_CLIENT_IDS' : 'APPLE_CLIENT_IDS'} is not set`
+    );
+    throw new SocialSignInUnavailableError(provider);
+  }
+  return ids;
+};
+
+/**
  * Verify a Google ID token and return the verified identity.
- * The token must be issued for one of the configured client IDs.
+ * The token must come from Google and be issued for one of the configured client IDs.
  */
 export const verifyGoogleIdToken = async (
   idToken: string
 ): Promise<SocialIdentity> => {
+  const clientIds = requireClientIds('google');
+
   const response = await axios.get(GOOGLE_TOKENINFO_URL, {
     params: { id_token: idToken },
     timeout: 10000,
   });
 
   const data = response.data as {
+    iss?: string;
     aud?: string;
     sub?: string;
     email?: string;
@@ -40,10 +70,11 @@ export const verifyGoogleIdToken = async (
     throw new Error('Invalid Google ID token');
   }
 
-  if (
-    config.google.clientIds.length > 0 &&
-    !config.google.clientIds.includes(data.aud || '')
-  ) {
+  if (!GOOGLE_ISSUERS.includes(data.iss || '')) {
+    throw new Error('Google token issued by an unknown issuer');
+  }
+
+  if (!clientIds.includes(data.aud || '')) {
     throw new Error('Google token issued for an unknown client');
   }
 
@@ -72,6 +103,8 @@ interface ApplePublicKey {
 export const verifyAppleIdToken = async (
   idToken: string
 ): Promise<SocialIdentity> => {
+  const clientIds = requireClientIds('apple');
+
   const decoded = jwt.decode(idToken, { complete: true });
   if (!decoded || typeof decoded === 'string' || !decoded.header.kid) {
     throw new Error('Invalid Apple identity token');
@@ -85,10 +118,10 @@ export const verifyAppleIdToken = async (
     throw new Error('Apple signing key not found');
   }
 
-  const publicKey = `-----BEGIN PUBLIC KEY-----\n${jwtToPem(key.n, key.e)}\n-----END PUBLIC KEY-----`;
-
   let payload: any;
   try {
+    // Node builds the RSA key from Apple's JWK (n, e) directly.
+    const publicKey = createPublicKey({ key: { kty: 'RSA', n: key.n, e: key.e }, format: 'jwk' });
     payload = jwt.verify(idToken, publicKey, {
       algorithms: ['RS256'],
     }) as Record<string, any>;
@@ -100,11 +133,12 @@ export const verifyAppleIdToken = async (
     throw new Error('Apple token issued by an unknown issuer');
   }
 
-  if (
-    config.apple.clientIds.length > 0 &&
-    !config.apple.clientIds.includes(payload.aud)
-  ) {
+  if (!clientIds.includes(payload.aud)) {
     throw new Error('Apple token issued for an unknown client');
+  }
+
+  if (!payload.sub) {
+    throw new Error('Invalid Apple identity token');
   }
 
   return {
@@ -113,37 +147,3 @@ export const verifyAppleIdToken = async (
     email: payload.email as string | undefined,
   };
 };
-
-/** Convert an RSA JWK modulus/exponent pair to a PEM public key. */
-function jwtToPem(n: string, e: string): string {
-  const base64ToBytes = (base64: string): Uint8Array => {
-    const b64 = base64.replace(/-/g, '+').replace(/_/g, '/');
-    const binary = Buffer.from(b64, 'base64');
-    return new Uint8Array(binary);
-  };
-
-  const modulus = base64ToBytes(n);
-  const exponent = base64ToBytes(e);
-
-  // ASN.1 DER encoding of an RSA public key (RSAPublicKey)
-  const modulusLength = modulus.byteLength;
-  const exponentLength = exponent.byteLength;
-
-  const modulusHeader = buildLength(0x00); // leading 0x00 for positive integer
-  const modulusData = [0x02, ...modulusHeader, ...modulus];
-  const exponentData = [0x02, ...buildLength(exponentLength), ...exponent];
-  const sequenceContent = [...modulusData, ...exponentData];
-  const sequence = [0x30, ...buildLength(sequenceContent.length), ...sequenceContent];
-
-  return Buffer.from(sequence).toString('base64');
-}
-
-function buildLength(length: number): number[] {
-  if (length < 0x80) {
-    return [length];
-  }
-  if (length < 0x100) {
-    return [0x81, length];
-  }
-  return [0x82, (length >> 8) & 0xff, length & 0xff];
-}
