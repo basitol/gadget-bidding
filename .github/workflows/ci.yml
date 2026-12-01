@@ -1,0 +1,96 @@
+# Checks every pull request and every push to main (docs/ai/CHECKLIST.md §1):
+# type-check all packages, lint the backend, backend unit tests (jest), and the payment E2E
+# harness against a throwaway Postgres.
+#
+# No secrets: every value below is a dummy. Paystack is answered inside the harness process
+# (never called), SMS/email/push keys are blank, and payouts stay "not live".
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Type-check, lint, unit tests, payment E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          # The harness refuses any database whose name lacks "_payment_e2e".
+          POSTGRES_DB: gadget_bidding_payment_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d gadget_bidding_payment_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      # Dummy values only. config/index.ts requires nothing at import time outside
+      # staging/production; the payment harness needs a sk_test_ key to sign its webhooks.
+      APP_ENV: test
+      NODE_ENV: test
+      PAYSTACK_SECRET_KEY: sk_test_ci_dummy
+      PAYSTACK_PUBLIC_KEY: pk_test_ci_dummy
+      JWT_SECRET: ci-dummy-jwt-secret-not-a-real-secret-0000000000
+      JWT_REFRESH_SECRET: ci-dummy-refresh-secret-not-a-real-secret-00000
+      RESEND_API_KEY: ''
+      TERMII_API_KEY: ''
+      EXPO_ACCESS_TOKEN: ''
+      PUSH_NOTIFICATIONS_DISABLED: 'true'
+      SELLER_PAYOUTS_LIVE: 'false'
+      # Redis is optional (ROADMAP #27): unset means no Redis.
+      REDIS_URL: ''
+      # No usage pings from CI.
+      ASTRO_TELEMETRY_DISABLED: '1'
+      CHECKPOINT_DISABLE: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # pnpm version comes from "packageManager" in package.json (pnpm@10.26.1).
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # Also builds packages/shared (root postinstall).
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # src/generated/prisma is gitignored; the backend type-check and tests need it.
+      - name: Generate the Prisma client
+        run: pnpm --filter @gadget-bidding/backend prisma:generate
+
+      - name: Type-check every package
+        run: pnpm -r type-check
+
+      - name: Lint backend
+        run: pnpm --filter @gadget-bidding/backend lint
+
+      - name: Backend unit tests
+        run: pnpm --filter @gadget-bidding/backend test
+
+      # Runs prisma migrate deploy on the empty service database, then the harness.
+      - name: Payment E2E harness
+        run: pnpm --filter @gadget-bidding/backend test:payments:e2e
+        env:
+          PAYMENT_E2E_DATABASE_URL: postgresql://ci:ci@localhost:5432/gadget_bidding_payment_e2e

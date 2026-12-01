@@ -14,18 +14,25 @@ Run from the repo root.
   ```bash
   pnpm --filter @gadget-bidding/backend lint
   ```
+- [ ] **Backend unit tests** (jest; 111 tests in ~10 s; no database, Redis or network):
+  ```bash
+  pnpm --filter @gadget-bidding/backend test
+  ```
+  Tests sit next to the code as `packages/backend/src/**/*.test.ts` (left out of `tsc` builds; ts-jest type-checks them). They never read `.env`, every key is a dummy, and any HTTP call a test didn't mock throws (`packages/backend/jest/setup-env.js`). Pure rules only: `placeBid` rules and lock order, kobo conversions and webhook signatures, idempotency request hashing, the 6 pm schedule and payout pause, payout references and blocks, platform fee bands. Anything that needs Postgres goes in the harness below. `pnpm test` fails if no tests are found.
 - [ ] **Diff review:** `git diff --stat` touches only files the task needed. No stray edits to generated files, lockfile, `.env`, or someone else's in-progress work.
 - [ ] **No secrets** in the diff (keys, passwords, QA credentials, real phone numbers/emails).
 - [ ] **[CONSTRAINTS.md](CONSTRAINTS.md)** — nothing on the blacklist was touched.
 
-Automated tests: the database-backed **payment E2E harness** (21 checks: funding, order payment, refunds, payout release, missed payment, simultaneous bids, buy-now, auction end, order notify, and idempotency-key replays through the real HTTP API for fund, wallet pay, saved-card pay, withdraw and bid). Paystack is answered in-process and SMS/email/push keys are blanked, so nothing leaves the machine. Run it for any money, bidding, order or payout change (locally the URL needs your Postgres user: `postgresql://$(whoami)@localhost:5432/…`):
+Automated tests: the database-backed **payment E2E harness** (27 checks: funding, order payment, refunds, payout release, missed payment incl. 3 misses → 30-day pause, simultaneous bids, buy-now, auction end, order notify, idempotency-key replays through the real HTTP API for fund, wallet pay, saved-card pay, withdraw and bid, and the 6 pm payout run: batching and charges, blocked sellers, repeat/overlapping/two-server runs, settling by hand, and live Paystack transfers incl. refused and stuck ones). Paystack is answered in-process and SMS/email/push keys are blanked, so nothing leaves the machine. Run it for any money, bidding, order or payout change (locally the URL needs your Postgres user: `postgresql://$(whoami)@localhost:5432/…`):
 ```bash
 createdb gadget_bidding_payment_e2e
 ```
 ```bash
 cd packages/backend && PAYMENT_E2E_DATABASE_URL="postgresql://localhost:5432/gadget_bidding_payment_e2e" pnpm test:payments:e2e
 ```
-There are no unit tests yet (`pnpm test` passes with none). Everything else is checked by running it (§3–§5).
+Everything else is checked by running it (§3–§5).
+
+**CI** (`.github/workflows/ci.yml`, GitHub Actions, on every pull request and every push to `main`) runs, in one job: `pnpm install --frozen-lockfile`, `prisma generate`, `pnpm -r type-check`, backend lint, backend unit tests, and the payment E2E harness against a throwaway `postgres:16` service (session time zone UTC; locally it's Lagos, and the harness passes in both). Dummy env values only, no secrets. Don't merge a red run.
 
 ## 2. If you touched…
 

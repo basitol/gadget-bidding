@@ -14,6 +14,8 @@ import * as paystackService from '../services/payment/paystack.service';
 import * as biddingService from '../services/bidding/bidding.service';
 import * as missedPaymentService from '../services/buyer/missedPayment.service';
 import * as idempotencyService from '../services/idempotency/idempotency.service';
+import * as payoutsService from '../services/seller/payouts.service';
+import { lastPayoutTime } from '../services/seller/payoutSchedule';
 import { Client } from 'pg';
 import {
   BID_COMMITMENT_AMOUNT,
@@ -32,6 +34,10 @@ process.env.PUSH_NOTIFICATIONS_DISABLED = 'true';
 const paystackCalls: Array<{ method: string; path: string; body: Record<string, any> }> = [];
 /** Per-path delay, to hold a request open while a duplicate arrives. */
 const paystackDelayMs: Record<string, number> = {};
+/** Per-path refusal: Paystack answers 400 with this message (e.g. a transfer it won't start). */
+const paystackRefuses: Record<string, string> = {};
+/** GET /transfer/verify/:reference: Paystack's status for that transfer. Unlisted = 404 (Paystack never got it). */
+const paystackTransferStatus: Record<string, string> = {};
 const paystackCallCount = (path: string, match: (body: Record<string, any>) => boolean = () => true) =>
   paystackCalls.filter(c => c.path === path && match(c.body)).length;
 
@@ -52,6 +58,14 @@ const fakePaystack = async (cfg: InternalAxiosRequestConfig) => {
   });
   const ok = (data: unknown) => answer(200, { status: true, message: 'ok', data });
   const n = paystackCalls.length;
+  if (paystackRefuses[url.pathname]) {
+    const refused = answer(400, { status: false, message: paystackRefuses[url.pathname] });
+    throw new AxiosError(`Paystack refused ${url.pathname}`, AxiosError.ERR_BAD_REQUEST, cfg, {}, refused as never);
+  }
+  if (method === 'GET' && url.pathname.startsWith('/transfer/verify/')) {
+    const reference = decodeURIComponent(url.pathname.slice('/transfer/verify/'.length));
+    if (paystackTransferStatus[reference]) return ok({ reference, status: paystackTransferStatus[reference] });
+  }
   if (method === 'POST' && url.pathname === '/transaction/initialize') {
     return ok({ authorization_url: `https://checkout.paystack.test/${body.reference}`, access_code: `e2e-${n}`, reference: body.reference });
   }
@@ -162,7 +176,7 @@ const resetDatabase = async () => {
 };
 
 const createUser = async (
-  role: 'bidder' | 'seller',
+  role: 'bidder' | 'seller' | 'admin',
   suffix: number,
   balance = 0
 ): Promise<UserSeed> => {
@@ -807,6 +821,58 @@ const testMissedPaymentFee = async () => {
   await biddingService.placeBid(fixture.buyer.id, { auction_id: auctionId, amount: 10500 });
 };
 
+/**
+ * 3 missed payments in 90 days pause bidding for 30 days (on top of each ₦5,000 fee). A miss
+ * older than 90 days doesn't count.
+ */
+const testThirdMissPausesBidding = async () => {
+  const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const earlierMiss = (userId: string, days: number, n: number) =>
+    prisma.missedPayment.create({
+      data: {
+        userId,
+        orderNumber: `MISS-E2E-${n}-${Date.now()}`,
+        gadgetTitle: 'Earlier miss',
+        winningBid: 50000,
+        forfeitedAmount: BID_COMMITMENT_AMOUNT,
+        feeAmount: BID_DEFAULT_PENALTY_AMOUNT,
+        feePaidAt: daysAgo(days - 1),
+        createdAt: daysAgo(days),
+      },
+    });
+  const overdue = new Date(Date.now() - (BID_PAYMENT_DEADLINE_HOURS + 1) * 60 * 60 * 1000);
+  const third = await createOrderFixture(1701, { buyerBalance: BID_COMMITMENT_AMOUNT, totalAmount: 60000, createdAt: overdue });
+  await earlierMiss(third.buyer.id, 80, 1);
+  await earlierMiss(third.buyer.id, 10, 2);
+  const oldMiss = await createOrderFixture(1702, { buyerBalance: BID_COMMITMENT_AMOUNT, totalAmount: 60000, createdAt: overdue });
+  await earlierMiss(oldMiss.buyer.id, 91, 3);
+  await earlierMiss(oldMiss.buyer.id, 10, 4);
+
+  const before = Date.now();
+  await orderService.expirePendingOrders();
+  const after = Date.now();
+
+  const paused = await prisma.user.findUniqueOrThrow({ where: { id: third.buyer.id } });
+  const pausedUntil = paused.biddingPausedUntil?.getTime() ?? 0;
+  const thirtyDays = 30 * 24 * 60 * 60 * 1000;
+  assert(
+    pausedUntil >= before + thirtyDays - 1000 && pausedUntil <= after + thirtyDays + 1000,
+    `Third miss in 90 days did not pause bidding for 30 days (until ${paused.biddingPausedUntil?.toISOString()})`
+  );
+  assert(paused.isActive === true, 'A bidding pause must not suspend the account');
+  const notPaused = await prisma.user.findUniqueOrThrow({ where: { id: oldMiss.buyer.id } });
+  assert(!notPaused.biddingPausedUntil, 'A miss older than 90 days was counted towards the pause');
+
+  const { auctionId } = await createLiveAuction(1703);
+  let code = '';
+  try {
+    await biddingService.placeBid(third.buyer.id, { auction_id: auctionId, amount: 10500 });
+  } catch (error) {
+    if (error instanceof biddingService.BiddingBlockedError) code = error.code;
+  }
+  assert(code === 'BIDDING_PAUSED', `A paused buyer's bid was not refused as paused (got "${code}")`);
+};
+
 /** Paystack refunds are stubbed here (never call the real API from tests); this records them. */
 const stubbedRefunds: string[] = [];
 (paystackService as any).refundTransaction = async (reference: string) => {
@@ -1316,7 +1382,8 @@ const testIdempotentWithdraw = async () => {
     });
     const as = { id: seller.id, role: 'seller' as const };
     const withdrawals = () => walletTransactionCount(seller.walletId, 'withdrawal');
-    const transfers = () => paystackCallCount('/transfer'); // only this test sends transfers
+    // Withdrawal transfers only (the 6 pm payout checks send PO-… transfers too).
+    const transfers = () => paystackCallCount('/transfer', b => !payoutsService.isPayoutReference(b.reference));
 
     const key = newKey();
     const first = await apiPost('/wallet/withdraw', as, { key, body: { amount: 10000 } });
@@ -1445,6 +1512,498 @@ const testIdempotencyKeyRules = async () => {
   assert(Boolean(await keyRow(user.id, key)), 'Clean-up removed a live key');
 };
 
+/* ---------------- The 6 pm seller payout run (runDuePayouts) ---------------- */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** A run "two days from now": its 6 pm is after every order these checks make ready. */
+const futureRun = () => new Date(Date.now() + 2 * DAY_MS);
+
+/** Payouts live (Paystack transfers) or not (team pays by hand), whatever .env says. */
+const withPayoutsLive = async <T>(live: boolean, fn: () => Promise<T>): Promise<T> => {
+  const original = walletService.sellerPayoutsLive;
+  (walletService as any).sellerPayoutsLive = () => live;
+  try {
+    return await fn();
+  } finally {
+    (walletService as any).sellerPayoutsLive = original;
+  }
+};
+
+/** A seller we can pay: payout account saved and 2-step on (overrides make one we can't). */
+const createPayableSeller = async (suffix: number, overrides: Record<string, unknown> = {}) => {
+  const seller = await createUser('seller', suffix, 0);
+  await prisma.user.update({
+    where: { id: seller.id },
+    data: {
+      twoFactorEnabled: true,
+      payoutBankCode: '001',
+      payoutBankName: 'E2E Test Bank',
+      payoutAccountNumber: String(suffix).padStart(10, '0'),
+      payoutAccountName: `Payout E2E Seller ${suffix}`,
+      ...overrides,
+    },
+  });
+  return seller;
+};
+
+/** A paid, delivered order the buyer confirmed: ready for the next 6 pm payout. */
+const createReadyOrder = async (
+  seller: UserSeed,
+  suffix: number,
+  sellerPayout: number,
+  payoutStatus: 'ready' | 'pending' = 'ready'
+) => {
+  const buyer = await createUser('bidder', suffix, 0);
+  const category = await prisma.gadgetCategory.create({
+    data: { name: `Payout E2E Category ${suffix}`, slug: unique(`payout-e2e-category-${suffix}`), isActive: true },
+  });
+  const gadget = await prisma.gadget.create({
+    data: {
+      sellerId: seller.id,
+      categoryId: category.id,
+      title: `Payout E2E Gadget ${suffix}`,
+      description: 'Payout E2E test gadget',
+      condition: 'excellent',
+      images: ['https://example.test/gadget.jpg'],
+      status: 'sold',
+    },
+  });
+  const platformFee = 5000;
+  const totalAmount = round2(sellerPayout + platformFee);
+  const auction = await prisma.auction.create({
+    data: {
+      gadgetId: gadget.id,
+      sellerId: seller.id,
+      startingPrice: 1000,
+      currentPrice: totalAmount,
+      startTime: new Date(Date.now() - 3 * DAY_MS),
+      endTime: new Date(Date.now() - 2 * DAY_MS),
+      status: 'ended',
+      winnerId: buyer.id,
+      totalBids: 1,
+    },
+  });
+  const order = await prisma.order.create({
+    data: {
+      auctionId: auction.id,
+      buyerId: buyer.id,
+      sellerId: seller.id,
+      orderNumber: `PO-E2E-${suffix}-${Date.now()}`,
+      totalAmount,
+      platformFee,
+      sellerPayout,
+      paymentStatus: 'paid',
+      fulfillmentStatus: 'delivered',
+      payoutStatus,
+      buyerConfirmedAt: payoutStatus === 'ready' ? new Date() : null,
+      shippingAddress,
+    },
+  });
+  return { id: order.id, buyerId: buyer.id };
+};
+
+const createCharge = (sellerId: string, amount: number, reason: string, ageDays: number) =>
+  prisma.sellerCharge.create({
+    data: { sellerId, amount, reason, createdAt: new Date(Date.now() - ageDays * DAY_MS) },
+  });
+
+const batchesOf = (sellerId: string) =>
+  prisma.sellerPayout.findMany({ where: { sellerId }, orderBy: { createdAt: 'asc' } });
+
+const orderRow = (id: string) => prisma.order.findUniqueOrThrow({ where: { id } });
+
+/** Transfers asked of Paystack for one payout (Paystack gets the reference in lower case). */
+const transfersFor = (reference: string) =>
+  paystackCallCount('/transfer', b => b.reference === reference.toLowerCase());
+
+/** The seller's wallet isn't touched: payouts go from our balance to their bank, not via the wallet. */
+const assertWalletUntouched = async (seller: UserSeed) => {
+  assert((await walletBalance(seller.id)) === 0, 'The payout run changed the seller wallet balance');
+  assert(
+    (await prisma.walletTransaction.count({ where: { walletId: seller.walletId } })) === 0,
+    'The payout run wrote wallet ledger rows for the seller'
+  );
+};
+
+/** A second copy of payouts.service with its own `running` flag: what a second server would run. */
+const secondPayoutsInstance = (): typeof payoutsService => {
+  const file = require.resolve('../services/seller/payouts.service');
+  const cached = require.cache[file];
+  delete require.cache[file];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require(file);
+  } finally {
+    if (cached) require.cache[file] = cached;
+  }
+};
+
+/** Paystack transfer webhook through the real route, signed like Paystack signs it. */
+const postPaystackWebhook = async (event: string, data: Record<string, unknown>) => {
+  const base = await startApi();
+  const body = JSON.stringify({ event, data });
+  const signature = crypto.createHmac('sha512', config.paystack.secretKey).update(body).digest('hex');
+  const res = await fetch(`${base}/webhooks/paystack`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-paystack-signature': signature },
+    body,
+  });
+  return res.status;
+};
+
+/**
+ * Payouts not live (today's setting): one batch per seller for the orders that were ready by the
+ * 6 pm run, pending charges taken whole and oldest first while something is left, nothing sent to
+ * Paystack, nothing through the wallet. Orders with an open case, not yet confirmed, or ready
+ * after the 6 pm, and sellers who can't be paid yet, wait.
+ */
+const testPayoutRunBatchesDueOrders = () =>
+  withPayoutsLive(false, async () => {
+    const now = futureRun();
+    const slot = lastPayoutTime(now);
+    const callsBefore = paystackCalls.length;
+
+    const seller = await createPayableSeller(16001);
+    const a = await createReadyOrder(seller, 16011, 57000.1);
+    const b = await createReadyOrder(seller, 16012, 95000.25);
+    const disputed = await createReadyOrder(seller, 16013, 40000);
+    await prisma.dispute.create({
+      data: { orderId: disputed.id, raisedBy: disputed.buyerId, disputeType: 'not_working', description: 'Payout E2E open case', status: 'open' },
+    });
+    const unconfirmed = await createReadyOrder(seller, 16014, 30000, 'pending');
+    const oldest = await createCharge(seller.id, 2000, 'Return rider', 3);
+    const tooBig = await createCharge(seller.id, 200000, 'Storage', 2);
+    const newest = await createCharge(seller.id, 1500, 'Rider pickup', 1);
+
+    // A pause that ended before this 6 pm doesn't hold the payout.
+    const resumed = await createPayableSeller(16002, { payoutsPausedUntil: new Date(slot.getTime() - 60_000) });
+    const resumedOrder = await createReadyOrder(resumed, 16015, 10000.35);
+
+    // Sellers we can't pay yet: counted, orders left ready.
+    const noAccount = await createUser('seller', 16003, 0);
+    const noTwoStep = await createPayableSeller(16004, { twoFactorEnabled: false });
+    const paused = await createPayableSeller(16005, { payoutsPausedUntil: new Date(slot.getTime() + DAY_MS) });
+    const held = await createPayableSeller(16006);
+    await prisma.accountRestriction.create({
+      data: { userId: held.id, kind: 'pause_listings', reason: 'quality', status: 'active' },
+    });
+    const inactive = await createPayableSeller(16007, { isActive: false });
+    const blocked = [noAccount, noTwoStep, paused, held, inactive];
+    const blockedOrders = await Promise.all(blocked.map((s, i) => createReadyOrder(s, 16021 + i, 10000)));
+    const only = { sellerIds: [seller.id, resumed.id, ...blocked.map(s => s.id)] };
+
+    // A 6 pm before these orders were ready: nothing is due.
+    const early = await payoutsService.runDuePayouts(new Date(Date.now() - 2 * DAY_MS), only);
+    assert(
+      early && early.created.length === 0 && Object.keys(early.skipped).length === 0,
+      `Orders that became ready after the 6 pm were paid in that run: ${JSON.stringify(early)}`
+    );
+
+    const run = await payoutsService.runDuePayouts(now, only);
+    assert(run, 'The payout run did not run');
+    assert(run!.slot === slot.toISOString(), `Run slot ${run!.slot}, expected the last 6 pm Lagos ${slot.toISOString()}`);
+    assert(run!.sent === 0, 'Payouts not live, yet the run sent transfers');
+    const skipped = Object.entries(run!.skipped).sort().map(([k, v]) => `${k}:${v}`).join(',');
+    assert(
+      skipped === 'held:1,inactive:1,no_account:1,no_two_step:1,paused:1',
+      `Wrong skipped sellers: ${JSON.stringify(run!.skipped)}`
+    );
+    assert(run!.created.length === 2, `Expected 2 batches (seller, resumed seller), got ${run!.created.length}`);
+
+    const [batch, ...extra] = await batchesOf(seller.id);
+    assert(batch && extra.length === 0, 'Expected exactly one batch for the seller');
+    // 57,000.10 + 95,000.25 − 2,000 − 1,500 (the ₦200,000 charge is more than is left: it waits).
+    const expected = 148500.35;
+    assert(toNumber(batch.amount) === expected, `Batch amount ${toNumber(batch.amount)}, expected ${expected}`);
+    assert(toNumber(batch.chargesTotal) === 3500, `Charges taken ${toNumber(batch.chargesTotal)}, expected 3500`);
+    assert(batch.orderCount === 2, `Batch has ${batch.orderCount} orders, expected 2`);
+    assert(batch.status === 'sending' && batch.transferCode === null, 'Hand-paid batch should be sending with no transfer');
+    assert(batch.scheduledFor.getTime() === slot.getTime(), 'Batch is not dated to the 6 pm run');
+    const lagosDay = new Date(slot.getTime() + 3_600_000).toISOString().slice(0, 10).replace(/-/g, '');
+    assert(new RegExp(`^PO-${lagosDay}-[0-9A-F]{6}$`).test(batch.reference), `Bad payout reference ${batch.reference}`);
+    assert(
+      batch.bankName === 'E2E Test Bank' && batch.accountLast4 === '0000016001'.slice(-4) && batch.accountName === 'Payout E2E Seller 16001',
+      'Batch does not record the account it goes to'
+    );
+    const created = run!.created.find(c => c.seller_id === seller.id);
+    assert(created?.id === batch.id && created.amount === expected && created.order_count === 2, 'Run result does not match the batch');
+
+    for (const o of [a, b]) {
+      const row = await orderRow(o.id);
+      assert(row.payoutStatus === 'sending' && row.payoutBatchId === batch.id, 'A due order was not put in the batch');
+    }
+    const caseRow = await orderRow(disputed.id);
+    assert(caseRow.payoutStatus === 'ready' && !caseRow.payoutBatchId, 'An order with an open case was paid out');
+    const unconfirmedRow = await orderRow(unconfirmed.id);
+    assert(unconfirmedRow.payoutStatus === 'pending' && !unconfirmedRow.payoutBatchId, 'An unconfirmed order was paid out');
+
+    const charges = await prisma.sellerCharge.findMany({ where: { id: { in: [oldest.id, tooBig.id, newest.id] } } });
+    const charge = (id: string) => charges.find(c => c.id === id)!;
+    assert(
+      charge(oldest.id).status === 'applied' && charge(oldest.id).payoutId === batch.id && charge(newest.id).status === 'applied' && charge(newest.id).payoutId === batch.id,
+      'Charges that fit were not taken off the batch'
+    );
+    assert(charge(tooBig.id).status === 'pending' && !charge(tooBig.id).payoutId, 'A charge bigger than the payout was split or taken');
+
+    const [resumedBatch] = await batchesOf(resumed.id);
+    assert(resumedBatch && toNumber(resumedBatch.amount) === 10000.35, 'A seller whose pause ended before 6 pm was not paid');
+    assert((await orderRow(resumedOrder.id)).payoutBatchId === resumedBatch.id, 'Resumed seller order not in its batch');
+
+    for (const [i, o] of blockedOrders.entries()) {
+      const row = await orderRow(o.id);
+      assert(row.payoutStatus === 'ready' && !row.payoutBatchId, `Order of a seller we can't pay (${i}) was batched`);
+      assert((await prisma.sellerPayout.count({ where: { sellerId: blocked[i].id } })) === 0, `Seller we can't pay (${i}) got a batch`);
+    }
+
+    assert(paystackCalls.length === callsBefore, 'The payout run called Paystack while payouts are not live');
+    await assertWalletUntouched(seller);
+  });
+
+/**
+ * The run happens every 30 s tick, so it must pay once: again in the same window, two calls at
+ * once in one process (the `running` flag), and two servers at once (the advisory lock).
+ */
+const testPayoutRunPaysOnce = () =>
+  withPayoutsLive(false, async () => {
+    const now = futureRun();
+    const slot = lastPayoutTime(now);
+
+    const seller = await createPayableSeller(16101);
+    await createReadyOrder(seller, 16111, 20000);
+    await createReadyOrder(seller, 16112, 30000.5);
+    const only = { sellerIds: [seller.id] };
+
+    const [first, overlapping] = await Promise.all([
+      payoutsService.runDuePayouts(now, only),
+      payoutsService.runDuePayouts(now, only),
+    ]);
+    assert(first?.created.length === 1, `First run made ${first?.created.length} batches, expected 1`);
+    assert(overlapping === null, 'A second run started while one was still running');
+
+    // Later ticks in the same window (up to the next 6 pm) find nothing new.
+    for (const at of [now, new Date(slot.getTime() + 60_000), new Date(slot.getTime() + DAY_MS - 60_000)]) {
+      const again = await payoutsService.runDuePayouts(at, only);
+      assert(again && again.created.length === 0, `A repeat run at ${at.toISOString()} made another batch`);
+    }
+    const batches = await batchesOf(seller.id);
+    assert(batches.length === 1 && toNumber(batches[0].amount) === 50000.5 && batches[0].orderCount === 2, 'Repeat runs changed the batch');
+
+    // Two servers run the same 6 pm at the same moment: still one batch.
+    const other = await createPayableSeller(16102);
+    await createReadyOrder(other, 16113, 15000);
+    await createReadyOrder(other, 16114, 25000);
+    const secondServer = secondPayoutsInstance();
+    assert(secondServer.runDuePayouts !== payoutsService.runDuePayouts, 'Second server copy is the same module');
+    const both = await Promise.all([
+      payoutsService.runDuePayouts(now, { sellerIds: [other.id] }),
+      secondServer.runDuePayouts(now, { sellerIds: [other.id] }),
+    ]);
+    assert(both.every(Boolean), 'Two servers: a run was skipped by the other server (they should both run)');
+    const made = both.reduce((sum, r) => sum + (r?.created.length ?? 0), 0);
+    const otherBatches = await batchesOf(other.id);
+    assert(made === 1 && otherBatches.length === 1, `Two servers at once made ${otherBatches.length} batches (results say ${made})`);
+    assert(otherBatches[0].orderCount === 2 && toNumber(otherBatches[0].amount) === 40000, 'Two servers split the orders across batches');
+    await assertWalletUntouched(other);
+  });
+
+/**
+ * Not live, our team settles by hand: Mark paid pays the orders once; Mark failed puts the orders
+ * back to ready and the charges back to pending, and the next 6 pm makes a new batch for them.
+ * The seller is told either way.
+ */
+const testPayoutSettledByHand = () =>
+  withPayoutsLive(false, async () => {
+    const now = futureRun();
+    const admin = await createUser('admin', 16201, 0);
+    const paidSeller = await createPayableSeller(16202);
+    const paidOrder = await createReadyOrder(paidSeller, 16211, 45000);
+    const failSeller = await createPayableSeller(16203);
+    const failOrder = await createReadyOrder(failSeller, 16212, 60000);
+    const charge = await createCharge(failSeller.id, 2000, 'Return rider', 1);
+
+    const run = await payoutsService.runDuePayouts(now, { sellerIds: [paidSeller.id, failSeller.id] });
+    assert(run?.created.length === 2, 'Expected one batch for each seller');
+    const [paidBatch] = await batchesOf(paidSeller.id);
+    const [failBatch] = await batchesOf(failSeller.id);
+    assert(toNumber(failBatch.amount) === 58000, 'Charge not taken off the batch');
+
+    const marked = await payoutsService.markPaidByTeam(admin.id, paidBatch.id, 'BANK-REF-0001');
+    assert(marked.status === 'paid' && marked.bank_reference === 'BANK-REF-0001', 'Mark paid did not record the bank reference');
+    const paid = await orderRow(paidOrder.id);
+    assert(
+      paid.payoutStatus === 'paid' && paid.payoutReference === paidBatch.reference && Boolean(paid.payoutPaidAt),
+      'Mark paid did not pay the order'
+    );
+    let twice = '';
+    try {
+      await payoutsService.markPaidByTeam(admin.id, paidBatch.id, 'BANK-REF-0002');
+    } catch (error) {
+      if (error instanceof payoutsService.PayoutError && error.status === 409) twice = error.message;
+    }
+    assert(twice, 'A payout could be marked paid twice');
+    const paidAgain = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: paidBatch.id } });
+    assert(paidAgain.transferCode === 'BANK-REF-0001', 'Second Mark paid changed the payout');
+
+    await payoutsService.markFailedByTeam(admin.id, failBatch.id, 'Account name does not match');
+    const failedBatch = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: failBatch.id } });
+    assert(failedBatch.status === 'failed' && failedBatch.failureReason === 'Account name does not match', 'Mark failed not recorded');
+    const back = await orderRow(failOrder.id);
+    assert(back.payoutStatus === 'ready' && !back.payoutBatchId, 'Failed payout did not put the order back to ready');
+    const chargeBack = await prisma.sellerCharge.findUniqueOrThrow({ where: { id: charge.id } });
+    assert(chargeBack.status === 'pending' && !chargeBack.payoutId, 'Failed payout did not put the charge back to pending');
+
+    // The next 6 pm takes them again (and only them: the paid order stays paid).
+    const next = await payoutsService.runDuePayouts(new Date(now.getTime() + DAY_MS), {
+      sellerIds: [paidSeller.id, failSeller.id],
+    });
+    assert(next?.created.length === 1 && next.created[0].seller_id === failSeller.id, 'Next 6 pm did not retry only the failed payout');
+    const retry = (await batchesOf(failSeller.id))[1];
+    assert(retry && toNumber(retry.amount) === 58000 && retry.id !== failBatch.id, 'Retry batch has the wrong amount');
+    assert((await orderRow(failOrder.id)).payoutBatchId === retry.id, 'Retried order not in the new batch');
+    assert((await prisma.sellerCharge.findUniqueOrThrow({ where: { id: charge.id } })).payoutId === retry.id, 'Charge not retaken');
+
+    const told = async (userId: string, title: string) =>
+      (await prisma.notification.count({ where: { userId, title: { startsWith: title } } })) === 1;
+    await waitFor(() => told(paidSeller.id, 'Payout sent'), 'Seller was not told the payout was sent');
+    await waitFor(() => told(failSeller.id, "Payout didn't go through"), 'Seller was not told the payout failed');
+    await assertWalletUntouched(paidSeller);
+    await assertWalletUntouched(failSeller);
+  });
+
+/**
+ * Payouts live (SELLER_PAYOUTS_LIVE=true; Paystack answered in-process): the run starts one
+ * transfer per batch in whole kobo, a repeat run sends nothing more, staff can't mark it paid by
+ * hand while Paystack has it, and the signed transfer.success webhook settles it once.
+ */
+const testPayoutRunLiveTransfers = () =>
+  withPayoutsLive(true, async () => {
+    const now = futureRun();
+    const admin = await createUser('admin', 16301, 0);
+    const seller = await createPayableSeller(16302);
+    const a = await createReadyOrder(seller, 16311, 50000.14);
+    const b = await createReadyOrder(seller, 16312, 32000.65);
+    await createCharge(seller.id, 2000.5, 'Return rider', 1);
+    const only = { sellerIds: [seller.id] };
+    const recipientsBefore = paystackCallCount('/transferrecipient');
+
+    const run = await payoutsService.runDuePayouts(now, only);
+    assert(run?.created.length === 1 && run.sent === 1, `Live run: ${run?.created.length} batches, ${run?.sent} sent (expected 1, 1)`);
+    const [batch] = await batchesOf(seller.id);
+    assert(toNumber(batch.amount) === 80000.29, `Live batch amount ${toNumber(batch.amount)}, expected 80000.29`);
+
+    const transfers = paystackCalls.filter(c => c.path === '/transfer' && c.body.reference === batch.reference.toLowerCase());
+    assert(transfers.length === 1, `Expected one Paystack transfer, got ${transfers.length}`);
+    // 80,000.29 × 100 is 8000028.999… in floating point: Paystack must get whole kobo.
+    assert(transfers[0].body.amount === 8000029, `Transfer amount ${transfers[0].body.amount} kobo, expected 8000029`);
+    const recipients = paystackCalls.filter(c => c.path === '/transferrecipient').slice(recipientsBefore);
+    assert(
+      recipients.length === 1 && recipients[0].body.account_number === '0000016302' && recipients[0].body.bank_code === '001',
+      'Transfer recipient is not the seller’s saved account'
+    );
+    assert(String(transfers[0].body.recipient).startsWith('RCP_e2e_'), 'Transfer not sent to the recipient Paystack made');
+    const sending = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: batch.id } });
+    assert(sending.status === 'sending' && /^TRF_e2e_/.test(sending.transferCode || ''), `Transfer code not saved: ${sending.transferCode}`);
+
+    const again = await payoutsService.runDuePayouts(now, only);
+    assert(again?.created.length === 0 && again.sent === 0, 'A repeat live run made or sent another payout');
+    assert(transfersFor(batch.reference) === 1, 'A repeat live run sent the transfer again');
+
+    // Paystack has it (and hasn't said it's done): our team can't mark it paid by hand.
+    let refused = false;
+    try {
+      await payoutsService.markPaidByTeam(admin.id, batch.id, 'BANK-REF-LIVE');
+    } catch (error) {
+      refused = error instanceof payoutsService.PayoutError && error.status === 409;
+    }
+    assert(refused, 'Staff could mark a payout paid while Paystack is sending it');
+
+    const event = { reference: batch.reference.toLowerCase(), amount: 8000029, transfer_code: sending.transferCode, status: 'success' };
+    assert((await postPaystackWebhook('transfer.success', event)) === 200, 'transfer.success webhook was not accepted');
+    const paid = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: batch.id } });
+    assert(paid.status === 'paid' && Boolean(paid.paidAt) && !paid.markedById, 'transfer.success did not settle the payout');
+    for (const o of [a, b]) {
+      const row = await orderRow(o.id);
+      assert(row.payoutStatus === 'paid' && row.payoutReference === batch.reference, 'transfer.success did not pay the orders');
+    }
+
+    // Paystack retries the webhook: nothing changes.
+    assert((await postPaystackWebhook('transfer.success', event)) === 200, 'Replayed webhook was not accepted');
+    const replayed = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: batch.id } });
+    assert(replayed.paidAt?.getTime() === paid.paidAt?.getTime() && replayed.status === 'paid', 'Replayed webhook changed the payout');
+    assert(transfersFor(batch.reference) === 1, 'Settling sent another transfer');
+    await assertWalletUntouched(seller);
+  });
+
+/**
+ * Payouts live, things going wrong: Paystack refuses a transfer → the payout fails, orders and
+ * charges go back for the next 6 pm (which sends it). A transfer stuck "starting" (the server died
+ * mid-send) is checked with Paystack: never got it → sent again once; already paid → settled,
+ * not sent again.
+ */
+const testPayoutRunLiveFailures = () =>
+  withPayoutsLive(true, async () => {
+    const now = futureRun();
+    const refusedSeller = await createPayableSeller(16401);
+    const refusedOrder = await createReadyOrder(refusedSeller, 16411, 70000);
+    const charge = await createCharge(refusedSeller.id, 2000, 'Return rider', 1);
+
+    paystackRefuses['/transfer'] = 'Your balance is not enough to fulfil this request';
+    let run: payoutsService.PayoutRunResult | null;
+    try {
+      run = await payoutsService.runDuePayouts(now, { sellerIds: [refusedSeller.id] });
+    } finally {
+      delete paystackRefuses['/transfer'];
+    }
+    assert(run?.created.length === 1 && run.sent === 0, 'Refused transfer: expected one batch, none sent');
+    const [failed] = await batchesOf(refusedSeller.id);
+    assert(
+      failed.status === 'failed' && failed.failureReason === 'Your balance is not enough to fulfil this request',
+      `Refused transfer not failed with Paystack's reason: ${failed.status} ${failed.failureReason}`
+    );
+    const back = await orderRow(refusedOrder.id);
+    assert(back.payoutStatus === 'ready' && !back.payoutBatchId, 'Refused transfer did not put the order back to ready');
+    const chargeBack = await prisma.sellerCharge.findUniqueOrThrow({ where: { id: charge.id } });
+    assert(chargeBack.status === 'pending' && !chargeBack.payoutId, 'Refused transfer did not put the charge back');
+
+    const nextDay = new Date(now.getTime() + DAY_MS);
+    const retry = await payoutsService.runDuePayouts(nextDay, { sellerIds: [refusedSeller.id] });
+    assert(retry?.created.length === 1 && retry.sent === 1, 'Next 6 pm did not resend the refused payout');
+    const resent = (await batchesOf(refusedSeller.id))[1];
+    assert(resent && toNumber(resent.amount) === 68000 && transfersFor(resent.reference) === 1, 'Resent payout wrong');
+
+    // Stuck "starting": the server died after claiming the batch, before Paystack answered.
+    const stuckSeller = await createPayableSeller(16402);
+    await createReadyOrder(stuckSeller, 16412, 25000);
+    const doneSeller = await createPayableSeller(16403);
+    const doneOrder = await createReadyOrder(doneSeller, 16413, 35000);
+    await withPayoutsLive(false, () => payoutsService.runDuePayouts(now, { sellerIds: [stuckSeller.id, doneSeller.id] }));
+    const [stuck] = await batchesOf(stuckSeller.id);
+    const [done] = await batchesOf(doneSeller.id);
+    await prisma.sellerPayout.updateMany({ where: { id: { in: [stuck.id, done.id] } }, data: { transferCode: 'starting' } });
+    paystackTransferStatus[done.reference.toLowerCase()] = 'success';
+
+    const later = new Date(nextDay.getTime() + 60 * 60_000); // well past the 10-minute stuck limit
+    try {
+      await payoutsService.runDuePayouts(later, { sellerIds: [] });
+    } finally {
+      delete paystackTransferStatus[done.reference.toLowerCase()];
+    }
+    const requeued = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: stuck.id } });
+    assert(requeued.status === 'sending' && requeued.transferCode === 'queued', `Stuck transfer Paystack never got was not requeued: ${requeued.transferCode}`);
+    assert(transfersFor(stuck.reference) === 0, 'Stuck transfer was sent before being requeued');
+    const settled = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: done.id } });
+    assert(settled.status === 'paid', `Stuck transfer Paystack says succeeded was not settled: ${settled.status}`);
+    assert((await orderRow(doneOrder.id)).payoutStatus === 'paid', 'Settled stuck transfer did not pay the order');
+
+    const tick = await payoutsService.runDuePayouts(later, { sellerIds: [] });
+    assert(tick?.sent === 1 && transfersFor(stuck.reference) === 1, 'Requeued transfer was not sent exactly once');
+    assert(transfersFor(done.reference) === 0, 'A transfer Paystack already paid was sent again');
+    const final = await payoutsService.runDuePayouts(later, { sellerIds: [] });
+    assert(final?.sent === 0 && transfersFor(stuck.reference) === 1, 'Requeued transfer was sent twice');
+  });
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -1457,6 +2016,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Auction end releases losers’ holds atomically', testEndAuctionReleasesHolds],
   ['Order changes notify admins on commit only', testOrderUpdateNotifies],
   ['₦5,000 fee blocks bidding until paid once from the wallet', testMissedPaymentFee],
+  ['3 missed payments in 90 days pause bidding for 30 days', testThirdMissPausesBidding],
   ['Two charges for one order: paid once, extra refunded', testDoublePaymentIsRefunded],
   ['Late payment after reassignment is refunded', testLatePaymentAfterReassignIsRefunded],
   ['Parallel bids cannot hold more than the wallet has', testParallelBidsCannotOverHold],
@@ -1467,6 +2027,11 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Idempotency key: withdrawal pays out once', testIdempotentWithdraw],
   ['Idempotency key: bid is placed once', testIdempotentBid],
   ['Idempotency key: bad key, other endpoint, stuck claim, expiry', testIdempotencyKeyRules],
+  ['6 pm payout run: one batch per seller, charges off, blocked sellers wait', testPayoutRunBatchesDueOrders],
+  ['6 pm payout run: same window, overlapping and two servers pay once', testPayoutRunPaysOnce],
+  ['6 pm payout run: marked paid once by hand; failed goes to the next 6 pm', testPayoutSettledByHand],
+  ['6 pm payout run (live, Paystack faked): one transfer in kobo, webhook settles once', testPayoutRunLiveTransfers],
+  ['6 pm payout run (live): refused and stuck transfers never pay twice', testPayoutRunLiveFailures],
 ];
 
 const run = async () => {

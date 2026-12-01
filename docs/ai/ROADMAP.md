@@ -37,7 +37,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | 8 | Make hold releases atomic with `endAuction` | done | `releaseHold` accepts the caller's `tx`. |
 | 9 | Socket auth checks `isActive`; socket `bid:place` respects the app-version gate | done | Suspended user's socket is refused; old app can't bid via socket. |
 | 10 | Emit `order:updated` from order status changes (or remove the admin listener) | done | Admins receive `order:updated` on commit; queue counts refresh. (Orders list pages don't subscribe yet.) |
-| 11 | First automated tests: wallet funding idempotency, placeBid rules, payout run | doing (E2E harness covers funding, order payment, refunds, payout release, missed payment, bid locking, buy-now, auction end, order notify; `runDuePayouts` and jest unit tests still to do) | `pnpm test` runs real tests in CI. |
+| 11 | First automated tests: wallet funding idempotency, placeBid rules, payout run | doing (2026-11-30: built and passing locally; waiting on the first GitHub Actions run. Backend jest: 111 unit tests (placeBid rules + lock order, kobo, webhook signature, idempotency hash, 6 pm schedule, payout references/blocks, fee bands). Payment E2E harness: 27 checks, 5 new for `runDuePayouts` incl. the live Paystack branch faked in-process, 1 for 3 misses → 30-day pause. CI: `.github/workflows/ci.yml`) | `pnpm test` runs real tests in CI. Last step: the workflow's first run on GitHub is green. |
 
 ## Later — platform
 
