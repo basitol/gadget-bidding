@@ -1,8 +1,8 @@
 import { Request, Response } from 'express';
 import { sendSuccess, sendError, sendPaginated } from '../../utils/response';
 import * as biddingService from '../../services/bidding/bidding.service';
-import * as auctionService from '../../services/auction/auction.service';
 import * as orderService from '../../services/order/order.service';
+import { requestDeviceHash } from '../middlewares/device.middleware';
 import * as notificationService from '../../services/notification/notification.service';
 import {
   emitToAuction,
@@ -32,15 +32,14 @@ export const placeBid = async (req: Request, res: Response) => {
 
     const { auction_id, amount } = req.body;
 
-    const { bid, previousHighBidderId } = await biddingService.placeBid(
+    const { bid, previousHighBidderId, auction } = await biddingService.placeBid(
       req.user.user_id,
-      { auction_id, amount }
+      { auction_id, amount },
+      { deviceHash: requestDeviceHash(req) }
     );
 
-    // Get updated auction for real-time broadcast
-    const auction = await auctionService.getAuctionById(auction_id);
-
-    // Emit socket event for real-time update to all users watching this auction
+    // Emit socket event for real-time update to all users watching this auction (placeBid
+    // returns where the auction now stands, so there's nothing to read back).
     emitToAuction(auction_id, 'bid:placed', {
       bid,
       bidder: {
@@ -49,9 +48,9 @@ export const placeBid = async (req: Request, res: Response) => {
       },
       amount: amount,
       timestamp: new Date(),
-      totalBids:
-        (auction as any)?.bid_count || (auction as any)?.total_bids || 0,
-      currentPrice: auction?.current_price || amount,
+      totalBids: auction.total_bids,
+      currentPrice: auction.current_price,
+      endTime: auction.end_time,
     });
 
     // Notify previous high bidder they've been outbid
@@ -105,8 +104,11 @@ export const buyNow = async (req: Request, res: Response) => {
 
     // The order is created in the same transaction: if it fails, the purchase rolls back.
     const buyerId = req.user.user_id;
-    const { bid, after: order } = await biddingService.buyNow(buyerId, auctionId, (tx, won) =>
-      orderService.createOrderFromAuctionInTx(tx, auctionId, buyerId, won.amount)
+    const { bid, after: order } = await biddingService.buyNow(
+      buyerId,
+      auctionId,
+      (tx, won) => orderService.createOrderFromAuctionInTx(tx, auctionId, buyerId, won.amount),
+      { deviceHash: requestDeviceHash(req) }
     );
     logger.info(`Order created for buy now: ${order?.order_number}`);
 

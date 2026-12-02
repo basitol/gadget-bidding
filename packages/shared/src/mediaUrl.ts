@@ -63,6 +63,40 @@ export function resolveMediaUrl(
   return url;
 }
 
+/**
+ * Widths we ask Cloudinary for. Few distinct sizes means more cache hits and fewer new
+ * transformations (each new one counts against the free plan's monthly credits).
+ */
+export const THUMB_WIDTHS = [96, 160, 240, 320, 480, 640, 800] as const;
+
+/** The smallest standard width that covers `px` (the largest for anything bigger). */
+export function thumbWidth(px: number): number {
+  const want = Number.isFinite(px) && px > 0 ? Math.ceil(px) : THUMB_WIDTHS[0];
+  return THUMB_WIDTHS.find(w => w >= want) ?? THUMB_WIDTHS[THUMB_WIDTHS.length - 1];
+}
+
+const CLOUDINARY_IMAGE = /^(https?:\/\/res\.cloudinary\.com\/[^/?#]+\/image\/upload\/)([^?#]*)(.*)$/i;
+/** A path segment that is already a transformation ("w_400", "f_auto,q_auto", "c_fill,h_200"). */
+const TRANSFORMATION = /^[a-z]{1,3}_[^/]*$/i;
+
+/**
+ * A smaller copy of a Cloudinary image for lists and grids: `f_auto,q_auto,c_limit,w_<width>`
+ * (best format and quality for the device, never wider than the original). Only public
+ * res.cloudinary.com image URLs change; anything else comes back as it was: our own /uploads
+ * files, other hosts, signed or private links (a changed URL would break the signature), videos,
+ * PDFs and URLs that already carry a transformation. Detail screens keep the full-size URL.
+ * Plain string matching (React Native's URL class can't read hostnames).
+ */
+export function cloudinaryThumb(url: string | undefined | null, width: number): string {
+  if (!url) return '';
+  const m = CLOUDINARY_IMAGE.exec(url);
+  if (!m) return url;
+  const [, head, path, tail] = m;
+  const first = path.split('/')[0] ?? '';
+  if (!path || /^s--[^/]*--$/.test(first) || TRANSFORMATION.test(first) || /\.pdf$/i.test(path)) return url;
+  return `${head}f_auto,q_auto,c_limit,w_${thumbWidth(width)}/${path}${tail}`;
+}
+
 export function normalizeMediaPaths(urls: string[] | undefined | null): string[] {
   if (!urls?.length) return [];
   return urls.map(normalizeMediaPath);

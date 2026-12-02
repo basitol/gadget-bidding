@@ -6,6 +6,7 @@ import logger from '../../utils/logger';
 import * as orderService from '../order/order.service';
 import * as paystackService from '../payment/paystack.service';
 import { notifyCardPaymentFailed } from '../notification/buyerAlerts';
+import { flagLinkedAccounts } from '../risk/accountLinks';
 import type { PaymentTransaction } from '../../generated/prisma';
 
 /**
@@ -68,7 +69,9 @@ export const saveFromGateway = async (userId: string | null | undefined, data: a
   try {
     if (!userId) return;
     if (data?.metadata?.save_card === false || data?.metadata?.save_card === 'false') return;
-    await upsertFromGateway(userId, data);
+    const saved = await upsertFromGateway(userId, data);
+    // The same card on another account is flagged for admins (fraud checks; never blocks).
+    if (saved) void flagLinkedAccounts(userId);
   } catch (err) {
     logger.warn('Could not save card from payment:', err);
   }
@@ -264,6 +267,7 @@ const settleCardCheck = async (tx: PaymentTransaction, paid?: any): Promise<Card
           select: { id: true },
         }));
       cardId = (await upsertFromGateway(userId, data))?.id ?? null;
+      if (cardId && !alreadySaved) void flagLinkedAccounts(userId);
     } catch (err) {
       logger.error(`Card check ${reference}: could not save the card:`, err);
     }

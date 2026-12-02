@@ -14,6 +14,7 @@ import { sellerCode } from '../buyer/sellerSummary.service';
 import { identifierMatches } from '../gadget/listing.service';
 import { Page, Paged } from './paging';
 import { ENDING_SOON_MS, auctionPhase, fairBiddingChecks, reserveState } from './liveAuctionChecks';
+import { linkedBidders, sellerLinksFor } from '../risk/accountLinks';
 
 const num = (v: Prisma.Decimal | number | null | undefined) => (v == null ? 0 : Number(v));
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
@@ -237,8 +238,9 @@ export const auctionDetail = async (auctionId: string) => {
   const bidders = bidderRows.map(r => r.bidder).filter((b): b is NonNullable<typeof b> => !!b);
   const bidderIds = bidders.map(b => b.id);
 
-  const [sellerDevices, approved, repeatRows, dup] = await Promise.all([
-    sellerId ? prisma.trustedDevice.findMany({ where: { userId: sellerId }, select: { deviceHash: true } }) : Promise.resolve([]),
+  const [sellerLinks, approved, repeatRows, dup] = await Promise.all([
+    // Phones (app use + 2-step) and saved cards the seller shares with a bidder (accountLinks.ts).
+    sellerId ? sellerLinksFor(sellerId, bidderIds) : Promise.resolve(null),
     gadget
       ? query<{ by: string | null; at: Date }>(
           `SELECT u.full_name AS by, r.decided_at::timestamptz AS at
@@ -265,15 +267,10 @@ export const auctionDetail = async (auctionId: string) => {
       ? identifierMatches(gadget.id, gadget.deviceIdentifierHash, gadget.sellerId)
       : Promise.resolve(null),
   ]);
-  const hashes = sellerDevices.map(d => d.deviceHash);
-  const sharing =
-    hashes.length && bidderIds.length
-      ? await prisma.trustedDevice.findMany({
-          where: { userId: { in: bidderIds }, deviceHash: { in: hashes } },
-          select: { userId: true },
-        })
-      : [];
-  const sharedIds = new Set(sharing.map(s => s.userId));
+  const sharedIds = sellerLinks?.sameDevice ?? new Set<string>();
+  const sameCardIds = sellerLinks?.sameCard ?? new Set<string>();
+  // Bidders who look like one person between them (a shill ring): flagged for a look, not proof.
+  const linked = await linkedBidders(bidderIds);
   const repeat = new Map(repeatRows.map(r => [r.bidder_id, r.n]));
 
   const bids = a.totalBids ?? 0;
@@ -319,9 +316,12 @@ export const auctionDetail = async (auctionId: string) => {
         name: b.fullName,
         created_at: b.createdAt,
         shares_seller_device: sharedIds.has(b.id),
+        shares_seller_card: sameCardIds.has(b.id),
+        linked_bidders: linked.get(b.id)?.size ?? 0,
         other_seller_auctions: repeat.get(b.id) ?? 0,
       })),
-      seller_has_device: hashes.length > 0,
+      seller_has_device: sellerLinks?.sellerHasDevice ?? false,
+      seller_has_card: sellerLinks?.sellerHasCard ?? false,
       now,
     }),
     /** The existing cancel (no bids yet). With bids it needs a decision: force-cancel releases no ₦1,000 holds. */

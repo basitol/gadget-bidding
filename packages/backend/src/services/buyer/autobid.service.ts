@@ -2,7 +2,6 @@ import prisma from '../../config/prisma';
 import logger from '../../utils/logger';
 import { bidderLabel } from '../../utils/bidderLabel';
 import * as biddingService from '../bidding/bidding.service';
-import * as auctionService from '../auction/auction.service';
 import * as socketService from '../socket/socket.service';
 import * as notificationService from '../notification/notification.service';
 import { MaintenanceError, isMaintenanceActive } from '../app/appConfig.service';
@@ -30,16 +29,17 @@ const announce = async (
   bidderId: string,
   amount: number,
   bid: unknown,
+  auction: biddingService.BidAuctionState,
   previousHighBidderId?: string
 ) => {
-  const auction: any = await auctionService.getAuctionById(auctionId);
   socketService.emitToAuction(auctionId, 'bid:placed', {
     bid,
     bidder: { id: bidderId, full_name: bidderLabel(bidderId) },
     amount,
     timestamp: new Date(),
-    totalBids: auction?.total_bids || auction?.bid_count || 0,
-    currentPrice: auction?.current_price || amount,
+    totalBids: auction.total_bids,
+    currentPrice: auction.current_price,
+    endTime: auction.end_time,
     isAutoBid: true,
   });
   if (previousHighBidderId && previousHighBidderId !== bidderId) {
@@ -140,12 +140,12 @@ const resolveOnce = async (auctionId: string): Promise<boolean> => {
 
 const placeFor = async (userId: string, auctionId: string, amount: number, autoBidId: string, max: number) => {
   try {
-    const { bid, previousHighBidderId } = await biddingService.placeBid(
+    const { bid, previousHighBidderId, auction } = await biddingService.placeBid(
       userId,
       { auction_id: auctionId, amount },
       { isAutoBid: true }
     );
-    await announce(auctionId, userId, amount, bid, previousHighBidderId);
+    await announce(auctionId, userId, amount, bid, auction, previousHighBidderId);
     return true;
   } catch (err: any) {
     // Maintenance isn't the bidder's problem: keep their auto-bid for when bidding reopens.
@@ -160,11 +160,11 @@ const placeFor = async (userId: string, auctionId: string, amount: number, autoB
 export const resolveAutoBids = (auctionId: string): Promise<void> => {
   const run = async () => {
     try {
+      // Most auctions have no auto-bid: nothing to settle and no lock to take (checked first, so
+      // most bids cost one query here). One set after this count runs its own resolution (setAutoBid).
+      if (!(await prisma.autoBid.count({ where: { auctionId, isActive: true } }))) return;
       // Bidding is paused for maintenance: nothing to settle until it reopens.
       if (await isMaintenanceActive()) return;
-      // Most auctions have no auto-bid: nothing to settle and no lock to take. One set after
-      // this count runs its own resolution (setAutoBid).
-      if (!(await prisma.autoBid.count({ where: { auctionId, isActive: true } }))) return;
       await withAdvisoryLock(
         lockSession,
         autoBidLockKey(auctionId),

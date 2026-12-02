@@ -82,6 +82,32 @@ describe('fairBiddingChecks', () => {
     expect(byKey({ bidders: [bidder('a', { other_seller_auctions: 2 })], seller_has_device: false }).repeat_bidders.tone).toBe('ok');
   });
 
+  it('flags a bidder using the seller’s saved card, and says when the seller has none', () => {
+    const c = byKey({
+      bidders: [bidder('a', { shares_seller_card: true }), bidder('b')],
+      seller_has_device: false,
+      seller_has_card: true,
+    });
+    expect(c.same_card).toMatchObject({ tone: 'problem', result: '1 · Bidder a', people: [{ id: 'a', name: 'Bidder a' }] });
+    expect(byKey({ bidders: [bidder('a')], seller_has_device: false, seller_has_card: true }).same_card).toMatchObject({
+      tone: 'ok',
+      result: 'None found',
+    });
+    expect(byKey({ bidders: [bidder('a', { shares_seller_card: true })], seller_has_device: false }).same_card).toMatchObject({
+      tone: 'not_run',
+      result: 'Seller has no saved card',
+    });
+  });
+
+  it('asks for a look at bidders who share a phone, card or number with each other', () => {
+    const c = byKey({
+      bidders: [bidder('a', { linked_bidders: 1 }), bidder('b', { linked_bidders: 1 }), bidder('c')],
+      seller_has_device: false,
+    });
+    expect(c.linked_bidders).toMatchObject({ tone: 'look', result: '2 · Bidder a, Bidder b' });
+    expect(byKey({ bidders: [bidder('a')], seller_has_device: false }).linked_bidders).toMatchObject({ tone: 'ok' });
+  });
+
   it('never invents a clock-extension count', () => {
     expect(byKey({ bidders: [], seller_has_device: false }).clock_extensions).toMatchObject({
       tone: 'not_run',

@@ -1745,6 +1745,48 @@ const lockOrderRow = async (tx: Prisma.TransactionClient, orderId: string) => {
   await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
 };
 
+/**
+ * Nobody left to offer an unpaid sale to (no other bidder, everyone passed, or it was bought with
+ * buy-now): the listing goes back to the seller to relist (owner, 2026-12-02). The auction keeps
+ * its 'ended' status but loses its winner, and the gadget is 'approved' again, so the seller's
+ * Relist (and createAuction) accept it. Inside the caller's transaction, after the order is
+ * cancelled. Returns the seller to tell (and the listing's title), or null.
+ */
+const returnToSeller = async (
+  tx: Prisma.TransactionClient,
+  auctionId: string | null
+): Promise<{ sellerId: string | null; title: string } | null> => {
+  if (!auctionId) return null;
+  const a = await tx.auction.update({
+    where: { id: auctionId },
+    data: { winnerId: null, updatedAt: new Date() },
+    select: { gadgetId: true, sellerId: true, gadget: { select: { sellerId: true, title: true } } },
+  });
+  if (a.gadgetId) {
+    // Only a sold one (buy-nows from before 2026-12-06 were left 'listed'): a gadget an admin took
+    // down meanwhile stays down.
+    await tx.gadget.updateMany({
+      where: { id: a.gadgetId, status: { in: ['sold', 'listed'] } },
+      data: { status: 'approved' },
+    });
+  }
+  return { sellerId: a.gadget?.sellerId ?? a.sellerId ?? null, title: a.gadget?.title || 'Your listing' };
+};
+
+/** "The buyer didn't pay": the seller's listing is back with them, ready to relist. Never throws. */
+const notifySellerBackToRelist = (sellerId: string, auctionId: string, title: string) => {
+  notificationService
+    .createNotification(
+      sellerId,
+      'auction_lost',
+      "The buyer didn't pay",
+      `${title} is back with you. You can relist it from My listings.`,
+      { kind: 'unsold', auctionId },
+      ['push']
+    )
+    .catch(error => logger.error('Failed to tell the seller their listing is back:', error));
+};
+
 type OrphanCharge = {
   reference: string;
   orderId: string;
@@ -1861,6 +1903,8 @@ export const expirePendingOrders = async (): Promise<number> => {
 
         let forfeitedAmount = 0;
         let winningAmount = toNumber(freshOrder.totalAmount) - toNumber(freshOrder.deliveryFee);
+        // Bought with buy-now: nobody bid after it, so there's no one to offer it to.
+        let boughtNow = false;
 
         if (order.auctionId) {
           const winningBid = await tx.bid.findFirst({
@@ -1868,6 +1912,7 @@ export const expirePendingOrders = async (): Promise<number> => {
             include: { bidHold: true },
           });
           if (winningBid) winningAmount = toNumber(winningBid.amount);
+          boughtNow = winningBid?.isBuyNow === true;
 
           // Keep the bid commitment (the deterrent the buyer agreed to when bidding).
           if (winningBid?.bidHold?.status === 'held') {
@@ -1936,14 +1981,17 @@ export const expirePendingOrders = async (): Promise<number> => {
           await tx.user.update({ where: { id: order.buyerId }, data: { biddingPausedUntil: pausedUntil } });
         }
 
-        // Nobody else bid: the order ends here.
-        const nextBid = order.auctionId
-          ? await tx.bid.findFirst({
-              where: { auctionId: order.auctionId, bidderId: { not: order.buyerId }, status: { not: 'withdrawn' } },
-              select: { id: true },
-            })
-          : null;
+        // Nobody else bid, or it was bought with buy-now (earlier bids never reached that price):
+        // the order ends here and the listing goes back to the seller.
+        const nextBid =
+          order.auctionId && !boughtNow
+            ? await tx.bid.findFirst({
+                where: { auctionId: order.auctionId, bidderId: { not: order.buyerId }, status: { not: 'withdrawn' } },
+                select: { id: true },
+              })
+            : null;
         let offer: NextBidderOffer | null = null;
+        let backWithSeller: string | null = null;
         if (nextBid) {
           offer = await reassignToNextBidder(tx, order.id);
         } else {
@@ -1951,6 +1999,7 @@ export const expirePendingOrders = async (): Promise<number> => {
             where: { id: order.id },
             data: { fulfillmentStatus: 'cancelled', updatedAt: new Date() },
           });
+          backWithSeller = (await returnToSeller(tx, order.auctionId))?.sellerId ?? null;
         }
 
         return {
@@ -1960,6 +2009,8 @@ export const expirePendingOrders = async (): Promise<number> => {
           strikes,
           pausedUntil,
           hasNextBidder: !!nextBid,
+          boughtNow,
+          backWithSeller,
           offer,
         };
       });
@@ -1994,11 +2045,17 @@ export const expirePendingOrders = async (): Promise<number> => {
           'bid_defaulted',
           'Winning bidder missed payment',
           `Order #${order.orderNumber} wasn't paid in time. ₦${result.forfeitedAmount.toLocaleString()} commitment kept. ${
-            result.hasNextBidder ? 'Offering it to the next bidder.' : 'No other bidder, so the order is cancelled.'
+            result.hasNextBidder
+              ? 'Offering it to the next bidder.'
+              : `${result.boughtNow ? 'Bought with buy-now' : 'No other bidder'}, so the order is cancelled and the listing is back with the seller to relist.`
           }`,
           { orderId: order.id, orderNumber: order.orderNumber, auctionId: order.auctionId, route: '/orders' }
         )
         .catch(error => logger.error('Failed to notify admins about bid default:', error));
+
+      if (result.backWithSeller && order.auctionId) {
+        notifySellerBackToRelist(result.backWithSeller, order.auctionId, result.gadgetTitle);
+      }
 
       if (result.offer) {
         notifySecondChance(result.offer).catch(error => {
@@ -2396,17 +2453,27 @@ const passOnOffer = async (orderId: string, buyerId: string, reason: 'declined' 
       where: { id: orderId },
       data: { fulfillmentStatus: 'cancelled', offerExpiresAt: null, updatedAt: new Date() },
     });
-    return 'cancelled' as const;
+    // Nobody left: back to the seller to relist (same as a missed payment with no next bidder).
+    const back = await returnToSeller(tx, order.auctionId);
+    return {
+      cancelled: true as const,
+      sellerId: back?.sellerId ?? null,
+      auctionId: order.auctionId,
+      title: back?.title ?? 'Your listing',
+    };
   });
   if (!offer) return false;
   logger.info(`Second-chance offer ${reason} for order ${orderId}`);
-  if (offer === 'cancelled') {
+  if ('cancelled' in offer) {
     notificationService
-      .notifyAdmins('bid_defaulted', 'No bidder left', `Every remaining bidder passed on order ${orderId}; it was cancelled.`, {
-        orderId,
-        route: '/orders',
-      })
+      .notifyAdmins(
+        'bid_defaulted',
+        'No bidder left',
+        `Every remaining bidder passed on order ${orderId}; it was cancelled and the listing is back with the seller to relist.`,
+        { orderId, route: '/orders' }
+      )
       .catch(() => {});
+    if (offer.sellerId && offer.auctionId) notifySellerBackToRelist(offer.sellerId, offer.auctionId, offer.title);
   } else {
     notifySecondChance(offer).catch(err => logger.error('Failed to send second-place offer alerts:', err));
   }
