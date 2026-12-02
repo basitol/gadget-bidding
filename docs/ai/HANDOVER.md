@@ -12,6 +12,14 @@ _Last updated: 2026-12-02_
 - **iPhone Duo (2026-11-29, in `HEAD`):** screens pad the left/right safe-area insets (status bar sits down the right edge), and the tab-bar pill is placed with a 0-duration native animation. Checked closed, half-open and open. See DECISIONS › Mobile and BUGS › Patterns #8.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261130100000_idempotency_keys`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
+## Just finished: seller backup codes in the app (2026-12-02, branch `claude/zealous-driscoll-0ecd66` on top of `feat/buyer-app-revamp` `47419e8`)
+
+- `TwoStepSetupScreen`: authenticator confirms send `backup_codes: true`; new step 4 "Save your backup codes" (8 codes in a glass card, Copy all codes, "Keep them somewhere other than this phone" note, tick "I've saved these somewhere safe" before Continue), then "2-step sign-in is on" (step 5; SMS still 4 steps). Back or swipe on step 4 asks "Leave without saving your codes?" (`usePreventRemove`). `authService.confirmTwoFactor` now returns `{ user, backupCodes }` and strips the codes from the saved user; an older server without codes skips step 4.
+- Log in's code sheet and `ConfirmItsYou` offer "Use a backup code" / "Use the app instead" for authenticator accounts (`BackupCodeField` + `isBackupCode` in `GlassAuthKit`); the code is sent as its 10 letters and digits.
+- Checked: `pnpm --filter mobile exec tsc --noEmit`; walked on iPhone 17 Pro simulator against the local backend with a throwaway local seller `qa-2step-seller@gadgetbid.test` (`+999000000199`, 2-step on, 6 of 8 codes left; password not kept anywhere): set-up → codes → Copy all (8 lines) → guard on swipe and header back → tick → done; sign-in wrong backup code → plain error; sign-in with a backup code typed in capitals with spaces; "Confirm it's you" with a backup code. Mobile has no ESLint config. The "Leave without saving" body was shortened after the walk (string only).
+- Open: SMS option on the method screen (owner asked: hide / swap for email / keep). No way for an approved seller with 2-step on to make new codes or move 2-step, and no admin reset for sellers (BUGS › Open).
+- Simulator: signed in as the throwaway seller, pointed back at main's Metro on 8081 (the QA seller was logged out).
+
 ## Just finished: test database on Neon (2026-12-02, owner's call)
 
 - `api.gadgetsbidding.com` (Render, Oregon, free instance) now uses Neon free project `gadgets-bidding-oregon` (`patient-fog-51721101`, branch `main`, `aws-us-west-2`) via the **direct** URL. Checked 2026-12-02: live health ok; the live backend holds its `LISTEN order_updated` connection on Neon. The old Render free database is no longer used (expires on its own).

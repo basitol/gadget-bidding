@@ -10,12 +10,14 @@ import {
   AuthButton,
   AuthShell,
   AuthTitle,
+  BackupCodeField,
   CodeBoxes,
   Field,
   PasswordField,
   TextField,
   TextLink,
   authStyles,
+  isBackupCode,
 } from '../../components/auth/GlassAuthKit';
 import { AuthStackParamList } from '../../navigation/AuthNavigator';
 import { fonts } from '../../constants';
@@ -61,6 +63,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
   const [code, setCode] = useState('');
   /** A wrong code is shown inside the code sheet (a toast would sit behind its dimmed backdrop). */
   const [codeError, setCodeError] = useState<string | null>(null);
+  /** Authenticator accounts can type a backup code instead (lost or new phone). */
+  const [backup, setBackup] = useState(false);
+  // Each new challenge (or closing the sheet) starts on the 6-digit code again.
+  useEffect(() => setBackup(false), [challenge]);
+  const codeReady = (value: string) => (backup ? isBackupCode(value) : value.length === 6);
 
   // A Google/Apple sign-in on the sign-up screens that needs the code lands here with it.
   const routedChallenge = route.params.challenge;
@@ -124,13 +131,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
   };
 
   const submitCode = async (value = code) => {
-    if (!challenge || value.length !== 6) return;
+    if (!challenge || !codeReady(value)) return;
     setCodeError(null);
     try {
-      await completeTwoFactor(challenge.verification_id, value, interfaceType);
+      // A backup code goes as its 10 letters and digits ("ABCD EFGH-JK" → "abcdefghjk").
+      const otp = backup ? value.toLowerCase().replace(/[^a-z0-9]/g, '') : value;
+      await completeTwoFactor(challenge.verification_id, otp, interfaceType);
       setChallenge(null);
     } catch (err) {
-      setCode('');
+      // A mistyped backup code stays so it can be fixed; the six boxes start again.
+      if (!backup) setCode('');
       const message = err instanceof Error ? err.message : "That code didn't match. Try again.";
       // Five wrong codes end the challenge: close the sheet so they sign in again for a new one.
       if (/^Too many wrong codes/.test(message)) {
@@ -175,25 +185,52 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
         setCodeError(null);
       }}
     >
-      <Text style={styles.codeTitle}>Enter your sign-in code</Text>
-      <Text style={styles.codeSub}>{challengeCopy}</Text>
-      <CodeBoxes
-        value={code}
-        onChange={value => {
-          setCode(value);
-          if (codeError) setCodeError(null);
-        }}
-        onComplete={submitCode}
-        error={!!codeError}
-      />
-      {codeError ? (
-        <Text style={authStyles.error} accessibilityRole="alert">
-          {codeError}
-        </Text>
-      ) : null}
+      <Text style={styles.codeTitle}>{backup ? 'Use a backup code' : 'Enter your sign-in code'}</Text>
+      <Text style={styles.codeSub}>
+        {backup ? 'Type one of the codes you saved when you set up 2-step sign-in. Each works once.' : challengeCopy}
+      </Text>
+      {backup ? (
+        <BackupCodeField
+          value={code}
+          onChange={value => {
+            setCode(value);
+            if (codeError) setCodeError(null);
+          }}
+          onSubmit={submitCode}
+          error={codeError}
+        />
+      ) : (
+        <>
+          <CodeBoxes
+            value={code}
+            onChange={value => {
+              setCode(value);
+              if (codeError) setCodeError(null);
+            }}
+            onComplete={submitCode}
+            error={!!codeError}
+          />
+          {codeError ? (
+            <Text style={authStyles.error} accessibilityRole="alert">
+              {codeError}
+            </Text>
+          ) : null}
+        </>
+      )}
       <View style={styles.codeButton}>
-        <AuthButton label="Log in" onPress={() => submitCode()} disabled={code.length !== 6} busy={isLoading && !!challenge} />
+        <AuthButton label="Log in" onPress={() => submitCode()} disabled={!codeReady(code)} busy={isLoading && !!challenge} />
       </View>
+      {challenge?.method === 'totp' ? (
+        <TextLink
+          label={backup ? 'Use the app instead' : 'Use a backup code'}
+          onPress={() => {
+            setBackup(b => !b);
+            setCode('');
+            setCodeError(null);
+          }}
+          style={styles.codeAlt}
+        />
+      ) : null}
     </BottomSheet>
   );
 
@@ -345,4 +382,5 @@ const styles = StyleSheet.create({
   codeTitle: { color: A.ink, fontSize: 19, fontFamily: fonts.medium },
   codeSub: { color: A.muted, fontSize: 14, lineHeight: 20, fontFamily: fonts.regular, marginTop: 6, marginBottom: 16 },
   codeButton: { marginTop: 20 },
+  codeAlt: { alignSelf: 'center', marginTop: 16, paddingVertical: 4 },
 });
