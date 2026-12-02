@@ -29,6 +29,8 @@ import { failedSalesCount } from '../seller/listingGate.service';
  */
 
 export const RETURN_WINDOW_DAYS = 5;
+/** The charge when a case refund lands after the seller was paid (one per case). */
+export const CLAWBACK_REASON = 'Refund after payout';
 const DAY = 24 * 3_600_000;
 const HOUR = 3_600_000;
 
@@ -707,6 +709,7 @@ export const markReturnReceived = async (disputeId: string) => {
   }
 
   const cardTx = await cardPaymentFor(order.id);
+  let clawedBack = 0;
 
   let destination: 'card' | 'wallet' = 'wallet';
   let reference = `RF-${order.orderNumber}`;
@@ -736,11 +739,52 @@ export const markReturnReceived = async (disputeId: string) => {
         `Refund for case ${caseLabel(d.caseNumber)} (order ${order.orderNumber})`
       );
     }
+    // The seller was already paid (or the payout is on its way): the refund comes back from their
+    // next payouts as a charge (owner's rule, 2026-12-02). Otherwise their money stays held.
+    const gone = order.payoutStatus === 'paid' || order.payoutStatus === 'sending' || !!order.payoutBatchId;
+    if (gone && order.sellerId) {
+      clawedBack = toNumber(order.sellerPayout);
+      await tx.sellerCharge.upsert({
+        where: { disputeId_reason: { disputeId, reason: CLAWBACK_REASON } },
+        create: {
+          sellerId: order.sellerId,
+          amount: clawedBack,
+          reason: CLAWBACK_REASON,
+          orderId: order.id,
+          disputeId,
+          status: 'pending',
+        },
+        update: {},
+      });
+    }
     await tx.order.update({
       where: { id: order.id },
-      data: { paymentStatus: 'refunded', payoutStatus: 'held', updatedAt: new Date() },
+      data: { paymentStatus: 'refunded', ...(gone ? {} : { payoutStatus: 'held' }), updatedAt: new Date() },
     });
   });
+
+  if (clawedBack && order.sellerId) {
+    notificationService
+      .createNotification(
+        order.sellerId,
+        'dispute_updated',
+        `Case ${caseLabel(d.caseNumber)}: refund taken from your next payout`,
+        `The buyer was refunded after you'd been paid for order ${order.orderNumber}. ${naira(clawedBack)} comes off your next payout.`,
+        { kind: 'case', disputeId, orderId: order.id },
+        ['push', 'email']
+      )
+      .catch(() => {});
+    notificationService
+      .notifyAdmins(
+        'dispute_updated',
+        `Case ${caseLabel(d.caseNumber)}: refund after payout`,
+        `The seller had been paid for order ${order.orderNumber}${
+          order.payoutStatus === 'paid' ? '' : ' (or the payout was on its way)'
+        }. ${naira(clawedBack)} is a charge on their next payout.`,
+        { disputeId, route: '/disputes' }
+      )
+      .catch(() => {});
+  }
 
   if (order.buyerId) {
     notificationService

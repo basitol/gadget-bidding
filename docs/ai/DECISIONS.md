@@ -6,6 +6,8 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 
 ## Platform and tooling
 
+- **Free hosting, kept awake (owner's choice, 2026-12-02).** `.github/workflows/keep-awake.yml` pings `https://api.gadgetsbidding.com/api/v1/health` every 5 minutes (runs only on `main`), so the free Render instance never sleeps and the job runner keeps running. Caveat: an always-awake backend keeps the Neon database busy too (jobs query it every 30 s); Neon free allows ~100 compute-hours a month, so this needs a database plan that allows it (open question to the owner, see HANDOVER). Root `app.json`/`eas.json` stubs deleted (nothing built from them; the real ones are in `packages/mobile`).
+
 - **Prisma migrations in `packages/backend/prisma/migrations` are the only schema source of truth.** `src/database/schema.sql` and `src/database/migrations/` are legacy. — *Fresh installs and Render's `preDeployCommand` run `prisma migrate deploy` only.*
 - **Web landing (`packages/web`) is Astro 6 static, scoped CSS, no Tailwind; `type-check` = `astro sync && tsc`.** — *Zero-JS SEO page; Astro 7 needs a newer Node than local; `@astrojs/check` breaks under pnpm.*
 - **Landing page follows the user's pasted design (Sora/Manrope, `#3366FF`), not `DESIGN_GUIDE.md`.** — *User re-sent the paste as source of truth. The guide still governs mobile, admin and emails.*
@@ -108,6 +110,9 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 - **App side: `postOnce` (`mobile/src/services/idempotency.ts`) keys each action by URL + body and reuses the key while the outcome is unknown (timeout, offline, a non-API error page, or 409 in progress) for up to 15 min; any answer from our API ends the action, so the next tap gets a new key.** Keys are `expo-crypto` `randomUUID()` (already in every build via `utils/deviceId.ts`). — *"Try again" after a timeout must not pay twice, but paying again on purpose after a definite answer must work.*
 
 ## Cases (disputes)
+
+- **A buyer reports a problem within 48 hours of delivery, and not after confirming (owner's pick, 2026-12-02).** `order.service.createDispute` refuses later cases with 409 `CaseWindowError` ("…contact support"); delivery time = the first `order_events` delivered row (the order's last update if there's none). Sellers and our team aren't limited. — *The confirm window already releases the payout after 48 hours; a case after that had nothing to hold.*
+- **A case refund that lands after the seller was paid becomes one seller charge (owner's pick, 2026-12-02).** `case.service.markReturnReceived`: when the payout is `paid`, `sending` or in a batch, a pending `SellerCharge` "Refund after payout" for `seller_payout` (unique per case) is taken from their next payouts, the payout status is left as it is (not `held`), and the seller and admins are told. If a "sending" batch then fails, the order isn't paid again (it's refunded), so that charge should be waived by hand (admins are alerted). — *Refunds after payout used to leave us out of pocket with nothing recovered.*
 
 - **Case video: one per case, mp4/mov ≤ 50 MB ≤ 60 s, duration read from the MP4 `mvhd` header server-side.**
 - **Seller side of cases lives in `buyer/case.service.ts`; seller acceptance reuses the team's `applyDecision`.** Sellers have 48 h to reply and get one second review.

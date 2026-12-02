@@ -2262,6 +2262,67 @@ const testAdminCancelWithBids = async () => {
   assert(now.status === 'cancelled', 'A cancel without bids waited for approval');
 };
 
+/**
+ * Cases (owner's rule): a buyer reports a problem within 48 hours of delivery and not after
+ * confirming; a refund that lands after the seller was paid becomes one charge on their payouts.
+ */
+const testCaseWindowAndClawback = async () => {
+  const caseService = await import('../services/buyer/case.service');
+  const seller = await createPayableSeller(19701);
+  const admin = await createUser('admin', 19702, 0);
+
+  // Delivered 49 hours ago, not confirmed: too late.
+  const late = await createReadyOrder(seller, 19711, 40000, 'pending');
+  await prisma.orderEvent.deleteMany({ where: { orderId: late.id, kind: 'fulfillment', status: 'delivered' } });
+  await prisma.orderEvent.create({
+    data: { orderId: late.id, kind: 'fulfillment', status: 'delivered', createdAt: new Date(Date.now() - 49 * 3600_000) },
+  });
+  let lateRefused = false;
+  try {
+    await orderService.createDispute(late.id, late.buyerId, 'item_not_as_described', 'Screen has a crack the listing did not show.');
+  } catch (e) {
+    lateRefused = e instanceof orderService.CaseWindowError;
+  }
+  assert(lateRefused, 'A case was opened after the 48-hour window');
+
+  // Confirmed already: refused.
+  const confirmed = await createReadyOrder(seller, 19721, 40000);
+  let confirmedRefused = false;
+  try {
+    await orderService.createDispute(confirmed.id, confirmed.buyerId, 'item_not_as_described', 'Battery drains in an hour after confirming.');
+  } catch (e) {
+    confirmedRefused = e instanceof orderService.CaseWindowError;
+  }
+  assert(confirmedRefused, 'A case was opened after the buyer confirmed');
+
+  // Within the window: opens and holds the payout.
+  const fresh = await createReadyOrder(seller, 19731, 40000, 'pending');
+  const opened = await orderService.createDispute(fresh.id, fresh.buyerId, 'item_not_as_described', 'Face ID does not work at all.');
+  assert((opened as any)?.id, 'A case within the window was refused');
+  assert((await orderRow(fresh.id)).payoutStatus === 'held', 'An open case did not hold the payout');
+
+  // Refund after the seller was paid: one charge, payout stays paid.
+  const paid = await createReadyOrder(seller, 19741, 40000);
+  const dispute = await prisma.dispute.create({
+    data: { orderId: paid.id, raisedBy: paid.buyerId, disputeType: 'item_not_as_described', description: 'Clawback E2E case', status: 'open' },
+  });
+  await prisma.order.update({
+    where: { id: paid.id },
+    data: { payoutStatus: 'paid', payoutPaidAt: new Date(), payoutReference: 'MANUAL-E2E' },
+  });
+  await caseService.decide(admin.id, dispute.id, 'refund', 'The hub found the screen was replaced.');
+  await caseService.startReturn(paid.buyerId, dispute.id, 'dropoff');
+  await caseService.markReturnReceived(dispute.id);
+  await caseService.markReturnReceived(dispute.id);
+  const charges = await prisma.sellerCharge.findMany({ where: { disputeId: dispute.id } });
+  assert(
+    charges.length === 1 && charges[0].status === 'pending' && Number(charges[0].amount) === 40000,
+    `Refund after payout did not make exactly one 40,000 charge (${charges.length})`
+  );
+  const after = await orderRow(paid.id);
+  assert(after.paymentStatus === 'refunded' && after.payoutStatus === 'paid', 'Refund after payout hid that the seller was paid');
+};
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -2293,6 +2354,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Chargebacks: held while open, then settled by what we can prove; failed refunds recorded once', testChargebackAndRefundEvents],
   ['Admin refund of a card payment goes back to the card, once', testAdminRefundGoesBackToCard],
   ['Admin cancel with bids: second admin approves, holds released, strike applied', testAdminCancelWithBids],
+  ['Cases: 48-hour window after delivery; refund after payout becomes one seller charge', testCaseWindowAndClawback],
 ];
 
 const run = async () => {

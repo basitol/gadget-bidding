@@ -1329,6 +1329,14 @@ export const confirmDelivery = async (
   return updated;
 };
 
+/** A buyer's case outside the window (the controller answers 409 with this message). */
+export class CaseWindowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CaseWindowError';
+  }
+}
+
 export const createDispute = async (
   orderId: string,
   userId: string,
@@ -1360,6 +1368,30 @@ export const createDispute = async (
 
     if (!['paid', 'completed'].includes(order.paymentStatus || '')) {
       throw new Error('Only paid orders can be disputed');
+    }
+
+    // The buyer reports a problem within the confirm window (owner's rule, 2026-12-02): up to
+    // CONFIRM_WINDOW_HOURS after delivery, and not after they confirmed it was all good. After that
+    // the seller is paid; support still helps.
+    if (order.buyerId === userId && order.fulfillmentStatus === 'delivered') {
+      const delivered = await tx.orderEvent.findFirst({
+        where: { orderId, kind: 'fulfillment', status: 'delivered' },
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      });
+      // No event (older rows): the last update stands in, which only ever gives the buyer more time.
+      const deliveredAt = delivered?.createdAt ?? order.updatedAt;
+      const closesAt = deliveredAt ? deliveredAt.getTime() + CONFIRM_WINDOW_HOURS * HOUR : null;
+      if (closesAt !== null && Date.now() > closesAt) {
+        throw new CaseWindowError(
+          `Problems can be reported within ${CONFIRM_WINDOW_HOURS} hours of delivery, and that time has passed. Contact support and we'll help.`
+        );
+      }
+      if (order.buyerConfirmedAt) {
+        throw new CaseWindowError(
+          "You confirmed this order was all good, so the seller has been paid. Contact support if something's wrong."
+        );
+      }
     }
 
     const dispute = await tx.dispute.create({
