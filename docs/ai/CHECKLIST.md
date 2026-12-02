@@ -14,11 +14,11 @@ Run from the repo root.
   ```bash
   pnpm --filter @gadget-bidding/backend lint
   ```
-- [ ] **Backend unit tests** (jest; 157 tests in ~10 s; no database, Redis or network):
+- [ ] **Backend unit tests** (jest; 220 tests in ~12 s; no database, Redis or network):
   ```bash
   pnpm --filter @gadget-bidding/backend test
   ```
-  Tests sit next to the code as `packages/backend/src/**/*.test.ts` (left out of `tsc` builds; ts-jest type-checks them). They never read `.env`, every key is a dummy, and any HTTP call a test didn't mock throws (`packages/backend/jest/setup-env.js`). Pure rules only: `placeBid` rules and lock order, kobo conversions and webhook signatures, idempotency request hashing, the 6 pm schedule and payout pause, payout references and blocks, platform fee bands, Google/Apple token checks and the shared sign-in gate (password vs social parity, 2-step challenge). Anything that needs Postgres goes in the harness below. `pnpm test` fails if no tests are found.
+  Tests sit next to the code as `packages/backend/src/**/*.test.ts` (left out of `tsc` builds; ts-jest type-checks them). They never read `.env`, every key is a dummy, and any HTTP call a test didn't mock throws (`packages/backend/jest/setup-env.js`). Pure rules only: `placeBid` rules and lock order, kobo conversions and webhook signatures, idempotency request hashing, the 6 pm schedule and payout pause, payout references and blocks, platform fee bands, Google/Apple token checks and the shared sign-in gate (password vs social parity, 2-step challenge), the 5-guess limit on every code and "Confirm it's you" on every sensitive change (`authCodes.test.ts`). Anything that needs Postgres goes in the harness below. `pnpm test` fails if no tests are found.
 - [ ] **Diff review:** `git diff --stat` touches only files the task needed. No stray edits to generated files, lockfile, `.env`, or someone else's in-progress work.
 - [ ] **No secrets** in the diff (keys, passwords, QA credentials, real phone numbers/emails).
 - [ ] **[CONSTRAINTS.md](CONSTRAINTS.md)** — nothing on the blacklist was touched.
@@ -29,6 +29,10 @@ createdb gadget_bidding_payment_e2e
 ```
 ```bash
 cd packages/backend && PAYMENT_E2E_DATABASE_URL="postgresql://localhost:5432/gadget_bidding_payment_e2e" pnpm test:payments:e2e
+```
+Auth codes against Postgres (run for any change to code checks, `codeAttempts.ts` or `reauth.service.ts`; throwaway DB only, nothing is sent): parallel guesses get at most 5 compares and the code is dead after.
+```bash
+cd packages/backend && export DATABASE_URL="postgresql://$(whoami)@localhost:5432/gadget_bidding_payment_e2e" RESEND_API_KEY= TERMII_API_KEY= EXPO_ACCESS_TOKEN= PUSH_NOTIFICATIONS_DISABLED=true REDIS_URL= && pnpm exec prisma migrate deploy && pnpm exec ts-node --transpile-only src/scripts/code-attempts-e2e.ts
 ```
 Everything else is checked by running it (§3–§5).
 
