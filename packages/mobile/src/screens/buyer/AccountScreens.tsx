@@ -30,6 +30,7 @@ import {
   Chip,
 } from '../../components/glass';
 import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
+import { LinkedSignIns } from '../../components/auth/LinkedSignIns';
 import { fonts } from '../../constants';
 import { authService, meService, SavedCard, SavedSearch } from '../../services';
 import type { AlertCondition, PersonalProfile } from '../../services/me.service';
@@ -953,6 +954,8 @@ export const SecurityScreen: React.FC<{ navigation: any }> = ({ navigation }) =>
         <Text style={styles.help}>
           Google and Apple sign-in are already protected by your Google or Apple account.
         </Text>
+
+        <LinkedSignIns confirm={confirm} />
       </ScrollView>
 
       {sheet}
