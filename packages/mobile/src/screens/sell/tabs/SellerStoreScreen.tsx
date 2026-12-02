@@ -53,11 +53,14 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
   const loaded = useRef(false);
 
   const load = useCallback(async () => {
-    // The 2-step row only needs a word; it stays plain if this fails.
-    authService
-      .getTwoFactor()
-      .then(setTwoStep)
-      .catch(() => undefined);
+    // The 2-step row only needs a word; it stays plain if this fails. Staff can't open the owner's
+    // 2-step (the server refuses and audits it), so don't ask.
+    if (!staff) {
+      authService
+        .getTwoFactor()
+        .then(setTwoStep)
+        .catch(() => undefined);
+    }
     try {
       setS(await sellerStoreService.overview());
       loaded.current = true;
@@ -65,7 +68,7 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
       // Once loaded, keep what's shown; the first time, say so (rows fall back to plain subtitles).
       if (!loaded.current) useToastStore.getState().show(e instanceof Error ? e.message : "Couldn't load your store", 'error');
     }
-  }, []);
+  }, [staff]);
 
   useFocusEffect(
     useCallback(() => {
@@ -224,8 +227,9 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
           <MenuRow
             icon="shield-checkmark-outline"
             title="2-step sign-in"
-            subtitle={twoStepLine(twoStep)}
+            subtitle={staff ? OWNER_ONLY : twoStepLine(twoStep)}
             onPress={() => navigation.navigate('TwoStep')}
+            disabled={staff}
           />
           <MenuRow
             icon="notifications-outline"
