@@ -16,6 +16,19 @@ export interface TwoFactorStatus {
   sms_phone_hint: string | null;
 }
 
+/** GET /auth/reauth: what "Confirm it's you" asks for. */
+export interface ReauthOptions {
+  two_factor_method: TwoFactorMethod | null;
+  /** May use an emailed code instead of the password (accounts made with Google or Apple). */
+  email_code: boolean;
+  email_hint: string | null;
+}
+
+/** POST /auth/reauth: the token, or the code that's due next. */
+export type ReauthStep =
+  | { reauth_token: string; expires_in: number; code_required?: undefined }
+  | { code_required: true; reauth_id: string; method: TwoFactorMethod; email_hint?: string; phone_hint?: string };
+
 /** The signed-in user as the server returns it, with the 2-step fields. */
 export type UserWithTwoFactor = User & { two_factor_enabled?: boolean; two_factor_method?: TwoFactorMethod | null };
 
@@ -170,20 +183,41 @@ class AuthService {
     }
   }
 
-  /** A new authenticator key; nothing changes until a code from the app confirms it. */
-  async setupAuthenticator(): Promise<{ secret: string; otpauth_uri: string }> {
+  /* ---------- Confirm it's you (before a sensitive change) ---------- */
+
+  async reauthOptions(): Promise<ReauthOptions> {
     try {
-      const response = await api.post('/auth/2fa/setup', { method: 'totp' });
+      const response = await api.get('/auth/reauth');
       return response.data.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));
     }
   }
 
-  /** Texts a 6-digit code to the business phone. */
-  async sendTwoFactorSetupCode(): Promise<{ verification_id: string; phone_hint: string }> {
+  /** { password } | { email_code: true } | { reauth_id, code } */
+  async reauth(body: { password: string } | { email_code: true } | { reauth_id: string; code: string }): Promise<ReauthStep> {
     try {
-      const response = await api.post('/auth/2fa/setup', { method: 'sms' });
+      const response = await api.post('/auth/reauth', body);
+      return response.data.data;
+    } catch (error) {
+      throw new Error(getErrorMessage(error));
+    }
+  }
+
+  /** A new authenticator key; nothing changes until a code from the app confirms it. Needs "Confirm it's you". */
+  async setupAuthenticator(reauthToken: string): Promise<{ secret: string; otpauth_uri: string }> {
+    try {
+      const response = await api.post('/auth/2fa/setup', { method: 'totp', reauth_token: reauthToken });
+      return response.data.data;
+    } catch (error) {
+      throw new Error(getErrorMessage(error));
+    }
+  }
+
+  /** Texts a 6-digit code to the business phone. Needs "Confirm it's you". */
+  async sendTwoFactorSetupCode(reauthToken: string): Promise<{ verification_id: string; phone_hint: string }> {
+    try {
+      const response = await api.post('/auth/2fa/setup', { method: 'sms', reauth_token: reauthToken });
       return response.data.data;
     } catch (error) {
       throw new Error(getErrorMessage(error));

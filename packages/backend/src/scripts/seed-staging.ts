@@ -1,8 +1,30 @@
+/**
+ * Staging/test baseline: one admin (Super admin), one approved seller, one buyer, core categories,
+ * the buyer's default address and one low-price demo auction. Idempotent: an account is found by its email
+ * or its phone and updated (an older seed's +234 phone is replaced by the +999 one).
+ *
+ * This repo is public, so nothing here has a usable default:
+ * - every password comes from env (STAGING_SEED_{ADMIN,SELLER,BUYER}_PASSWORD) and is never printed;
+ * - phones must be +999 numbers (no country has that code, so a live SMS key can't reach a stranger);
+ * - emails must be reserved test addresses (@example.com or @gadgetbid.test), which receive nothing,
+ *   OR tagged copies of one inbox you own: STAGING_SEED_OWN_INBOX=you@gmail.com makes the accounts
+ *   you+admin@gmail.com, you+seller@gmail.com and you+buyer@gmail.com. Gmail (and Outlook, iCloud, Fastmail)
+ *   deliver "you+anything@" to "you@", so emailed codes (password reset, 2-step) reach you. Any other
+ *   address is refused, so nobody else's inbox gets mail.
+ *
+ *   cd packages/backend
+ *   STAGING_SEED_CONFIRM=seed-gadgetbid-staging \
+ *   STAGING_SEED_ADMIN_PASSWORD=… STAGING_SEED_SELLER_PASSWORD=… STAGING_SEED_BUYER_PASSWORD=… \
+ *   pnpm seed:staging
+ */
 import 'dotenv/config';
 import prisma, { disconnectDatabase } from '../config/prisma';
 import { hashPassword } from '../utils/password';
 
+type SeedKey = 'ADMIN' | 'SELLER' | 'BUYER';
+
 type SeedUserConfig = {
+  key: SeedKey;
   phoneNumber: string;
   email: string;
   fullName: string;
@@ -11,19 +33,43 @@ type SeedUserConfig = {
   walletBalance: number;
 };
 
-const normalizePhone = (value: string) => {
-  const trimmed = value.trim();
-  if (trimmed.startsWith('+')) return trimmed;
+// No country uses +999, so these numbers can't belong to a real person.
+const TEST_PHONE = /^\+999\d{7,12}$/;
+const TEST_EMAIL = /^[^@\s]+@(example\.com|gadgetbid\.test)$/i;
 
-  const digits = trimmed.replace(/\D/g, '');
-  if (digits.startsWith('0') && digits.length === 11) {
-    return `+234${digits.slice(1)}`;
+type OwnInbox = { local: string; domain: string };
+const escapeRegExp = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** STAGING_SEED_OWN_INBOX: one plain address the person running the seed owns, e.g. you@gmail.com. */
+const ownInboxFromEnv = (): OwnInbox | null => {
+  const raw = process.env.STAGING_SEED_OWN_INBOX?.trim();
+  if (!raw) return null;
+  const match = /^([^@\s+]+)@([^@\s]+\.[^@\s]+)$/.exec(raw);
+  if (!match) {
+    throw new Error(
+      'STAGING_SEED_OWN_INBOX must be one plain address you own, like you@gmail.com (no "+")'
+    );
   }
-  if (digits.startsWith('234')) {
-    return `+${digits}`;
-  }
-  return `+${digits}`;
+  return { local: match[1].toLowerCase(), domain: match[2].toLowerCase() };
 };
+
+/** A reserved test address, or the own inbox itself / a "+tag" copy of it. Nothing else. */
+const allowedEmail = (email: string, inbox: OwnInbox | null) =>
+  TEST_EMAIL.test(email) ||
+  (!!inbox &&
+    new RegExp(
+      `^${escapeRegExp(inbox.local)}(\\+[a-z0-9._-]+)?@${escapeRegExp(inbox.domain)}$`,
+      'i'
+    ).test(email));
+// Stricter than the app's sign-up rule: these accounts sit on reachable servers, one of them an admin.
+const STRONG_PASSWORD = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{10,}$/;
+// The old defaults were published in this repo: never accept them.
+const PUBLISHED_PASSWORDS = new Set([
+  'AdminTest123!',
+  'SellerTest123!',
+  'BuyerTest123!',
+]);
 
 const numberFromEnv = (name: string, fallback: number) => {
   const value = process.env[name];
@@ -49,38 +95,98 @@ const requireSeedConfirmation = () => {
   }
 };
 
-const users: SeedUserConfig[] = [
-  {
-    phoneNumber: normalizePhone(
-      process.env.STAGING_SEED_ADMIN_PHONE || '+2348010000001'
+const seedUserFromEnv = (
+  key: SeedKey,
+  role: SeedUserConfig['role'],
+  defaults: { phone: string; email: string; name: string; wallet: number },
+  inbox: OwnInbox | null
+): SeedUserConfig => {
+  const env = (field: string) =>
+    process.env[`STAGING_SEED_${key}_${field}`]?.trim();
+
+  const phoneNumber = env('PHONE') || defaults.phone;
+  if (!TEST_PHONE.test(phoneNumber)) {
+    throw new Error(
+      `STAGING_SEED_${key}_PHONE must be a +999 test number (e.g. ${defaults.phone}), never a real one`
+    );
+  }
+  const defaultEmail = inbox
+    ? `${inbox.local}+${key.toLowerCase()}@${inbox.domain}`
+    : defaults.email;
+  const email = (env('EMAIL') || defaultEmail).toLowerCase();
+  if (!allowedEmail(email, inbox)) {
+    throw new Error(
+      inbox
+        ? `STAGING_SEED_${key}_EMAIL must be ${inbox.local}+something@${inbox.domain} (your own inbox) or end in @example.com / @gadgetbid.test`
+        : `STAGING_SEED_${key}_EMAIL must end in @example.com or @gadgetbid.test (or set STAGING_SEED_OWN_INBOX to use your own inbox)`
+    );
+  }
+  const password = process.env[`STAGING_SEED_${key}_PASSWORD`];
+  if (!password) {
+    throw new Error(
+      `STAGING_SEED_${key}_PASSWORD is required (no default: this repo is public)`
+    );
+  }
+  if (PUBLISHED_PASSWORDS.has(password)) {
+    throw new Error(
+      `STAGING_SEED_${key}_PASSWORD is a password published in this repo. Pick a new one.`
+    );
+  }
+  if (!STRONG_PASSWORD.test(password)) {
+    throw new Error(
+      `STAGING_SEED_${key}_PASSWORD needs at least 10 characters with upper case, lower case and a number`
+    );
+  }
+
+  return {
+    key,
+    phoneNumber,
+    email,
+    fullName: env('NAME') || defaults.name,
+    password,
+    role,
+    walletBalance: numberFromEnv(`STAGING_SEED_${key}_WALLET`, defaults.wallet),
+  };
+};
+
+const seedUsersFromEnv = (): SeedUserConfig[] => {
+  const inbox = ownInboxFromEnv();
+  return [
+    seedUserFromEnv(
+      'ADMIN',
+      'admin',
+      {
+        phone: '+999000000001',
+        email: 'admin@gadgetbid.test',
+        name: 'Gadgets Bidding Admin',
+        wallet: 0,
+      },
+      inbox
     ),
-    email: process.env.STAGING_SEED_ADMIN_EMAIL || 'admin@gadgetbid.test',
-    fullName: process.env.STAGING_SEED_ADMIN_NAME || 'Gadgets Bidding Admin',
-    password: process.env.STAGING_SEED_ADMIN_PASSWORD || 'AdminTest123!',
-    role: 'admin',
-    walletBalance: numberFromEnv('STAGING_SEED_ADMIN_WALLET', 0),
-  },
-  {
-    phoneNumber: normalizePhone(
-      process.env.STAGING_SEED_SELLER_PHONE || '+2348020000002'
+    seedUserFromEnv(
+      'SELLER',
+      'seller',
+      {
+        phone: '+999000000002',
+        email: 'seller@gadgetbid.test',
+        name: 'Gadgets Bidding Test Seller',
+        wallet: 0,
+      },
+      inbox
     ),
-    email: process.env.STAGING_SEED_SELLER_EMAIL || 'seller@gadgetbid.test',
-    fullName: process.env.STAGING_SEED_SELLER_NAME || 'Gadgets Bidding Test Seller',
-    password: process.env.STAGING_SEED_SELLER_PASSWORD || 'SellerTest123!',
-    role: 'seller',
-    walletBalance: numberFromEnv('STAGING_SEED_SELLER_WALLET', 0),
-  },
-  {
-    phoneNumber: normalizePhone(
-      process.env.STAGING_SEED_BUYER_PHONE || '+2348030000003'
+    seedUserFromEnv(
+      'BUYER',
+      'bidder',
+      {
+        phone: '+999000000003',
+        email: 'buyer@gadgetbid.test',
+        name: 'Gadgets Bidding Test Buyer',
+        wallet: 10000,
+      },
+      inbox
     ),
-    email: process.env.STAGING_SEED_BUYER_EMAIL || 'buyer@gadgetbid.test',
-    fullName: process.env.STAGING_SEED_BUYER_NAME || 'Gadgets Bidding Test Buyer',
-    password: process.env.STAGING_SEED_BUYER_PASSWORD || 'BuyerTest123!',
-    role: 'bidder',
-    walletBalance: numberFromEnv('STAGING_SEED_BUYER_WALLET', 10000),
-  },
-];
+  ];
+};
 
 const categories = [
   {
@@ -120,10 +226,38 @@ const categories = [
   },
 ];
 
-const upsertSeedUser = async (config: SeedUserConfig) => {
+const upsertSeedUser = async (
+  config: SeedUserConfig,
+  superAdminRoleId: string
+) => {
   const passwordHash = await hashPassword(config.password);
+  const now = new Date();
+  // Admins need a team role (Settings › Team) to open any admin page; sellers need KYB approved.
+  const roleFields = {
+    adminRoleId: config.role === 'admin' ? superAdminRoleId : null,
+    ...(config.role === 'seller'
+      ? {
+          sellerKybStatus: 'approved',
+          sellerKybSubmittedAt: now,
+          sellerKybReviewedAt: now,
+        }
+      : {}),
+  };
+  // The same seed account may come back with a new email (own inbox switched on/off) or a new phone
+  // (older +234 seed), so find it by either.
+  const matches = await prisma.user.findMany({
+    where: {
+      OR: [{ email: config.email }, { phoneNumber: config.phoneNumber }],
+    },
+    select: { id: true },
+  });
+  if (matches.length > 1) {
+    throw new Error(
+      `${config.email} and ${config.phoneNumber} belong to two different accounts. Change STAGING_SEED_${config.key}_PHONE or _EMAIL.`
+    );
+  }
   const user = await prisma.user.upsert({
-    where: { phoneNumber: config.phoneNumber },
+    where: { id: matches[0]?.id ?? '00000000-0000-0000-0000-000000000000' },
     create: {
       phoneNumber: config.phoneNumber,
       email: config.email,
@@ -132,6 +266,7 @@ const upsertSeedUser = async (config: SeedUserConfig) => {
       role: config.role,
       isVerified: true,
       isActive: true,
+      ...roleFields,
       wallet: {
         create: {
           balance: config.walletBalance,
@@ -142,12 +277,14 @@ const upsertSeedUser = async (config: SeedUserConfig) => {
     },
     update: {
       email: config.email,
+      phoneNumber: config.phoneNumber,
       fullName: config.fullName,
       passwordHash,
       role: config.role,
       isVerified: true,
       isActive: true,
-      updatedAt: new Date(),
+      ...roleFields,
+      updatedAt: now,
     },
     include: { wallet: true },
   });
@@ -164,9 +301,32 @@ const upsertSeedUser = async (config: SeedUserConfig) => {
       balance: config.walletBalance,
       currency: 'NGN',
       isLocked: false,
-      updatedAt: new Date(),
+      updatedAt: now,
     },
   });
+
+  if (config.role === 'seller') {
+    const application = {
+      status: 'approved',
+      businessName: 'Gadgets Bidding Test Store',
+      ownerName: config.fullName,
+      plaza: 'Otigba Tech Plaza',
+      shopNumber: 'TEST-1',
+      businessPhone: config.phoneNumber,
+      area: 'Computer Village, Ikeja',
+      categories: ['Phones', 'Audio'],
+      numberCheck: 'matched',
+      rulesAcceptedAt: now,
+      submittedAt: now,
+      decidedAt: now,
+      approvalSeenAt: now,
+    };
+    await prisma.sellerApplication.upsert({
+      where: { userId: user.id },
+      create: { userId: user.id, ...application },
+      update: application,
+    });
+  }
 
   return user;
 };
@@ -181,15 +341,15 @@ const seedCategories = async () => {
   }
 };
 
-const seedBuyerAddress = async (buyerId: string) => {
+const seedBuyerAddress = async (buyer: SeedUserConfig & { id: string }) => {
   const existing = await prisma.userAddress.findFirst({
-    where: { userId: buyerId, isDefault: true },
+    where: { userId: buyer.id, isDefault: true },
   });
 
   const data = {
     label: 'Home',
-    fullName: 'Gadgets Bidding Test Buyer',
-    phoneNumber: '+2348030000003',
+    fullName: buyer.fullName,
+    phoneNumber: buyer.phoneNumber,
     addressLine1: '1 Test Street',
     addressLine2: 'Near Gadgets Bidding staging office',
     city: 'Ikeja',
@@ -204,7 +364,7 @@ const seedBuyerAddress = async (buyerId: string) => {
     return;
   }
 
-  await prisma.userAddress.create({ data: { ...data, userId: buyerId } });
+  await prisma.userAddress.create({ data: { ...data, userId: buyer.id } });
 };
 
 const seedDemoAuction = async (sellerId: string) => {
@@ -284,6 +444,18 @@ const seedDemoAuction = async (sellerId: string) => {
 
 const main = async () => {
   requireSeedConfirmation();
+  // Check every input before writing anything.
+  const users = seedUsersFromEnv();
+
+  const superAdminRole = await prisma.adminRole.findFirst({
+    where: { isSuper: true },
+    select: { id: true },
+  });
+  if (!superAdminRole) {
+    throw new Error(
+      'No Super admin role in this database. Run pnpm db:migrate (the admin team roles migration creates it).'
+    );
+  }
 
   console.log('Seeding Gadgets Bidding staging baseline...');
 
@@ -291,7 +463,7 @@ const main = async () => {
 
   const seededUsers = [];
   for (const config of users) {
-    const user = await upsertSeedUser(config);
+    const user = await upsertSeedUser(config, superAdminRole.id);
     seededUsers.push({ ...config, id: user.id });
   }
 
@@ -299,17 +471,19 @@ const main = async () => {
   const seller = seededUsers.find(user => user.role === 'seller');
   if (!buyer || !seller) throw new Error('Buyer or seller seed user missing');
 
-  await seedBuyerAddress(buyer.id);
+  await seedBuyerAddress(buyer);
 
   let auctionId: string | undefined;
   if (boolFromEnv('STAGING_SEED_CREATE_AUCTION', true)) {
     auctionId = await seedDemoAuction(seller.id);
   }
 
-  console.log('\nSeed complete. Test credentials:');
+  console.log(
+    '\nSeed complete. Test accounts (passwords are the STAGING_SEED_*_PASSWORD values you set):'
+  );
   for (const user of seededUsers) {
     console.log(
-      `- ${user.role}: ${user.phoneNumber} / ${user.password} (${user.fullName})`
+      `- ${user.role}: ${user.email} / ${user.phoneNumber} (${user.fullName})`
     );
   }
   if (auctionId) {
@@ -320,7 +494,7 @@ const main = async () => {
 
 main()
   .catch(error => {
-    console.error(error);
+    console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
   })
   .finally(async () => {

@@ -6,6 +6,7 @@ import { authenticate } from '../middlewares/auth.middleware';
 import {
   authRateLimiter,
   authSessionRateLimiter,
+  codeSendRateLimiter,
   otpRateLimiter,
 } from '../middlewares/security.middleware';
 
@@ -113,7 +114,7 @@ router.post(
  */
 router.post(
   '/resend-otp',
-  otpRateLimiter,
+  codeSendRateLimiter,
   authValidator.validateResendOTP,
   handleValidationErrors,
   authController.resendOTP
@@ -126,7 +127,7 @@ router.post(
  */
 router.post(
   '/signup/email',
-  otpRateLimiter,
+  codeSendRateLimiter,
   authValidator.validateSignupStart,
   handleValidationErrors,
   authController.signupStart
@@ -140,7 +141,7 @@ router.post(
 );
 router.post(
   '/signup/resend',
-  otpRateLimiter,
+  codeSendRateLimiter,
   authValidator.validateSignupResend,
   handleValidationErrors,
   authController.signupResend
@@ -161,7 +162,7 @@ router.get('/username-available', authRateLimiter, authController.usernameAvaila
  */
 router.post(
   '/password/forgot',
-  otpRateLimiter,
+  codeSendRateLimiter,
   authValidator.validatePasswordForgot,
   handleValidationErrors,
   authController.passwordForgot
@@ -175,7 +176,7 @@ router.post(
 );
 router.post(
   '/password/resend',
-  otpRateLimiter,
+  codeSendRateLimiter,
   authValidator.validatePasswordResend,
   handleValidationErrors,
   authController.passwordResend
@@ -194,7 +195,8 @@ router.post(
  *   GET  /2fa            — { enabled, method, email_hint, sms_phone_hint }
  *   POST /2fa/setup      — { method: totp | sms } → { secret, otpauth_uri } | { verification_id, phone_hint }
  *   POST /2fa/confirm    — { method, code, verification_id? } → the updated user
- *   PUT  /2fa            — { enabled, password }: the emailed code on/off (off clears every method)
+ *   PUT  /2fa            — { enabled, reauth_token }: the emailed code on/off (off clears every method)
+ * Setting up, and turning on/off, need a reauth_token from POST /auth/reauth (below).
  */
 router.post(
   '/login/2fa',
@@ -206,7 +208,7 @@ router.post(
 router.get('/2fa', authenticate, authController.getTwoFactor);
 router.post(
   '/2fa/setup',
-  otpRateLimiter,
+  codeSendRateLimiter,
   authenticate,
   authValidator.validateTwoFactorSetup,
   handleValidationErrors,
@@ -221,6 +223,15 @@ router.post(
   authController.confirmTwoFactor
 );
 router.put('/2fa', authRateLimiter, authenticate, authController.setTwoFactor);
+
+/**
+ * "Confirm it's you" before a sensitive change (email/phone change, 2-step changes, backup codes,
+ * deleting the account): the password, then the 2-step code when it's on → a short-lived reauth_token.
+ *   GET  /reauth  — { two_factor_method, email_code, email_hint }
+ *   POST /reauth  — { password } | { email_code: true } | { reauth_id, code }
+ */
+router.get('/reauth', authenticate, authController.reauthOptions);
+router.post('/reauth', authRateLimiter, authenticate, authController.reauth);
 
 /**
  * @route   GET /api/v1/auth/me

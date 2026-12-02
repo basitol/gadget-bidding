@@ -115,6 +115,7 @@ interface Config {
   rateLimitAuthMaxRequests: number;
   rateLimitAuthSessionMaxRequests: number;
   rateLimitOtpMaxRequests: number;
+  rateLimitCodeSendMaxRequests: number;
   rateLimitBidMaxRequests: number;
   rateLimitWalletFundingMaxRequests: number;
   rateLimitWalletWithdrawalMaxRequests: number;
@@ -282,7 +283,11 @@ const config: Config = {
     10
   ),
   rateLimitOtpMaxRequests: parseInt(
-    process.env.RATE_LIMIT_OTP_MAX_REQUESTS || '6',
+    process.env.RATE_LIMIT_OTP_MAX_REQUESTS || '20',
+    10
+  ),
+  rateLimitCodeSendMaxRequests: parseInt(
+    process.env.RATE_LIMIT_CODE_SEND_MAX_REQUESTS || '6',
     10
   ),
   rateLimitBidMaxRequests: parseInt(

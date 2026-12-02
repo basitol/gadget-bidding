@@ -36,7 +36,7 @@ import {
   th,
 } from '@/pages/people/shared';
 import { NotFoundPage } from '@/pages/NotFoundPage';
-import { PermissionList, RiskDialog, RoleChip, RolePicker, TwoStepChip, lastSeen, seenAt } from './shared';
+import { PermissionList, RiskDialog, RoleChip, RolePicker, TwoStepChip, lastSeen, seenAt, useConfirmItsYou } from './shared';
 
 type Tab = 'access' | 'activity' | 'sign-ins';
 type Action = 'suspend' | 'reactivate' | 'remove' | 'sign-out' | 'reset-two-step';
@@ -57,6 +57,7 @@ export function MemberPage() {
   const [tab, setTab] = useState<Tab>('access');
   const [action, setAction] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
+  const { confirm, dialog: confirmDialog } = useConfirmItsYou();
 
   usePageCrumb(member?.name ?? null);
 
@@ -266,10 +267,17 @@ export function MemberPage() {
         busyLabel="Resetting…"
         onCancel={() => setAction(null)}
         onConfirm={async () => {
-          const r = await teamApi.resetTwoStep(member.id);
-          setMember(r.data);
           setAction(null);
-          toast.success(`${first}’s 2-step sign-in is reset`, { description: 'They set it up again next time they sign in.' });
+          // The admin doing it confirms it's them (password and their 2-step code) first.
+          const token = await confirm(`to reset ${first}’s 2-step sign-in`);
+          if (!token) return;
+          try {
+            const r = await teamApi.resetTwoStep(member.id, token);
+            setMember(r.data);
+            toast.success(`${first}’s 2-step sign-in is reset`, { description: 'They set it up again next time they sign in.' });
+          } catch (e) {
+            toast.error('That didn’t go through', { description: errorText(e) });
+          }
         }}
       />
       {action === 'reactivate' ? (
@@ -286,6 +294,7 @@ export function MemberPage() {
           }}
         />
       ) : null}
+      {confirmDialog}
     </div>
   );
 }

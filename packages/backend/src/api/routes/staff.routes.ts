@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { body, param } from 'express-validator';
 import { authenticate } from '../middlewares/auth.middleware';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
-import { authRateLimiter, notificationMutationRateLimiter, otpRateLimiter } from '../middlewares/security.middleware';
+import { authRateLimiter, codeSendRateLimiter, notificationMutationRateLimiter, otpRateLimiter } from '../middlewares/security.middleware';
 import { sendError, sendSuccess } from '../../utils/response';
 import { resendEmailSignup, verifyEmailSignup } from '../../services/auth/auth.service';
 import * as staff from '../../services/seller/staffAccount.service';
@@ -38,7 +38,7 @@ export const staffJoinRoutes: Router = Router();
 
 staffJoinRoutes.post(
   '/join/email',
-  otpRateLimiter,
+  codeSendRateLimiter,
   [body('email').isEmail().withMessage('Check your email address. It looks incomplete.').isLength({ max: 255 })],
   handleValidationErrors,
   run(req => staff.startStaffJoin(String(req.body.email)), 201, 'We sent you a 6-digit code')
@@ -54,7 +54,7 @@ staffJoinRoutes.post(
 
 staffJoinRoutes.post(
   '/join/resend',
-  otpRateLimiter,
+  codeSendRateLimiter,
   [verificationId],
   handleValidationErrors,
   run(req => resendEmailSignup(req.body.verification_id))

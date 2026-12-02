@@ -114,7 +114,10 @@ services:
         value: "20"
       - key: RATE_LIMIT_AUTH_SESSION_MAX_REQUESTS
         value: "120"
+      # Checking a 6-digit code (each code also dies after 5 wrong guesses) / sending one.
       - key: RATE_LIMIT_OTP_MAX_REQUESTS
+        value: "20"
+      - key: RATE_LIMIT_CODE_SEND_MAX_REQUESTS
         value: "6"
       - key: RATE_LIMIT_BID_MAX_REQUESTS
         value: "60"

@@ -12,9 +12,36 @@ _Last updated: 2026-12-01_
 - **iPhone Duo (2026-11-29, in `HEAD`):** screens pad the left/right safe-area insets (status bar sits down the right edge), and the tab-bar pill is placed with a 0-duration native animation. Checked closed, half-open and open. See DECISIONS › Mobile and BUGS › Patterns #8.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261130100000_idempotency_keys`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
+## Just finished: test database on Neon (2026-12-02, owner's call)
+
+- `api.gadgetsbidding.com` (Render, Oregon, free instance) now uses Neon free project `gadgets-bidding-oregon` (`patient-fog-51721101`, branch `main`, `aws-us-west-2`) via the **direct** URL. Checked 2026-12-02: live health ok; the live backend holds its `LISTEN order_updated` connection on Neon. The old Render free database is no longer used (expires on its own).
+- QA accounts seeded on Neon 2026-12-02: `QA_ADMIN_*` (Super admin, 2-step off), `QA_SELLER_*` (approved seller application + KYB), `QA_BUYER_*` (default Lagos address); same emails/passwords as `packages/backend/.env`. Phones `+999000000101..103` (unassigned code: no SMS can reach a real person). Wallets 0. No listings yet. Signed in and opened their pages on a local copy of `main` pointed at Neon (3/3).
+- `src/scripts/seed-staging.ts` fixed 2026-12-02 (uncommitted): no default passwords (required from env, published ones refused), `+999` phones and test emails only, nothing secret printed, admin gets Super admin, seller an approved application. `STAGING_SEED_OWN_INBOX=you@gmail.com` makes the accounts `you+admin@…`/`+seller`/`+buyer` so emailed codes can be tested (any other real address refused). See `docs/testing-readiness.md` §2.
+- Repo side (uncommitted, local tooling only): `neon.ts`, `.neon` (gitignored), `.claude/skills/neon-postgres/`, `skills-lock.json`, root `package.json`/`pnpm-lock.yaml` (`@neon/config`, `@neon/env`). Keep them out of app commits. Root `.env` holds the Neon URLs.
+- New migrations must be applied to Neon by hand (`DATABASE_URL=<direct url> pnpm exec prisma migrate deploy`): Render's pre-deploy command is a paid-instance feature, so don't count on it running on the free instance.
+
 ## In progress (another session)
 
 Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.ts`, admin `lib/hubApi.ts`, `BackofficePage`). Backend hub routes are wired. Check `git status` before editing these files.
+
+## Just finished: 5 guesses per code (uncommitted, 2026-12-01, ROADMAP #21)
+
+- Migration `20261201120000_verification_attempts` (`user_verifications.attempts`, applied to the local dev DB and the E2E DB). `services/auth/codeAttempts.ts` counts each guess in one `UPDATE … WHERE attempts < 5 RETURNING` before a constant-time compare; 5th wrong kills the code. Wired into `verifyOTP`, `verifyEmailSignup` (buyer/seller/staff), password reset (+ stand-in rows for unknown emails), `completeTwoFactorLogin` (email/SMS/app/backup on the challenge: "Sign in again"), `confirmTwoFactorSetup` (SMS row; app via a `two_factor_app_setup` row), `finishContactChange`, `/auth/reauth`. Resend resets the count; legacy `resend-otp` deletes older codes. Mobile Log in closes its code sheet on "Too many wrong codes".
+- Checked: jest 220 (63 new in `services/auth/authCodes.test.ts`); Postgres proof `src/scripts/code-attempts-e2e.ts` 9/9 (3 added on review: `verify-otp` now refuses a reset code and still verifies a sign-up code; 20 claims at once → 5; 12 wrong at once on a reset and an app challenge → 5 counted, right code refused); same over HTTP on a throwaway backend (port 3100, E2E DB, keys blank). Open follow-ups in BUGS › Open (no per-account cap across new codes).
+
+## Just finished: "Confirm it's you" before sensitive changes (uncommitted, 2026-12-01, ROADMAP #22)
+
+- Backend: `services/auth/reauth.service.ts`, `GET|POST /auth/reauth` → 5-min `reauth_token` bound to user + session; required by `POST /me/contact/start`, `PUT /auth/2fa`, `POST /auth/2fa/setup`, `DELETE /me/account`, `POST /admin/me/backup-codes`, `POST /admin/team/:id/reset-two-step`. Google/Apple-linked accounts may use an emailed code instead of the password. `POST /auth/2fa/confirm {backup_codes: true}` returns the first backup codes. Old apps → 400 "Update the app to change this." / "…to delete your account." (admin: "Reload the page…").
+- Mobile: `components/auth/ConfirmItsYou.tsx` (`useConfirmItsYou`: BottomSheet + PasswordField + CodeBoxes + AuthButton, same as Log in's code sheet) used by Personal details and Privacy › Delete my account, Password & security (2-step toggle), Change email or phone, seller 2-step set-up. Admin: `useConfirmItsYou` dialog in `pages/settings/shared.tsx` before set-up / move / new backup codes (My account) and member 2-step reset; invite page confirms with the password just chosen.
+- Checked: jest (each endpoint: old app, wrong password, password without code, password + code, other session/expired; social-only path), runtime on the throwaway backend (old-app refusals, wrong password, token flows, DELETE with JSON body, 5 wrong reauth codes), `pnpm -r type-check`, backend lint, payment E2E 27/27, migrations on a clean DB. Not checked: the app on a device or simulator, the admin pages in a browser.
+
+## Checked on screen: #21 and #22 (2026-12-02, local backend + admin on :5173 + iPhone 17 Pro simulator)
+
+- Admin: authenticator sign-in (5 wrong → "Too many wrong codes. Sign in again.", right code refused after), Settings › My account › Make new backup codes (wrong password refused → password → app code → 8 codes), Team › member › Reset 2-step (password → app code → toast), invite page (password → authenticator set-up → 8 backup codes → dashboard).
+- Mobile (QA buyer, emailed codes only, no SMS): turn 2-step on (password), email change (password → emailed code; 5 wrong → "Request a new one" → new code → continues), delete account (gate opens; closed before deleting), sign-in code sheet (5 wrong → sheet closes, back to the form with "Sign in again"), turn 2-step off (password + emailed code). QA buyer left with 2-step off.
+- Fixed while checking (uncommitted): admin sign-in now goes back to email + password after 5 wrong codes (`LoginPage.tsx`; `POST /auth/login/2fa` now returns `code: TOO_MANY_ATTEMPTS`); mobile Log in code sheet shows a wrong code inside the sheet, not as a toast behind its backdrop (`LoginScreen.tsx`); per-IP code limiter message is plain ("Too many codes tried. Wait 15 minutes, then try again.").
+- Not checked: Google/Apple sign-in on a device (needs real accounts), the seller 2-step set-up screen.
+- Code limits split (owner, 2026-12-02, uncommitted): checking a code 20 per 15 min per network (`RATE_LIMIT_OTP_MAX_REQUESTS`, production max 30), sending one 6 (`RATE_LIMIT_CODE_SEND_MAX_REQUESTS`, max 10). Checked locally: 21st check and 7th send get 429. **Render:** don't set the OTP value above 10 until this code is deployed (the old code refuses to start).
 
 ## Just finished: social sign-in through the 2-step gate (committed, 2026-12-01, ROADMAP #20)
 
@@ -69,7 +96,7 @@ Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.
 
 ## Next up
 
-Open review findings are in BUGS.md › Open and ROADMAP #21–28. #20 is done (above). Auth findings #21–22 touch the same files (`auth.service`, `twoFactor`, `jwt`, `auth.middleware`).
+Open review findings are in BUGS.md › Open and ROADMAP #23–28. #20–22 are done (above; #21–22 uncommitted). ROADMAP #14 (multi-instance) is in progress in another worktree.
 
 ## Gotchas for the next session
 

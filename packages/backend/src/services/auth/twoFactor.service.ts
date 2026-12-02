@@ -14,6 +14,9 @@ import {
   writeTotpStore,
 } from './totp';
 import { forgetTrustedDevices } from './trustedDevices';
+import { makeBackupCodes } from './backupCodes';
+import { TOO_MANY_CODES, TooManyCodeAttemptsError, checkRowCode, claimCodeAttempt } from './codeAttempts';
+import { requireReauth, type ReauthProof } from './reauth.service';
 
 /**
  * Setting up 2-step sign-in with an authenticator app or text messages
@@ -24,11 +27,17 @@ import { forgetTrustedDevices } from './trustedDevices';
  *       confirm with the app's first code → method 'totp'
  * Text: setup → texts a code to the business phone (a user_verifications row,
  *       target "two_factor_setup|<phone>") → confirm → method 'sms', that phone
+ *
+ * Starting a set-up needs a "Confirm it's you" token (ROADMAP #22). Confirming counts each guess
+ * (ROADMAP #21): the app set-up on a "two_factor_app_setup" row with no code, the text on its own row.
  */
 
 export type SetupMethod = Extract<TwoFactorMethod, 'totp' | 'sms'>;
 
 const SETUP_TARGET = 'two_factor_setup|';
+/** Counts guesses at the first authenticator code (the pending secret lives in users.totp_secret). */
+const APP_SETUP_TARGET = 'two_factor_app_setup';
+const TOO_MANY_APP = 'Too many wrong codes. Start again.';
 
 const loadUser = async (userId: string) => {
   const user = await prisma.user.findUnique({
@@ -67,17 +76,31 @@ export const getTwoFactorStatus = async (userId: string) => {
 /** POST /auth/2fa/setup */
 export const startTwoFactorSetup = async (
   userId: string,
-  method: SetupMethod
+  method: SetupMethod,
+  reauth: ReauthProof
 ): Promise<{ secret: string; otpauth_uri: string } | { verification_id: string; phone_hint: string }> => {
+  await requireReauth(userId, reauth);
   const user = await loadUser(userId);
 
   if (method === 'totp') {
     const secret = generateTotpSecret();
     const store = readTotpStore(user.totpSecret);
-    await prisma.user.update({
-      where: { id: userId },
-      data: { totpSecret: writeTotpStore({ ...store, p: secret, pt: Date.now() }) },
-    });
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: userId },
+        data: { totpSecret: writeTotpStore({ ...store, p: secret, pt: Date.now() }) },
+      }),
+      // A fresh 5 guesses for the new key's first code.
+      prisma.userVerification.deleteMany({ where: { userId, target: APP_SETUP_TARGET } }),
+      prisma.userVerification.create({
+        data: {
+          userId,
+          verificationType: 'email',
+          target: APP_SETUP_TARGET,
+          expiresAt: new Date(Date.now() + PENDING_TOTP_MINUTES * 60_000),
+        },
+      }),
+    ]);
     return { secret, otpauth_uri: buildOtpAuthUri(secret, user.email || user.phoneNumber) };
   }
 
@@ -103,11 +126,15 @@ export const startTwoFactorSetup = async (
   return { verification_id: v.id, phone_hint: maskPhone(phone) };
 };
 
-/** POST /auth/2fa/confirm: turns 2-step on with that method and returns the updated user. */
+/**
+ * POST /auth/2fa/confirm: turns 2-step on with that method and returns the updated user.
+ * `backup_codes: true` (app only) also makes the first set of backup codes and returns them once:
+ * the set-up was already confirmed with the password, and the new app's code can't be used twice.
+ */
 export const confirmTwoFactorSetup = async (
   userId: string,
-  data: { method: SetupMethod; code: string; verification_id?: string }
-): Promise<User> => {
+  data: { method: SetupMethod; code: string; verification_id?: string; backup_codes?: boolean }
+): Promise<User & { backup_codes?: string[] }> => {
   const user = await loadUser(userId);
   const was = liveMethod(user);
   let update: {
@@ -121,11 +148,20 @@ export const confirmTwoFactorSetup = async (
 
   if (data.method === 'totp') {
     const store = readTotpStore(user.totpSecret);
-    if (!store.p || !store.pt || Date.now() - store.pt > PENDING_TOTP_MINUTES * 60_000) {
+    const counter = await prisma.userVerification.findFirst({
+      where: { userId, target: APP_SETUP_TARGET },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    if (!store.p || !store.pt || Date.now() - store.pt > PENDING_TOTP_MINUTES * 60_000 || !counter) {
       throw new Error('This set-up has expired. Start again.');
     }
+    // Counted before it's checked: five wrong and they start the set-up again (a new key).
+    const attempt = await claimCodeAttempt(counter.id);
+    if (!attempt) throw new TooManyCodeAttemptsError(TOO_MANY_APP);
     const step = verifyTotp(store.p, data.code);
     if (step === null) {
+      if (attempt.last) throw new TooManyCodeAttemptsError(TOO_MANY_APP);
       throw new Error("That code didn't match. Check your phone's time is set automatically, then try the newest code.");
     }
     update = {
@@ -142,7 +178,7 @@ export const confirmTwoFactorSetup = async (
       : null;
     if (!v?.target) throw new Error('This code has expired. Send a new one.');
     if (!v.expiresAt || isOTPExpired(v.expiresAt)) throw new Error('This code has expired. Send a new one.');
-    if (v.verificationCode !== data.code) throw new Error("That code didn't match. Try again.");
+    if (!(await checkRowCode(v.id, data.code, TOO_MANY_CODES))) throw new Error("That code didn't match. Try again.");
     setupRowId = v.id;
     update = {
       twoFactorEnabled: true,
@@ -163,13 +199,15 @@ export const confirmTwoFactorSetup = async (
       // A second confirm (or a new set-up) got there first.
       const same = await tx.user.count({ where: { id: userId, totpSecret: user.totpSecret } });
       if (!same) throw new Error('This set-up has changed. Start again.');
+      await tx.userVerification.deleteMany({ where: { userId, target: APP_SETUP_TARGET } });
     }
     const row = await tx.user.update({ where: { id: userId }, data: update, select: USER_SELECT });
     // Phones trusted under another method have to pass this one.
     if (was !== update.twoFactorMethod) await forgetTrustedDevices(userId, tx);
-    return row;
+    const codes = data.backup_codes === true && update.twoFactorMethod === 'totp' ? await makeBackupCodes(userId, tx) : null;
+    return { row, codes };
   });
 
   logger.info(`2-step sign-in on (${update.twoFactorMethod}) for user ${userId}`);
-  return toPublicUser(updated);
+  return { ...toPublicUser(updated.row), ...(updated.codes ? { backup_codes: updated.codes } : {}) };
 };

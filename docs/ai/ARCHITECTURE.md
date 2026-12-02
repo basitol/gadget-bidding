@@ -60,7 +60,7 @@ trust proxy (deployed) → helmet → cors → **`/api/v1/webhooks` with `expres
 ### Routes (all under `/api/v1`)
 | Prefix | Purpose |
 | --- | --- |
-| `/auth`, `/auth/seller`, `/auth/staff` | Sign-up (phone OTP, email-first, seller, staff join), login, social, 2-step, refresh, logout, password reset |
+| `/auth`, `/auth/seller`, `/auth/staff` | Sign-up (phone OTP, email-first, seller, staff join), login, social, 2-step, "Confirm it's you" (`/auth/reauth`), refresh, logout, password reset |
 | `/me` | Buyer profile, privacy, watchlist, auto-bids, saved searches, cards, pay-with-card, ratings, missed payments, contact change, account delete |
 | `/auctions` | Browse, facets, detail (counts views), create/update/cancel/relist, report |
 | `/bids` | Place bid, buy-now, my bids |
@@ -83,6 +83,8 @@ Route files live in `api/routes/*.routes.ts`; mount order in `app.ts` matters (e
 - JWT access (`JWT_SECRET`) + refresh (`JWT_REFRESH_SECRET`, stored in `refresh_tokens`, not rotated on refresh). `utils/jwt.ts`, `services/auth/auth.service.ts`.
 - `authenticate` loads the user on every request (blocks inactive; `ACCOUNT_PAUSED` for paused admins; staff limited to `STAFF_PATHS`). Guards: `authorize`, `sellerOnly`, `requireSellerKyb` (→ `whyCantList`), `adminOnly`, `optionalAuth`.
 - 2-step: email / TOTP / SMS (`twoFactor.service.ts`, `totp.ts`), trusted devices (max 10).
+- Every typed code (sign-up, password reset, 2-step challenge incl. app and backup codes, 2-step set-up, email/phone change, "Confirm it's you") gets 5 guesses: `codeAttempts.ts` counts each guess on its `user_verifications` row (`attempts`) in one `UPDATE … WHERE attempts < 5 RETURNING` before comparing.
+- Sensitive changes (email/phone change, 2-step on/off/set-up, backup codes, member 2-step reset, account delete) need a `reauth_token` from `POST /auth/reauth` (password, plus the 2-step code when on; Google/Apple accounts may use an emailed code instead): `reauth.service.ts` `requireReauth`. Tokens are `user_verifications` rows, 5 min, bound to the user and session (`sid`).
 - Social: Google (tokeninfo vs `GOOGLE_CLIENT_IDS`), Apple (JWKS vs `APPLE_CLIENT_IDS`); either list unset → that provider is refused. Then the same gate as password sign-in (incl. 2-step).
 - Admin: same login; one role each (`admin_roles`, Settings › Roles & permissions). `adminOnly` checks the route's area (`services/admin/permissions.ts`), audits every mutation and refusal, and rate-limits. Team, invites, roles, My account: `services/admin/team.service.ts`, routes `adminTeam.routes.ts` (`/admin/me|team|roles|approvals`) and `/auth/team-invite/:token`. `pnpm create-admin` makes a Super admin; everyone else is invited.
 
@@ -114,7 +116,7 @@ Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone 
 
 | Domain | Models |
 | --- | --- |
-| Users & auth | User, SocialAccount, RefreshToken, UserVerification, TrustedDevice, UserAddress, PushToken |
+| Users & auth | User, SocialAccount, RefreshToken, UserVerification (codes, challenges, reauth tokens; `attempts` counts guesses), TrustedDevice, UserAddress, PushToken |
 | Listings & auctions | GadgetCategory, Gadget, DeviceModel, Auction, Bid, AutoBid, Watch, SavedSearch, AuctionViewDay, ListingReport |
 | Wallet | Wallet, WalletTransaction (ledger), BidHold, PaymentTransaction, SavedCard, IdempotencyKey (money POST retries, 24 h) |
 | Orders & payouts | Order, OrderEvent (trigger-written), MissedPayment, SellerPayout, SellerCharge, Rating |

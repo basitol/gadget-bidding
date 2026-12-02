@@ -28,7 +28,7 @@ Where real values live: local `.env` files (gitignored), Render dashboard (backe
 ### Database and Redis
 | Variable | Meaning |
 | --- | --- |
-| `DATABASE_URL` | Postgres connection string. **The** source of truth for Prisma and the pg pool. |
+| `DATABASE_URL` | Postgres connection string. **The** source of truth for Prisma and the pg pool. On Neon use the **direct** URL (`DATABASE_URL_UNPOOLED`, no `-pooler` in the host): `LISTEN` and session advisory locks break behind the pooler. |
 | `DB_POOL_MAX` | Most connections the app's one pg pool opens (Prisma and raw SQL share it; `config/database.ts`). Default 20. Each backend instance also holds 1 LISTEN connection, so keep instances × (pool + 1) well under Postgres `max_connections`. Local `.env` files made before 2026-11-30 say 10: fine for dev, or raise it to 20. |
 | `DB_POOL_ACQUIRE_TIMEOUT_MS` | How long a query or transaction waits for a free pool connection before failing with "timeout exceeded when trying to connect" (ms). Default 5000. Prisma's interactive-transaction `maxWait` is this + 1 s, so the pool, not Prisma, decides. |
 | `DB_POOL_MIN` | Idle connections the pool keeps instead of closing after 30 s idle. Default 2. |
@@ -82,7 +82,7 @@ Where real values live: local `.env` files (gitignored), Render dashboard (backe
 | `DEVICE_LOOKUP_PROVIDER` (`DEVICE_LOOKUP_API_KEY`) | Serial/IMEI spec lookup: `none` (default) or `mock` (ignored when deployed). |
 
 ### Rate limits
-`RATE_LIMIT_WINDOW_MS` plus `RATE_LIMIT_*_MAX_REQUESTS` for: global, read, write, auth, auth-session, OTP, bid, wallet funding, wallet withdrawal, payment verification, support message, notification mutation, admin mutation. Production refuses dangerously high values.
+`RATE_LIMIT_WINDOW_MS` plus `RATE_LIMIT_*_MAX_REQUESTS` for: global, read, write, auth, auth-session, OTP (checking a code: 20, production max 30), code send (sign-up, resend, forgot password, contact change: 6, production max 10), bid, wallet funding, wallet withdrawal, payment verification, support message, notification mutation, admin mutation. Production refuses dangerously high values.
 
 ### App release
 | Variable | Meaning |
@@ -93,7 +93,7 @@ Where real values live: local `.env` files (gitignored), Render dashboard (backe
 | `APP_WHATS_NEW` | "What's new" lines, `|`-separated. |
 
 ### Scripts only (not read by the server)
-- `STAGING_SEED_*` — `pnpm seed:staging` (requires `STAGING_SEED_CONFIRM=seed-gadgetbid-staging`). See `docs/testing-readiness.md`.
+- `STAGING_SEED_*` — `pnpm seed:staging` (requires `STAGING_SEED_CONFIRM=seed-gadgetbid-staging` and `STAGING_SEED_{ADMIN,SELLER,BUYER}_PASSWORD`, no defaults; phones must be `+999…`, emails `@example.com`/`@gadgetbid.test`, or `+tag` copies of `STAGING_SEED_OWN_INBOX`, one inbox the person seeding owns). See `docs/testing-readiness.md`.
 - `ADMIN_SMOKE_*` — `pnpm smoke:admin`.
 - `PAYSTACK_REPLAY_DRY_RUN`, `PAYSTACK_REPLAY_ALLOW_PRODUCTION` — webhook replay script.
 - `TEST_DATABASE_URL`, `RESTORE_DATABASE_URL`, `BACKUP_DIR`, `BACKUP_FILE` — DB validate/backup/restore scripts.

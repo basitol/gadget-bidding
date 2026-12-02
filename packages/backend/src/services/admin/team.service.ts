@@ -20,6 +20,7 @@ import { buildTeamInviteEmail, sendBuiltEmail } from '../notification/email.serv
 import { issueTokensForUser, pauseDetailsFor, toE164Phone, toPublicUser } from '../auth/auth.service';
 import { backupCodesLeft, clearBackupCodes, makeBackupCodes } from '../auth/backupCodes';
 import { forgetTrustedDevices } from '../auth/trustedDevices';
+import { ReauthError, requireReauth } from '../auth/reauth.service';
 import { ClientInfo, describeDevice, toSessionView } from '../auth/sessions';
 import { areasForRequest } from './permissions';
 import { Page, Paged } from './paging';
@@ -49,6 +50,23 @@ const audit = (req: Request, action: string, resourceType: string, resourceId: s
   recordAuditEvent({ req, action, resourceType, resourceId, changes: changes as never }).catch(err =>
     logger.error(`Failed to record ${action}:`, err)
   );
+
+/**
+ * "Confirm it's you" (ROADMAP #22): the body's reauth_token from POST /auth/reauth (password, plus the
+ * 2-step code when it's on). A page from before this check sends none: it's told to reload.
+ */
+const assertConfirmed = async (req: Request) => {
+  try {
+    await requireReauth(
+      req.user!.user_id,
+      { token: (req.body ?? {}).reauth_token, sid: req.user?.sid },
+      'Reload the page to change this.'
+    );
+  } catch (error) {
+    if (error instanceof ReauthError) throw new TeamError(error.message, 400, error.code);
+    throw error;
+  }
+};
 
 /* ---------------- Roles ---------------- */
 
@@ -585,8 +603,12 @@ export const signOutEverywhere = async (req: Request, id: string) => {
   return { signed_out: count };
 };
 
-/** Turn their 2-step off (lost phone): they set it up again; money pages close until they do. */
+/**
+ * Turn their 2-step off (lost phone): they set it up again; money pages close until they do.
+ * The admin doing it confirms it's them first.
+ */
 export const resetTwoStep = async (req: Request, id: string) => {
+  await assertConfirmed(req);
   const actor = actorOf(req);
   const target = await loadMember(id);
   await assertCanActOn(actor, target, 'reset 2-step sign-in for');
@@ -900,15 +922,16 @@ export const signOutOtherDevices = async (req: Request) => {
   return { signed_out: count };
 };
 
-/** New backup codes (the old ones stop working). Needs the password and 2-step on. */
-export const newBackupCodes = async (req: Request, password: unknown) => {
+/**
+ * New backup codes (the old ones stop working). Needs 2-step on and "Confirm it's you" (password and
+ * the 2-step code). The first set is made with the authenticator confirm instead (POST /auth/2fa/confirm).
+ */
+export const newBackupCodes = async (req: Request) => {
   const userId = req.user!.user_id;
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true, twoFactorEnabled: true } });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { twoFactorEnabled: true } });
   if (!user) throw new TeamError('Account not found', 404);
   if (!user.twoFactorEnabled) throw new TeamError('Turn on 2-step sign-in first.');
-  if (typeof password !== 'string' || !(await comparePassword(password, user.passwordHash))) {
-    throw new TeamError('That password didn’t match. Try again.');
-  }
+  await assertConfirmed(req);
   const codes = await makeBackupCodes(userId);
   await audit(req, 'backup_codes_made', 'user', userId, { count: codes.length });
   return { codes };

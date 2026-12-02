@@ -15,6 +15,7 @@ import {
 import { useFocusEffect } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { G, GlassScreen, GlassHeader, GlassCard, PrimaryButton, FooterBar } from '../../components/glass';
+import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
 import { fonts } from '../../constants';
 import { authService, meService } from '../../services';
 import type { ContactChange, PersonalProfile } from '../../services/me.service';
@@ -76,6 +77,8 @@ export const ChangeContactScreen: React.FC<{ navigation: any }> = ({ navigation 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resent, setResent] = useState(false);
+  // Password (plus the 2-step code when it's on) before a code goes to the new email or number.
+  const { confirm: confirmItsYou, sheet } = useConfirmItsYou();
 
   useFocusEffect(
     useCallback(() => {
@@ -91,10 +94,12 @@ export const ChangeContactScreen: React.FC<{ navigation: any }> = ({ navigation 
 
   const send = async () => {
     if (!valid || busy) return;
+    const token = await confirmItsYou(kind === 'phone' ? 'to change your phone number' : 'to change your email');
+    if (!token) return;
     setBusy(true);
     setError(null);
     try {
-      setPending(await meService.startContactChange(kind, value.trim()));
+      setPending(await meService.startContactChange(kind, value.trim(), token));
       setCode('');
     } catch (e) {
       setError(errText(e, "We couldn't send a code. Try again."));
@@ -246,6 +251,7 @@ export const ChangeContactScreen: React.FC<{ navigation: any }> = ({ navigation 
           )}
         </FooterBar>
       </KeyboardAvoidingView>
+      {sheet}
     </GlassScreen>
   );
 };

@@ -15,6 +15,7 @@ import {
   PasswordField,
   TextField,
   TextLink,
+  authStyles,
 } from '../../components/auth/GlassAuthKit';
 import { AuthStackParamList } from '../../navigation/AuthNavigator';
 import { fonts } from '../../constants';
@@ -58,6 +59,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
   // 2-step sign-in: password (or Google/Apple) accepted, waiting for the code.
   const [challenge, setChallenge] = useState<TwoFactorChallenge | null>(route.params.challenge ?? null);
   const [code, setCode] = useState('');
+  /** A wrong code is shown inside the code sheet (a toast would sit behind its dimmed backdrop). */
+  const [codeError, setCodeError] = useState<string | null>(null);
 
   // A Google/Apple sign-in on the sign-up screens that needs the code lands here with it.
   const routedChallenge = route.params.challenge;
@@ -122,12 +125,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
 
   const submitCode = async (value = code) => {
     if (!challenge || value.length !== 6) return;
+    setCodeError(null);
     try {
       await completeTwoFactor(challenge.verification_id, value, interfaceType);
       setChallenge(null);
     } catch (err) {
       setCode('');
-      toast(err instanceof Error ? err.message : "That code didn't match. Try again.");
+      const message = err instanceof Error ? err.message : "That code didn't match. Try again.";
+      // Five wrong codes end the challenge: close the sheet so they sign in again for a new one.
+      if (/^Too many wrong codes/.test(message)) {
+        setChallenge(null);
+        toast(message);
+        return;
+      }
+      setCodeError(message);
     }
   };
 
@@ -157,10 +168,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation, route }) =
         : `We emailed a 6-digit code to ${challenge?.email_hint ?? 'your email'}. It works for 10 minutes.`;
 
   const challengeSheet = (
-    <BottomSheet visible={!!challenge} onClose={() => setChallenge(null)}>
+    <BottomSheet
+      visible={!!challenge}
+      onClose={() => {
+        setChallenge(null);
+        setCodeError(null);
+      }}
+    >
       <Text style={styles.codeTitle}>Enter your sign-in code</Text>
       <Text style={styles.codeSub}>{challengeCopy}</Text>
-      <CodeBoxes value={code} onChange={setCode} onComplete={submitCode} />
+      <CodeBoxes
+        value={code}
+        onChange={value => {
+          setCode(value);
+          if (codeError) setCodeError(null);
+        }}
+        onComplete={submitCode}
+        error={!!codeError}
+      />
+      {codeError ? (
+        <Text style={authStyles.error} accessibilityRole="alert">
+          {codeError}
+        </Text>
+      ) : null}
       <View style={styles.codeButton}>
         <AuthButton label="Log in" onPress={() => submitCode()} disabled={code.length !== 6} busy={isLoading && !!challenge} />
       </View>

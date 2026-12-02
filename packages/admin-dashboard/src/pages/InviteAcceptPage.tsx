@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { toast } from 'sonner';
 import { teamPasswordProblem } from '@gadget-bidding/shared';
-import { ApiError, inviteApi, teamApi, twoStepApi, type InviteDetails } from '@/api';
+import { ApiError, inviteApi, reauthApi, twoStepApi, type InviteDetails } from '@/api';
 import { AuthField, AuthHeading, AuthLayout, AuthSubmit, authForm, authInput, authLink } from '@/components/AuthLayout';
 import { Seo } from '@/components/Seo';
 import { PasswordHints, SetupKey } from '@/pages/settings/shared';
@@ -47,8 +47,13 @@ export function InviteAcceptPage() {
 
   useEffect(() => {
     if (step !== 'two-step' || setup) return;
-    twoStepApi
-      .setupApp()
+    // Setting up 2-step needs "Confirm it's you": the password they just chose (2-step is off yet).
+    reauthApi
+      .step({ password })
+      .then(r => {
+        if (r.data.code_required) throw new Error('Sign in again to set up 2-step sign-in.');
+        return twoStepApi.setupApp(r.data.reauth_token);
+      })
       .then(r => setSetup(r.data))
       .catch(e => setError(e.message));
   }, [step, setup]);
@@ -77,9 +82,9 @@ export function InviteAcceptPage() {
     setBusy(true);
     setError('');
     try {
-      await twoStepApi.confirmApp(code.trim());
-      const r = await teamApi.newBackupCodes(password);
-      setCodes(r.data.codes);
+      // The first backup codes come with the confirm (the app's code can't be used twice).
+      const r = await twoStepApi.confirmApp(code.trim(), true);
+      setCodes(r.data?.backup_codes ?? []);
       setStep('codes');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'That code didn’t match. Try the newest one.');

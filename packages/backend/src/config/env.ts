@@ -281,8 +281,11 @@ export function validateEnvironment(): void {
         'RATE_LIMIT_AUTH_SESSION_MAX_REQUESTS is too high for production'
       );
     }
-    if (config.rateLimitOtpMaxRequests > 10) {
+    if (config.rateLimitOtpMaxRequests > 30) {
       errors.push('RATE_LIMIT_OTP_MAX_REQUESTS is too high for production');
+    }
+    if (config.rateLimitCodeSendMaxRequests > 10) {
+      errors.push('RATE_LIMIT_CODE_SEND_MAX_REQUESTS is too high for production');
     }
     if (config.rateLimitBidMaxRequests > 120) {
       errors.push('RATE_LIMIT_BID_MAX_REQUESTS is too high for production');

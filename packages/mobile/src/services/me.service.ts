@@ -191,12 +191,16 @@ export const meService = {
   profile: () => call<PersonalProfile>(api.get('/me/profile')),
   updateProfile: (data: { full_name?: string; username?: string; phone_number?: string; avatar_url?: string | null }) =>
     call<{ user: any; profile: PersonalProfile }>(api.put('/me/profile', data)),
-  /** Refused (with the reason) while an order, dispute, live lead or wallet balance is open. */
-  deleteAccount: () => call<{ deleted: true }>(api.delete('/me/account')),
+  /**
+   * Refused (with the reason) while an order, dispute, live lead or wallet balance is open.
+   * reauthToken: from "Confirm it's you" (useConfirmItsYou).
+   */
+  deleteAccount: (reauthToken: string) =>
+    call<{ deleted: true }>(api.delete('/me/account', { data: { reauth_token: reauthToken } })),
 
-  /** Change email or phone: a code goes to the NEW one. */
-  startContactChange: (kind: 'email' | 'phone', value: string) =>
-    call<ContactChange>(api.post('/me/contact/start', { kind, value })),
+  /** Change email or phone: a code goes to the NEW one. Starting needs "Confirm it's you". */
+  startContactChange: (kind: 'email' | 'phone', value: string, reauthToken: string) =>
+    call<ContactChange>(api.post('/me/contact/start', { kind, value, reauth_token: reauthToken })),
   resendContactCode: (verificationId: string) =>
     call<ContactChange>(api.post('/me/contact/resend', { verification_id: verificationId })),
   verifyContactChange: (verificationId: string, code: string) =>
@@ -255,6 +259,7 @@ export const meService = {
   /** Help › "Was this helpful?" */
   helpFeedback: (article: string, helpful: boolean) => call(api.post('/me/help-feedback', { article, helpful })),
 
-  setTwoFactor: (enabled: boolean, password: string) =>
-    call<{ two_factor_enabled: boolean }>(api.put('/auth/2fa', { enabled, password })),
+  /** The emailed 2-step code on or off; needs "Confirm it's you". */
+  setTwoFactor: (enabled: boolean, reauthToken: string) =>
+    call<{ two_factor_enabled: boolean }>(api.put('/auth/2fa', { enabled, reauth_token: reauthToken })),
 };

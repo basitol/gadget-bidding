@@ -35,6 +35,21 @@ sequenceDiagram
 - Sign-up variants: phone + OTP (legacy), email-first buyer (`/auth/signup/email → verify → complete`), seller (`/auth/seller/signup/*`), staff join (`/auth/staff/*`), social (`POST /auth/social`, Google/Apple).
 - Mobile picks buyer vs seller at sign-in (`account_type`); the server refuses the wrong one.
 - One gate for every way in (`auth.service`: `assertCanSignIn` → `finishSignIn`): password and Google/Apple get the same refusals and the same 2-step challenge (`two_factor_required`, `method`, `verification_id`, `email_hint`/`phone_hint`), finished by `POST /auth/login/2fa`. Social runs `assertCanSignIn` inside its transaction, so a refused sign-in links nothing; the code is sent after commit. Mobile: Log in opens its code sheet; Sign up / Register navigate to Log in with the challenge (`route.params.challenge`).
+- **Every code gets 5 guesses (ROADMAP #21):** each guess is counted on its `user_verifications` row before it's compared (`codeAttempts.ts`: one `UPDATE … SET attempts = attempts + 1 WHERE id = $1 AND attempts < 5 RETURNING`, outside any transaction a wrong code rolls back). The 5th wrong guess kills the code: "Too many wrong codes. Request a new one." (sign-up, password reset, contact change, texted 2-step set-up, "Confirm it's you"), "…Sign in again." (2-step sign-in challenge: emailed/texted/app/backup codes all count on the challenge; an authenticator secret is never deleted), "…Start again." (first authenticator code at set-up, counted on a `two_factor_app_setup` row). Resend gives a new code and 5 fresh guesses. Password reset for an unknown email makes a stand-in row (no code, nothing sent), so wrong / too many / expired / resend answer the same as for a real account.
+- **Confirm it's you before sensitive changes (ROADMAP #22):**
+  ```mermaid
+  sequenceDiagram
+    participant App as Mobile / Admin
+    participant API as /api/v1
+    App->>API: POST /auth/reauth {password} (Google/Apple accounts: {email_code: true})
+    alt 2-step on (or emailed code instead of the password)
+      API-->>App: code_required, reauth_id, method, hint (code sent for email/sms)
+      App->>API: POST /auth/reauth {reauth_id, code} (5 guesses; backup codes OK on the 2-step step)
+    end
+    API-->>App: reauth_token (5 min, this user + this session)
+    App->>API: the change + reauth_token
+  ```
+  Needs it: `POST /me/contact/start`, `PUT /auth/2fa`, `POST /auth/2fa/setup`, `DELETE /me/account`, `POST /admin/me/backup-codes`, `POST /admin/team/:id/reset-two-step`. No token (an app from before this) → 400 "Update the app to change this." / "Update the app to delete your account." (admin pages: "Reload the page to change this."); expired, other session or other account → "Confirm it's you again." `POST /auth/2fa/confirm {backup_codes: true}` returns the first backup codes with the authenticator confirm (the set-up was already confirmed). Apps: mobile `components/auth/ConfirmItsYou.tsx` (`useConfirmItsYou`), admin `pages/settings/shared.tsx` (`useConfirmItsYou`); both reuse the token while it's valid.
 - Revocation: logout = one token; password reset, account delete, store close, staff removal, admin suspend = all refresh tokens. Access JWTs live until expiry, but `isActive` is checked per request. Admin access tokens also carry `sid` and stop as soon as that session is revoked (`SESSION_ENDED`).
 - Team invite: Settings › Invite → `admin_invites` (sha256 token, 72 h) → email link `/invite/<token>` → `GET /auth/team-invite/:token` → `POST …/accept {full_name, phone_number, password}` (signed in) → `/auth/2fa/setup|confirm` (authenticator) → `POST /admin/me/backup-codes`. Sign-in with the app also accepts a backup code.
 - Files: `services/auth/*`, `api/middlewares/auth.middleware.ts`, mobile `src/store/authStore.ts`, `src/services/api.ts`.

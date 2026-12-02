@@ -51,7 +51,7 @@ router.get('/me', handle(req => team.myAccount(req.user!.user_id, req.user!.sid)
 router.post('/me/password', handle(req => team.changeMyPassword(req, req.body ?? {}), 'Password updated'));
 router.post('/me/sessions/sign-out-others', handle(req => team.signOutOtherDevices(req), 'Other devices signed out'));
 router.delete('/me/sessions/:id', handle(req => team.endSession(req, req.user!.user_id, id(req)), 'Signed out'));
-router.post('/me/backup-codes', handle(req => team.newBackupCodes(req, req.body?.password), 'New backup codes made'));
+router.post('/me/backup-codes', handle(req => team.newBackupCodes(req), 'New backup codes made'));
 
 /* Team */
 router.get('/team', handle(() => team.teamOverview()));
