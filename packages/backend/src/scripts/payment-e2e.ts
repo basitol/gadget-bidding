@@ -2944,7 +2944,7 @@ const testHubStorageCharges = () =>
 /**
  * Delete my account (seller, and our team for an emailed request): refused while a sale is on its way
  * or money is still owed; then the account is wiped and the store goes with it (staff off the team and
- * signed out, the listing waiting for our check withdrawn, followers gone), orders kept.
+ * their staff accounts deleted, the listing waiting for our check withdrawn, followers gone), orders kept.
  */
 const testSellerAccountDeletion = async () => {
   const seller = await createPayableSeller(9101);
@@ -3003,13 +3003,24 @@ const testSellerAccountDeletion = async () => {
   await prisma.follow.create({ data: { followerId: ready.buyerId, sellerId: seller.id } });
 
   const erased = await eraseAccount(seller.id);
-  assert(erased.staff_removed === 2 && erased.listings_withdrawn === 1, `Unexpected erase result ${JSON.stringify(erased)}`);
+  assert(
+    erased.staff_removed === 2 && erased.staff_accounts_deleted === 1 && erased.listings_withdrawn === 1,
+    `Unexpected erase result ${JSON.stringify(erased)}`
+  );
 
   const gone = await prisma.user.findUniqueOrThrow({ where: { id: seller.id } });
   assert(gone.fullName === 'Deleted user' && gone.email === null && gone.deletedAt && gone.isActive === false, 'Seller was not wiped');
   assert(gone.payoutAccountNumber === null && gone.payoutBankCode === null, 'Payout account survived deletion');
   assert((await prisma.storeStaff.count({ where: { sellerId: seller.id } })) === 0, 'Store staff are still on the team');
-  assert((await prisma.refreshToken.count({ where: { userId: staffUser.id } })) === 0, 'Store staff are still signed in');
+  assert(
+    (await prisma.refreshToken.count({ where: { userId: staffUser.id, isRevoked: false } })) === 0,
+    'Store staff are still signed in'
+  );
+  const staffGone = await prisma.user.findUniqueOrThrow({ where: { id: staffUser.id } });
+  assert(
+    staffGone.deletedAt && staffGone.email === null && staffGone.fullName === 'Deleted user' && staffGone.phoneNumber !== gone.phoneNumber,
+    'The staff account was not deleted with the store'
+  );
   const withdrawn = await prisma.gadget.findUniqueOrThrow({ where: { id: pending.id } });
   assert(withdrawn.status === 'rejected', `Pending listing is ${withdrawn.status}, expected rejected`);
   assert((await prisma.follow.count({ where: { sellerId: seller.id } })) === 0, 'Followers still follow a deleted store');

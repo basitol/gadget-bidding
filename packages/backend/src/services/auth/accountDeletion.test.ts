@@ -108,7 +108,15 @@ const makeDb = (user: Record<string, unknown>) => {
   db.dispute.count.mockImplementation(async () => counts.disputes);
   db.bid.count.mockImplementation(async () => counts.bids);
   db.auction.count.mockImplementation(async () => counts.listings);
-  db.storeStaff.findMany.mockImplementation(async () => [{ userId: 'staff-a' }, { userId: 'staff-b' }, { userId: null }]);
+  // Two staff who joined, one invite not accepted, one already deleted, and a row that points at a
+  // buyer's account (never wiped through a store).
+  db.storeStaff.findMany.mockImplementation(async () => [
+    { userId: 'staff-a', user: { role: 'staff', deletedAt: null } },
+    { userId: 'staff-b', user: { role: 'staff', deletedAt: null } },
+    { userId: null, user: null },
+    { userId: 'staff-gone', user: { role: 'staff', deletedAt: new Date() } },
+    { userId: 'buyer-x', user: { role: 'bidder', deletedAt: null } },
+  ]);
   db.gadget.updateMany.mockImplementation(async () => ({ count: 2 }));
   db.$transaction = jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops));
   return new Proxy(db, { get: (t, key: string) => (key in t ? t[key] : (t[key] = quietModel())) });
@@ -142,22 +150,45 @@ describe('a seller deleting their own account (Store › Delete my account)', ()
     expect(owed).toEqual({ sellerId: SELLER, payoutStatus: { in: ['ready', 'sending', 'held'] } });
   });
 
-  it('takes the store with it: staff off the team and signed out, pending listings withdrawn, followers gone', async () => {
+  it('takes the store with it: staff accounts deleted, pending listings withdrawn, followers gone', async () => {
     await expect(deleteAccount(SELLER, proof)).resolves.toEqual({ deleted: true });
 
-    expect(mockDb.user.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ fullName: 'Deleted user', email: null, payoutAccountNumber: null, isActive: false }) })
-    );
+    const wiped = mockDb.user.update.mock.calls.map((c: any[]) => c[0]);
+    expect(wiped.map((u: any) => u.where.id).sort()).toEqual([SELLER, 'staff-a', 'staff-b']);
+    for (const u of wiped) {
+      expect(u.data).toEqual(expect.objectContaining({ fullName: 'Deleted user', email: null, isActive: false, deletedAt: expect.any(Date) }));
+    }
+    // Each gets its own made-up phone number (the column is unique).
+    expect(new Set(wiped.map((u: any) => u.data.phoneNumber)).size).toBe(3);
+    expect(wiped.find((u: any) => u.where.id === SELLER).data.payoutAccountNumber).toBeNull();
+
     expect(mockDb.storeStaff.deleteMany).toHaveBeenCalledWith({ where: { sellerId: SELLER } });
-    expect(mockDb.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { userId: { in: ['staff-a', 'staff-b'] } } });
+    for (const id of ['staff-a', 'staff-b']) {
+      expect(mockDb.refreshToken.updateMany).toHaveBeenCalledWith({ where: { userId: id }, data: { isRevoked: true } });
+    }
     expect(mockDisconnect.mock.calls.map(c => c[0])).toEqual(['staff-a', 'staff-b']);
     expect(mockDb.gadget.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { sellerId: SELLER, status: 'pending' }, data: expect.objectContaining({ status: 'rejected' }) })
     );
     expect(mockDb.follow.deleteMany).toHaveBeenCalledWith({ where: { OR: [{ followerId: SELLER }, { sellerId: SELLER }] } });
     expect(mockAuditSafe).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'account_deleted', resourceId: SELLER, changes: { by: 'self', staff_removed: 3, listings_withdrawn: 2 } })
+      expect.objectContaining({
+        action: 'account_deleted',
+        resourceId: SELLER,
+        changes: { by: 'self', staff_removed: 5, staff_accounts_deleted: 2, listings_withdrawn: 2 },
+      })
     );
+    expect(mockAuditSafe).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'account_deleted', resourceId: 'staff-a', changes: { by: 'store_deleted', store_id: SELLER } })
+    );
+  });
+
+  it('leaves a buyer’s other data alone when a buyer deletes (no store, no staff)', async () => {
+    mockDb = makeDb({ ...seller, role: 'bidder' });
+    mockDb.storeStaff.findMany.mockImplementation(async () => []);
+    await deleteAccount(SELLER, proof);
+    expect(mockDb.user.update).toHaveBeenCalledTimes(1);
+    expect(mockDisconnect).not.toHaveBeenCalled();
   });
 
   it('still needs "Confirm it\'s you"', async () => {

@@ -42,7 +42,7 @@ export function DeleteAccountButton({
           <>
             Only when they’ve asked us to, from the email on this account. We remove their name, contact details,
             addresses, saved cards and sign-in
-            {seller ? ', plus the payout account, business documents and store staff' : ''}. Orders, payments and cases
+            {seller ? ', plus the payout account, business documents and their store staff’s accounts' : ''}. Orders, payments and cases
             stay without their name. We email them when it’s done. This can’t be undone.
           </>
         }

@@ -19,6 +19,8 @@ export const SEEN_EVERY_MINUTES = 5;
 export type SessionUser = {
   id: string;
   isActive: boolean | null;
+  /** Deleted (Delete my account, our team, or a store owner's deletion for their staff). */
+  deleted: boolean;
   role: string;
   email: string | null;
   phoneNumber: string;
@@ -33,6 +35,7 @@ export type SessionUser = {
 type Row = {
   id: string;
   is_active: boolean | null;
+  deleted: boolean;
   role: string;
   email: string | null;
   phone_number: string;
@@ -50,7 +53,7 @@ export const loadSessionUser = async (userId: string, sid?: string): Promise<Ses
   if (!isUuid(userId)) return null;
   const sessionId = isUuid(sid) ? sid : null;
   const rows = await prisma.$queryRaw<Row[]>`
-    SELECT u.id, u.is_active, u.role, u.email, u.phone_number, u.two_factor_enabled,
+    SELECT u.id, u.is_active, (u.deleted_at IS NOT NULL) AS deleted, u.role, u.email, u.phone_number, u.two_factor_enabled,
            (u.last_active_at IS NULL
              OR u.last_active_at < (now() AT TIME ZONE 'UTC') - ${SEEN_EVERY_MINUTES}::int * interval '1 minute') AS active_stale,
            r.id AS admin_role_id, r.is_super AS admin_is_super, r.permissions AS admin_permissions,
@@ -68,6 +71,7 @@ export const loadSessionUser = async (userId: string, sid?: string): Promise<Ses
   return {
     id: row.id,
     isActive: row.is_active,
+    deleted: !!row.deleted,
     role: row.role,
     email: row.email,
     phoneNumber: row.phone_number,

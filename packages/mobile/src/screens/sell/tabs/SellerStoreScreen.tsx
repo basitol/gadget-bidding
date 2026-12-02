@@ -92,7 +92,7 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
   const deleteAccount = () =>
     Alert.alert(
       'Delete your account?',
-      "We remove your name, business and contact details, payout account and documents, take your staff off the team, then sign you out. Past sales stay on record without your name. This can't be undone.",
+      "We remove your name, business and contact details, payout account and documents, delete your store staff's accounts, then sign you out. Past sales stay on record without your name. This can't be undone.",
       [
         { text: 'Cancel', style: 'cancel' },
         {

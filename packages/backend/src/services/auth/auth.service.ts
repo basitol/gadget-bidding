@@ -1440,28 +1440,11 @@ export const accountDeletionBlocker = async (userId: string, walletBalance: numb
   return null;
 };
 
-/**
- * Wipes the account's personal data and keeps the row (orders, payouts and cases point at it).
- * A seller's store goes with it: listings waiting for our check are withdrawn, store staff are taken
- * off the team (their sign-in stops), followers lose the store, and verification documents are deleted.
- */
-export const eraseAccount = async (userId: string): Promise<{ staff_removed: number; listings_withdrawn: number }> => {
+/** One account's personal data, wiped in the caller's transaction; the row stays (records point at it). */
+const wipeAccountOps = async (userId: string, now: Date) => {
   const phone = await makeSyntheticPhone();
-  // A seller's verification documents are private: they go with the account.
-  const application = await prisma.sellerApplication.findUnique({ where: { userId }, select: { documents: true } });
-  const documentFiles = Object.values((application?.documents ?? {}) as Record<string, { file?: string }>)
-    .map(d => d?.file)
-    .filter((f): f is string => !!f);
-  const staff = await prisma.storeStaff.findMany({ where: { sellerId: userId }, select: { userId: true } });
-  const staffAccounts = staff.map(s => s.userId).filter((u): u is string => !!u);
-  const now = new Date();
-
-  const [withdrawn] = await prisma.$transaction([
-    // Listings waiting for our check won't go live for a deleted store.
-    prisma.gadget.updateMany({
-      where: { sellerId: userId, status: 'pending' },
-      data: { status: 'rejected', rejectionReason: 'The seller deleted their account.', updatedAt: now },
-    }),
+  const passwordHash = await hashPassword(randomUUID());
+  return [
     prisma.user.update({
       where: { id: userId },
       data: {
@@ -1476,7 +1459,7 @@ export const eraseAccount = async (userId: string): Promise<{ staff_removed: num
         email: null,
         username: null,
         phoneNumber: phone,
-        passwordHash: await hashPassword(randomUUID()),
+        passwordHash,
         avatarUrl: null,
         notificationPrefs: Prisma.DbNull,
         interests: Prisma.DbNull,
@@ -1499,14 +1482,53 @@ export const eraseAccount = async (userId: string): Promise<{ staff_removed: num
     prisma.autoBid.deleteMany({ where: { userId } }),
     prisma.userAddress.deleteMany({ where: { userId } }),
     prisma.socialAccount.deleteMany({ where: { userId } }),
+    prisma.twoFactorBackupCode.deleteMany({ where: { userId } }),
+    prisma.userVerification.deleteMany({ where: { userId } }),
     forgetTrustedDevices(userId),
     // A pending "Download my data" request holds the old email; nothing is left to send.
     prisma.dataRequest.deleteMany({ where: { userId } }),
+  ];
+};
+
+/**
+ * Wipes the account's personal data and keeps the row (orders, payouts and cases point at it).
+ * A seller's store goes with it (owner, 2026-12-02): listings waiting for our check are withdrawn,
+ * followers lose the store, verification documents are deleted, and store staff are taken off the
+ * team with their staff accounts deleted too (they exist only to work for this store).
+ */
+export const eraseAccount = async (
+  userId: string
+): Promise<{ staff_removed: number; staff_accounts_deleted: number; listings_withdrawn: number }> => {
+  // A seller's verification documents are private: they go with the account.
+  const application = await prisma.sellerApplication.findUnique({ where: { userId }, select: { documents: true } });
+  const documentFiles = Object.values((application?.documents ?? {}) as Record<string, { file?: string }>)
+    .map(d => d?.file)
+    .filter((f): f is string => !!f);
+  const staff = await prisma.storeStaff.findMany({
+    where: { sellerId: userId },
+    select: { userId: true, user: { select: { role: true, deletedAt: true } } },
+  });
+  // Only real staff accounts that still exist (never a buyer or seller account by mistake).
+  const staffAccounts = staff
+    .filter(s => s.userId && s.user?.role === 'staff' && !s.user.deletedAt)
+    .map(s => s.userId as string);
+  const now = new Date();
+
+  const staffOps = [];
+  for (const staffId of staffAccounts) staffOps.push(...(await wipeAccountOps(staffId, now)));
+
+  const [withdrawn] = await prisma.$transaction([
+    // Listings waiting for our check won't go live for a deleted store.
+    prisma.gadget.updateMany({
+      where: { sellerId: userId, status: 'pending' },
+      data: { status: 'rejected', rejectionReason: 'The seller deleted their account.', updatedAt: now },
+    }),
+    ...(await wipeAccountOps(userId, now)),
     prisma.sellerApplication.deleteMany({ where: { userId } }),
     prisma.follow.deleteMany({ where: { OR: [{ followerId: userId }, { sellerId: userId }] } }),
-    // Store staff: off the team (name, phone, email and ID type go with the row), signed out.
+    // Store staff: off the team (name, phone, email and ID type go with the row), accounts wiped.
     prisma.storeStaff.deleteMany({ where: { sellerId: userId } }),
-    prisma.refreshToken.deleteMany({ where: { userId: { in: staffAccounts } } }),
+    ...staffOps,
   ]);
 
   if (documentFiles.length) {
@@ -1515,9 +1537,18 @@ export const eraseAccount = async (userId: string): Promise<{ staff_removed: num
   }
   if (staffAccounts.length) {
     const { disconnectUser } = await import('../socket/socket.service');
-    staffAccounts.forEach(disconnectUser);
+    staffAccounts.forEach(staffId => {
+      disconnectUser(staffId);
+      recordAuditEventSafe({
+        userId: staffId,
+        action: 'account_deleted',
+        resourceType: 'user',
+        resourceId: staffId,
+        changes: { by: 'store_deleted', store_id: userId },
+      });
+    });
   }
-  return { staff_removed: staff.length, listings_withdrawn: withdrawn.count };
+  return { staff_removed: staff.length, staff_accounts_deleted: staffAccounts.length, listings_withdrawn: withdrawn.count };
 };
 
 /** Needs a "Confirm it's you" token (password, plus the 2-step code when it's on). */

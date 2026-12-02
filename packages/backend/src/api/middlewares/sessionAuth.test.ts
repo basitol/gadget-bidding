@@ -59,6 +59,7 @@ const SID = 'dddddddd-0000-4000-8000-000000000004';
 const row = (over: Record<string, unknown> = {}) => ({
   id: USER,
   is_active: true,
+  deleted: false,
   role: 'bidder',
   email: 'a@x.test',
   phone_number: '+2348030000001',
@@ -172,6 +173,24 @@ describe('the role comes from the database, not the token', () => {
     expect(nexted).toBe(false);
     expect(res.statusCode).toBe(403);
     expect(res.body).toMatchObject({ code: 'ACCOUNT_PAUSED', error: 'This account is suspended. Please contact support.' });
+  });
+
+  it('a deleted account: 401 ACCOUNT_DELETED, so the app signs out and says so (not "suspended")', async () => {
+    mockSessionRow.mockReturnValue(row({ is_active: false, deleted: true }));
+    const { res, nexted } = await run(authenticate, bearer('GET', '/api/v1/me/summary', tokenAs('bidder')));
+    expect(nexted).toBe(false);
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toMatchObject({ code: 'ACCOUNT_DELETED', error: 'This account was deleted.' });
+  });
+
+  it('store staff whose store was deleted are told why', async () => {
+    mockSessionRow.mockReturnValue(row({ role: 'staff', is_active: false, deleted: true }));
+    const { res } = await run(authenticate, bearer('GET', '/api/v1/seller/home', tokenAs('staff')));
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toMatchObject({
+      code: 'ACCOUNT_DELETED',
+      error: 'This store’s account was deleted, so your staff account was deleted too.',
+    });
   });
 
   it('one query per request (the account, its admin role and the session together)', async () => {
