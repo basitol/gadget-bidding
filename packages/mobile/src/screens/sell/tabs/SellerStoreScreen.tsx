@@ -8,9 +8,25 @@ import { useAuthStore } from '../../../store';
 import { useReloadOnReconnect } from '../../../store/networkStore';
 import { useToastStore } from '../../../store/toastStore';
 import { sellerStoreService, SellerStore, monthYear } from '../../../services/sellerStore.service';
+import { authService } from '../../../services';
+import type { TwoFactorStatus } from '../../../services/auth.service';
 import { TINT } from '../onboarding/kit';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Store › 2-step sign-in row: on or off, how, and a nudge when backup codes run low. */
+const twoStepLine = (t: TwoFactorStatus | null) => {
+  if (!t) return null;
+  if (!t.enabled || !t.method) return 'Off · needed before your first payout';
+  if (t.method === 'totp') {
+    const left = t.backup_codes_left;
+    if (t.backup_codes_total !== undefined && left !== undefined && left <= 2) {
+      return left ? `On · only ${plural(left, 'backup code')} left` : 'On · no backup codes left';
+    }
+    return 'On · authenticator app';
+  }
+  return t.method === 'sms' ? 'On · text message' : 'On · emailed code';
+};
 
 /** Status chip: tint + dark text, always a word (design guide › Chips). */
 const StoreChip: React.FC<{ label: string; tone: { bg: string; text: string } }> = ({ label, tone }) => (
@@ -30,10 +46,16 @@ const Stat: React.FC<{ value: string; label: string }> = ({ value, label }) => (
 export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { logout } = useAuthStore();
   const [s, setS] = useState<SellerStore | null>(null);
+  const [twoStep, setTwoStep] = useState<TwoFactorStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const loaded = useRef(false);
 
   const load = useCallback(async () => {
+    // The 2-step row only needs a word; it stays plain if this fails.
+    authService
+      .getTwoFactor()
+      .then(setTwoStep)
+      .catch(() => undefined);
     try {
       setS(await sellerStoreService.overview());
       loaded.current = true;
@@ -181,6 +203,12 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
 
         <SectionLabel plain>Account</SectionLabel>
         <GlassCard style={styles.group}>
+          <MenuRow
+            icon="shield-checkmark-outline"
+            title="2-step sign-in"
+            subtitle={twoStepLine(twoStep)}
+            onPress={() => navigation.navigate('TwoStep')}
+          />
           <MenuRow
             icon="notifications-outline"
             title="Notifications"

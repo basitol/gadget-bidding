@@ -23,6 +23,7 @@ import { pausedScreens } from '../screens/sell/paused';
 import {
   SellScreen,
   TwoStepSetupScreen,
+  TwoStepScreen,
   PayoutAccountScreen,
 } from '../screens/sell';
 import { ListGadgetScreen } from '../screens/sell/listing/ListGadgetScreen';
@@ -141,6 +142,7 @@ export const SellerNavigator: React.FC = () => {
       />
       <RootStack.Screen name="SellerStatus" component={SellerStatusScreen as any} options={{ gestureEnabled: false }} />
       <RootStack.Screen name="TwoStepSetup" component={TwoStepSetupScreen as any} />
+      <RootStack.Screen name="TwoStep" component={TwoStepScreen as any} />
       {[...storeScreens, ...storeExtraScreens, ...moneyScreens, ...caseScreens, ...manageScreens, ...hubScreens, ...pausedScreens].map(sc => (
         <RootStack.Screen key={sc.name} name={sc.name} component={sc.component as any} />
       ))}

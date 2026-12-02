@@ -1,20 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, Image, Linking, Alert } from 'react-native';
+import { View, Text, StyleSheet, Pressable, Image, Linking } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { usePreventRemove, type NavigationAction } from '@react-navigation/native';
+import type { NavigationAction } from '@react-navigation/native';
 import { A, AuthButton, AuthShell, AuthTitle, CodeBoxes, TextLink, authStyles } from '../../components/auth/GlassAuthKit';
 import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
-import { GlassCard } from '../../components/glass';
 import { fonts } from '../../constants';
 import { authService } from '../../services';
 import type { TwoFactorStatus, UserWithTwoFactor } from '../../services/auth.service';
 import { useAuthStore } from '../../store';
 import { useToastStore } from '../../store/toastStore';
-import { TickRow } from './listing/kit';
+import { BackupCodesPanel, useKeepCodesGuard } from './BackupCodesPanel';
 
 /**
  * 2-step sign-in for sellers (route 'TwoStepSetup'): choose a method → add the key / text a code →
  * enter the code → (authenticator app) save the backup codes → done. Required before the first payout.
+ * Also "Move to a new phone" from the 2-step screen (route 'TwoStep'): the new key replaces the old
+ * one, and the confirm makes a new set of backup codes (the old set stops working).
  */
 
 const toast = (m: string, t: 'success' | 'error' = 'error') => useToastStore.getState().show(m, t);
@@ -32,8 +33,6 @@ const RESEND_SECONDS = 30;
 
 /** "ABCD EFGH IJKL …": easier to read and type. */
 const groupKey = (key: string) => (key.match(/.{1,4}/g) ?? []).join(' ');
-/** Screen readers spell a backup code out instead of trying to say it. */
-const spell = (code: string) => code.replace(/-/g, '').split('').join(' ');
 
 export const TwoStepSetupScreen: React.FC<{
   navigation: { goBack: () => void; dispatch: (action: NavigationAction) => void };
@@ -57,16 +56,7 @@ export const TwoStepSetupScreen: React.FC<{
   const { confirm: confirmItsYou, sheet } = useConfirmItsYou();
 
   // Leaving before the codes are saved (back button or swipe) loses them: ask first.
-  usePreventRemove(step === CODES && !saved, ({ data }) =>
-    Alert.alert(
-      'Leave without saving your codes?',
-      "We won't show them again. If you lose your phone, a backup code is how you sign in.",
-      [
-        { text: 'Stay', style: 'cancel' },
-        { text: 'Leave', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
-      ]
-    )
-  );
+  useKeepCodesGuard(step === CODES && !saved, navigation);
 
   // The user from the confirm call; applied when they leave (Finish, back, or any other way out).
   const confirmed = useRef<UserWithTwoFactor | null>(null);
@@ -174,11 +164,6 @@ export const TwoStepSetupScreen: React.FC<{
     toast('Key copied', 'success');
   };
 
-  const copyCodes = () => {
-    Clipboard.setString(backupCodes.join('\n'));
-    toast('Codes copied', 'success');
-  };
-
   const openApp = () => {
     if (!totp) return;
     Linking.openURL(totp.otpauth_uri).catch(() =>
@@ -205,15 +190,24 @@ export const TwoStepSetupScreen: React.FC<{
 
   // Text message has no backup-codes step.
   const progress = method === 'totp' ? { step, of: 5 } : { step: Math.min(step, 4), of: 4 };
+  // Already on (from the 2-step screen's "Move to a new phone"): the set-up replaces it.
+  const moving = !!status?.enabled;
 
   return (
     <AuthShell title="2-step sign-in" onBack={back} progress={progress} footer={footer}>
       {step === 1 ? (
         <>
-          <AuthTitle
-            title="Protect your payouts"
-            sub="Each time you sign in on a new phone, we'll ask for a code too. Required before your first payout."
-          />
+          {moving ? (
+            <AuthTitle
+              title="Set up on your new phone"
+              sub="Once it's done, codes from your old phone stop working. The authenticator app gives you a new set of backup codes."
+            />
+          ) : (
+            <AuthTitle
+              title="Protect your payouts"
+              sub="Each time you sign in on a new phone, we'll ask for a code too. Required before your first payout."
+            />
+          )}
           <View style={styles.options} accessibilityRole="radiogroup">
             <MethodCard
               title="Authenticator app"
@@ -327,31 +321,7 @@ export const TwoStepSetupScreen: React.FC<{
             title="Save your backup codes"
             sub="If you lose your phone, sign in with one of these instead of a code from the app. Each works once, and we won't show them again."
           />
-          <GlassCard style={styles.codesCard}>
-            <View style={styles.codes}>
-              {backupCodes.map(c => (
-                <Text key={c} style={styles.code} selectable accessibilityLabel={spell(c)}>
-                  {c}
-                </Text>
-              ))}
-            </View>
-            <Pressable
-              onPress={copyCodes}
-              hitSlop={8}
-              style={({ pressed }) => [styles.copy, pressed && styles.pressed]}
-              accessibilityRole="button"
-              accessibilityLabel="Copy all codes"
-            >
-              <Ionicons name="copy-outline" size={16} color={A.blue600} />
-              <Text style={styles.copyText}>Copy all codes</Text>
-            </Pressable>
-          </GlassCard>
-          <View style={styles.note}>
-            <Text style={styles.noteText}>Keep them somewhere other than this phone, like a password manager or on paper.</Text>
-          </View>
-          <GlassCard style={styles.tickCard}>
-            <TickRow label="I've saved these somewhere safe" on={saved} onToggle={() => setSaved(v => !v)} last plain />
-          </GlassCard>
+          <BackupCodesPanel codes={backupCodes} saved={saved} onToggleSaved={() => setSaved(v => !v)} />
         </>
       ) : null}
 
@@ -428,11 +398,6 @@ const styles = StyleSheet.create({
   key: { color: A.ink, fontSize: 19, lineHeight: 28, letterSpacing: 1, fontFamily: fonts.medium, fontVariant: ['tabular-nums'], marginTop: 8 },
   copy: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 44, marginTop: 4 },
   copyText: { color: A.blue600, fontSize: 14, fontFamily: fonts.medium },
-
-  codesCard: { padding: 16 },
-  codes: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 12 },
-  code: { width: '50%', color: A.ink, fontSize: 16, lineHeight: 24, letterSpacing: 0.5, fontFamily: fonts.medium, fontVariant: ['tabular-nums'] },
-  tickCard: { marginTop: 16 },
 
   secondary: {
     height: 52,

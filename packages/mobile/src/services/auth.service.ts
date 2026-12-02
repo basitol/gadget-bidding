@@ -14,6 +14,9 @@ export interface TwoFactorStatus {
   method: TwoFactorMethod | null;
   email_hint: string | null;
   sms_phone_hint: string | null;
+  /** Authenticator app only (0 otherwise); missing from an older server. */
+  backup_codes_left?: number;
+  backup_codes_total?: number;
 }
 
 /** GET /auth/reauth: what "Confirm it's you" asks for. */
@@ -251,6 +254,21 @@ class AuthService {
     }
     await this.persistUser(user).catch(() => undefined);
     return { user, backupCodes };
+  }
+
+  /**
+   * A new set of backup codes (authenticator 2-step only); the old ones stop working. Needs
+   * "Confirm it's you". Shown once and never saved on the phone.
+   */
+  async newBackupCodes(reauthToken: string): Promise<string[]> {
+    try {
+      const response = await api.post('/auth/2fa/backup-codes', { reauth_token: reauthToken });
+      const codes = (response.data.data as { codes?: unknown })?.codes;
+      if (!Array.isArray(codes) || !codes.length) throw new Error("We couldn't make new codes. Try again.");
+      return codes.filter((c): c is string => typeof c === 'string');
+    } catch (error) {
+      throw new Error(getErrorMessage(error));
+    }
   }
 
   /* ---------- Email-first buyer sign-up ---------- */
