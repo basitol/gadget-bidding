@@ -38,6 +38,8 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 - **Inside `GlassScreen`, use `GlassKeyboardView`, not bare `KeyboardAvoidingView`.** — *GlassScreen pads the top inset; plain KAV under-measured by ~60 pt.*
 - **Screens always pad the left and right safe-area insets** (`GlassScreen` adds them to any `edges`; bare `SafeAreaView`s list `'left', 'right'`; the tab bar and default `BottomSheet` panel add them too). — *iPhone Duo puts the camera, clock and Wi-Fi in a column down the right edge (~84 pt), so content slid under them. Insets are 0 on other iPhones in portrait. Checked on the Duo simulator 2026-11-28.*
 - **Copy-to-clipboard uses RN core `Clipboard`.** — *No new native dep.*
+- **A modal opened from a `BottomSheet` waits for the sheet's `onClosed`** (iOS: the Modal's `onDismiss`; Android: after the close animation). — *iOS presents one modal at a time; opening in the same tap silently did nothing (Wallet → Paystack, 2026-12-02).*
+- **Wallet amounts are Ink with a sign (+₦ / −₦), not green/red; only pending/failed rows get a status chip.** — *DESIGN_GUIDE: amounts in Ink, status always tint + word, never colour alone.*
 - **Skeletons use opaque Line `#EDEFF4`; status colours come from the guide via the shared glass kit.**
 
 ## Auth and accounts

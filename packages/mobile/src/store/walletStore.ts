@@ -44,9 +44,9 @@ export const useWalletStore = create<WalletState>((set, get) => ({
         id: walletData.id || '',
         user_id: walletData.user_id || '',
         balance: walletData.balance || 0,
+        // `??`, not `||`: with everything held, available is 0 and held is the whole balance.
         held_balance:
-          walletData.balance -
-            (walletData.available_balance || walletData.balance) || 0,
+          Math.max(0, (walletData.balance || 0) - (walletData.available_balance ?? walletData.balance ?? 0)) || 0,
         currency: walletData.currency || 'NGN',
         is_locked: walletData.is_locked || false,
         created_at: walletData.created_at || new Date().toISOString(),
@@ -66,6 +66,9 @@ export const useWalletStore = create<WalletState>((set, get) => ({
     set({ isLoading: true, error: null });
     try {
       const response = await walletService.getTransactions(page);
+      // The API sends `totalPages`; older responses `total_pages`.
+      const p = response.pagination as typeof response.pagination & { totalPages?: number };
+      const totalPages = p.total_pages ?? p.totalPages ?? p.page;
       set({
         transactions:
           page === 1
@@ -74,7 +77,7 @@ export const useWalletStore = create<WalletState>((set, get) => ({
         pagination: {
           page: response.pagination.page,
           total: response.pagination.total,
-          hasMore: response.pagination.page < response.pagination.total_pages,
+          hasMore: p.page < totalPages,
         },
         isLoading: false,
       });
