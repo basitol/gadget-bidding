@@ -40,6 +40,8 @@ import {
   useRows,
 } from './shared';
 import { PersonSheets, RequestDocumentsSheet, sheetCrumb, type PersonRef, type SheetAction } from './sheets';
+import { RiskDialog, useConfirmItsYou } from '@/pages/settings/shared';
+import { useAccess } from '@/lib/access';
 
 type SellerTab = 'listings' | 'payouts' | 'kyb' | 'notes';
 
@@ -87,7 +89,11 @@ function SellerView({ id }: { id: string }) {
   const [tab, setTab] = useState<SellerTab>('listings');
   const [action, setAction] = useState<SheetAction | null>(null);
   const [asking, setAsking] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [version, setVersion] = useState(0);
+  const { me } = useAccess();
+  const isSuper = !!me?.role?.is_super;
+  const { confirm, dialog: confirmDialog } = useConfirmItsYou();
 
   usePageCrumb(action ? sheetCrumb(action) : seller?.name ?? null);
 
@@ -157,6 +163,17 @@ function SellerView({ id }: { id: string }) {
             {approved && sl.application_id ? (
               <Button variant="outline" className={secondary} onClick={() => setAsking(true)}>
                 Request documents
+              </Button>
+            ) : null}
+            {isSuper && sl.two_step_enabled !== undefined ? (
+              <Button
+                variant="outline"
+                className={secondary}
+                disabled={!sl.two_step_enabled}
+                title={sl.two_step_enabled ? undefined : '2-step sign-in is already off'}
+                onClick={() => setResetting(true)}
+              >
+                Reset 2-step
               </Button>
             ) : null}
             {sl.status === 'active' ? (
@@ -257,6 +274,30 @@ function SellerView({ id }: { id: string }) {
           onDone={() => setVersion(v => v + 1)}
         />
       ) : null}
+      <RiskDialog
+        open={resetting}
+        title={`Reset ${sl.name}’s 2-step sign-in?`}
+        body="Use this only when they’ve lost their phone and every backup code, and you’ve checked it’s really them. 2-step goes off, they’re signed out everywhere and we email them. Payouts pause for 72 hours, and they set 2-step up again before the next one."
+        confirmLabel="Reset 2-step"
+        busyLabel="Resetting…"
+        onCancel={() => setResetting(false)}
+        onConfirm={async () => {
+          setResetting(false);
+          // The admin doing it confirms it's them (password and their 2-step code) first.
+          const token = await confirm(`to reset ${sl.name}’s 2-step sign-in`);
+          if (!token) return;
+          try {
+            const r = await peopleApi.resetSellerTwoStep(sl.id, token);
+            toast.success(`${sl.name}’s 2-step sign-in is reset`, {
+              description: `Signed out everywhere. Payouts resume ${friendlyTime(r.data.payouts_resume_at)}.`,
+            });
+            load();
+          } catch (e) {
+            toast.error('That didn’t go through', { description: errorText(e) });
+          }
+        }}
+      />
+      {confirmDialog}
     </div>
   );
 }

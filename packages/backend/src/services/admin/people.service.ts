@@ -757,6 +757,8 @@ export const sellerDetail = async (id: string) => {
     kyb_status: app?.status ?? u.sellerKybStatus,
     application_id: app?.id ?? null,
     restriction: restriction ? restrictionView(restriction) : null,
+    /** For "Reset 2-step" (Super admin): on or off. */
+    two_step_enabled: !!u.twoFactorEnabled,
     stats: {
       sales: sold.length,
       sold_value: sold.reduce((s, o) => s + num(o.totalAmount) - num(o.deliveryFee), 0),

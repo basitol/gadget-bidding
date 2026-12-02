@@ -65,7 +65,8 @@ export const payoutService = {
     }
   },
 
-  async save(input: { bank_code: string; account_number: string; password: string }): Promise<PayoutAccount> {
+  /** Needs a "Confirm it's you" token (password, plus the 2-step code when it's on). */
+  async save(input: { bank_code: string; account_number: string; reauth_token: string }): Promise<PayoutAccount> {
     try {
       const res = await api.put('/seller/payout-account', input);
       return res.data.data;

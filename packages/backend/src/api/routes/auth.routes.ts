@@ -242,6 +242,9 @@ router.post('/reauth', authRateLimiter, authenticate, authController.reauth);
  */
 router.get('/me', authenticate, authController.getCurrentUser);
 
+/** The admin dashboard's CSRF token for its cookie session (it sends it as X-CSRF-Token on changes). */
+router.get('/csrf', authenticate, authController.csrf);
+
 /**
  * Team invites (Settings › Invite). The link in the email opens the dashboard's /invite/<token> page.
  *   GET  /team-invite/:token         — who invited them, as what (404 / 410 with a code when it can't be used)
@@ -265,12 +268,18 @@ router.get(
   authRateLimiter,
   teamInvite(async req => (await import('../../services/admin/team.service')).readInvite(String(req.params.token)))
 );
-router.post(
-  '/team-invite/:token/accept',
-  authRateLimiter,
-  teamInvite(async req =>
-    (await import('../../services/admin/team.service')).acceptInvite(String(req.params.token), req.body ?? {}, clientOf(req), req)
-  )
-);
+router.post('/team-invite/:token/accept', authRateLimiter, async (req: Request, res: Response) => {
+  const team = await import('../../services/admin/team.service');
+  try {
+    // Signed in: the dashboard gets its session as cookies (sendSession), like a sign-in.
+    const result = await team.acceptInvite(String(req.params.token), req.body ?? {}, clientOf(req), req);
+    await authController.sendSession(req, res, result);
+  } catch (error: any) {
+    if (error instanceof team.TeamError) {
+      return res.status(error.status).json({ success: false, error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
+    sendError(res, 'That didn’t work. Try again.', 500);
+  }
+});
 
 export default router;

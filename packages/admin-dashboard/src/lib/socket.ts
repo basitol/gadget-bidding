@@ -1,30 +1,46 @@
 import { io, Socket } from 'socket.io-client';
+import { hasStoredSession, refreshSession } from '@/lib/session';
 
-const SOCKET_URL =
-  import.meta.env.VITE_SOCKET_URL || 'http://localhost:3000';
+/**
+ * Live updates for the dashboard. The socket signs in with the session cookie (httpOnly, sent by the
+ * browser on the handshake), not a token the page holds. Locally it goes through the Vite proxy (same
+ * origin); in production VITE_SOCKET_URL is the API (same site).
+ */
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || (typeof window !== 'undefined' ? window.location.origin : '');
+
+/** What the server says when the handshake's session is missing or out of date. */
+const SIGN_IN_ERRORS = new Set(['Authentication required', 'Token expired', 'Invalid token']);
+const MAX_REFRESHES = 3;
 
 let socket: Socket | null = null;
-
-function getToken() {
-  return localStorage.getItem('gb_admin_token');
-}
+let refreshes = 0;
 
 export function connectAdminSocket(): Socket | null {
-  const token = getToken();
-  if (!token) return null;
+  if (!hasStoredSession()) return null;
 
   if (socket?.connected) return socket;
 
   if (socket) {
-    socket.auth = { token };
     socket.connect();
     return socket;
   }
 
   socket = io(SOCKET_URL, {
-    auth: { token },
     transports: ['websocket', 'polling'],
+    withCredentials: true,
     autoConnect: true,
+  });
+
+  socket.on('connect', () => {
+    refreshes = 0;
+  });
+  // The 15-minute access cookie ran out before a (re)connect: refresh it, then try again.
+  socket.on('connect_error', (error: Error) => {
+    if (!SIGN_IN_ERRORS.has(error.message) || refreshes >= MAX_REFRESHES) return;
+    refreshes += 1;
+    void refreshSession().then(ok => {
+      if (ok && socket && !socket.connected) socket.connect();
+    });
   });
 
   return socket;

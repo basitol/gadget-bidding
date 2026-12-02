@@ -101,6 +101,7 @@ describe('Google', () => {
       provider: 'google',
       providerUserId: 'google-user-1',
       email: 'ada@example.com',
+      emailVerified: true,
       fullName: 'Ada Obi',
       avatarUrl: 'https://example.com/ada.png',
     });
@@ -136,7 +137,7 @@ describe('Google', () => {
 
   it('keeps the email only when Google says it is verified', async () => {
     mockGet.mockResolvedValueOnce({ data: googleInfo({ email_verified: 'false' }) });
-    await expect(verifyGoogleIdToken('t')).resolves.toMatchObject({ email: undefined });
+    await expect(verifyGoogleIdToken('t')).resolves.toMatchObject({ email: undefined, emailVerified: false });
   });
 });
 
@@ -146,7 +147,14 @@ describe('Apple', () => {
       provider: 'apple',
       providerUserId: 'apple-user-1',
       email: 'ada@example.com',
+      emailVerified: false,
     });
+  });
+
+  it('says whether Apple verified the email (true or "true")', async () => {
+    await expect(verifyAppleIdToken(appleToken({ email_verified: true }))).resolves.toMatchObject({ emailVerified: true });
+    await expect(verifyAppleIdToken(appleToken({ email_verified: 'true' }))).resolves.toMatchObject({ emailVerified: true });
+    await expect(verifyAppleIdToken(appleToken({ email_verified: 'false' }))).resolves.toMatchObject({ emailVerified: false });
   });
 
   it('refuses a token minted for another app (wrong aud)', async () => {

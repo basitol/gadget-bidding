@@ -44,6 +44,51 @@ export interface SocialAuthResult {
   fullName?: string;
 }
 
+/**
+ * The native Google / Apple sign-in, for its identity token. Null when the person closed it;
+ * throws with a plain message when it can't run. Used by the buttons below and by linking a
+ * sign-in method in Settings (LinkedSignIns).
+ */
+export async function requestSocialIdToken(provider: 'google' | 'apple'): Promise<SocialAuthResult | null> {
+  if (provider === 'google') {
+    if (!GoogleSignin) throw new Error("Google sign-in isn't available in Expo Go. Use your email to log in.");
+    if (!GOOGLE_CLIENT_ID) {
+      throw new Error('Google sign-in is not configured yet. Add your Google OAuth client IDs (see EXPO_PUBLIC_GOOGLE_*).');
+    }
+    if (Platform.OS === 'android') {
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+    }
+    const result = await GoogleSignin.signIn();
+    if (result.type !== 'success') return null;
+    if (!result.data.idToken) throw new Error('Google sign-in did not return an identity token.');
+    return {
+      provider: 'google',
+      idToken: result.data.idToken,
+      email: result.data.user.email,
+      fullName: result.data.user.name || undefined,
+    };
+  }
+  if (Platform.OS !== 'ios') throw new Error('Sign in with Apple is only available on iOS.');
+  if (!(await AppleAuthentication.isAvailableAsync())) throw new Error('Sign in with Apple is not available on this device.');
+  try {
+    const credential = await AppleAuthentication.signInAsync({
+      requestedScopes: [
+        AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
+        AppleAuthentication.AppleAuthenticationScope.EMAIL,
+      ],
+    });
+    if (!credential.identityToken) throw new Error('Sign in with Apple did not return an identity token.');
+    const fullName =
+      credential.fullName && credential.fullName.givenName
+        ? [credential.fullName.givenName, credential.fullName.familyName].filter(Boolean).join(' ')
+        : undefined;
+    return { provider: 'apple', idToken: credential.identityToken, email: credential.email || undefined, fullName };
+  } catch (error: any) {
+    if (error?.code === 'ERR_REQUEST_CANCELED') return null;
+    throw error instanceof Error && error.message.includes('identity token') ? error : new Error('Sign in with Apple failed.');
+  }
+}
+
 interface SocialAuthButtonsProps {
   onSuccess: (result: SocialAuthResult) => void;
   onError: (message: string) => void;

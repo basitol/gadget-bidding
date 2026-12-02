@@ -683,6 +683,17 @@ model PaymentTransaction {
 /// fee). The first request claims it (in_progress); its response is stored when it answers
 /// (completed). A retry with the same key gets that stored response back and nothing runs again.
 /// Kept 24 h, then deleted by the job tick. See services/idempotency/idempotency.service.ts.
+/// Per-account limits on sign-in checks (services/auth/accountLimits.ts): wrong passwords at
+/// "Confirm it's you", code guesses and codes sent per hour. One row per key, reset when its window ends.
+model AuthLimit {
+  key          String   @id @db.VarChar(300)
+  hits         Int      @default(0)
+  windowEndsAt DateTime @map("window_ends_at") @db.Timestamptz(6)
+
+  @@index([windowEndsAt], map: "idx_auth_limits_window_ends_at")
+  @@map("auth_limits")
+}
+
 model IdempotencyKey {
   id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId         String    @map("user_id") @db.Uuid

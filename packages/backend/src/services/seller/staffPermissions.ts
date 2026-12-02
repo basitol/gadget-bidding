@@ -45,7 +45,7 @@ const RULES: Rule[] = [
 
   /* ---- Owner only: sign-in security and the account ---- */
   { test: /^\/auth\/(2fa|reauth)(\/|$)/, access: 'owner' },
-  { test: /^\/me\/(contact|account|profile|privacy|data-request)(\/|$)/, access: 'owner' },
+  { test: /^\/me\/(contact|account|profile|privacy|data-request|social-accounts)(\/|$)/, access: 'owner' },
   // The store's alert switches (Store › Notifications).
   { test: /^\/notifications\/preferences$/, access: 'owner' },
 

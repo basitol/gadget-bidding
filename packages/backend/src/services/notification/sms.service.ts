@@ -1,6 +1,7 @@
 import axios from 'axios';
 import config from '../../config';
 import logger from '../../utils/logger';
+import { mayText } from '../auth/phone';
 
 interface SendSMSParams {
   to: string;
@@ -14,9 +15,14 @@ export const sendSMS = async ({
   to,
   message,
 }: SendSMSParams): Promise<boolean> => {
+  // Format phone number (ensure it starts with country code)
+  const formattedPhone = to.startsWith('+') ? to : `+234${to.substring(1)}`;
+  // Only Nigerian mobiles are ever texted (SMS pumping); +999 test numbers and the +9… placeholders never are.
+  if (!mayText(formattedPhone)) {
+    logger.warn('SMS not sent: only Nigerian mobile numbers are texted');
+    return false;
+  }
   try {
-    // Format phone number (ensure it starts with country code)
-    const formattedPhone = to.startsWith('+') ? to : `+234${to.substring(1)}`;
 
     const response = await axios.post(
       `${config.termii.apiUrl}/sms/send`,

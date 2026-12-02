@@ -17,6 +17,7 @@ import { recordAuditEventSafe } from '../../services/audit/audit.service';
 import * as privacyService from '../../services/buyer/privacy.service';
 import * as auctionResultService from '../../services/buyer/auctionResult.service';
 import * as contactService from '../../services/buyer/contact.service';
+import * as socialLinkService from '../../services/auth/socialLink.service';
 import { codeSendRateLimiter, otpRateLimiter } from '../middlewares/security.middleware';
 import * as gadgetController from '../controllers/gadget.controller';
 import { uploadGadgetImages } from '../middlewares/upload.middleware';
@@ -135,9 +136,39 @@ router.post('/contact/verify', otpRateLimiter,
   [body('verification_id').isUUID(), body('code').isString().isLength({ min: 4, max: 8 })],
   handleValidationErrors,
   handle(async (req, uid) => {
-    await contactService.finishContactChange(uid, req.body.verification_id, req.body.code);
+    // Other sessions are signed out; this one stays.
+    await contactService.finishContactChange(uid, req.body.verification_id, req.body.code, req.user?.sid);
     return { user: await authService.getPublicUser(uid), profile: await meService.getProfile(uid) };
   }, 'Saved'));
+
+/* ---- Sign in with Google / Apple: link while signed in (needs reauth_token) ---- */
+const socialLinkFail = (res: Response, error: any) => {
+  if (error instanceof socialLinkService.SocialLinkError) {
+    return res.status(error.status).json({ success: false, error: error.message, ...(error.code ? { code: error.code } : {}) });
+  }
+  sendError(res, error?.message || 'That didn’t work. Try again.', 400);
+};
+router.get('/social-accounts', async (req: Request, res: Response) => {
+  try {
+    sendSuccess(res, await socialLinkService.listLinkedAccounts(req.user!.user_id));
+  } catch (error) {
+    socialLinkFail(res, error);
+  }
+});
+router.post(
+  '/social-accounts',
+  ...mutate,
+  [body('provider').isIn(['google', 'apple']).withMessage('Choose Google or Apple.'), body('id_token').isString().isLength({ min: 10, max: 5000 })],
+  handleValidationErrors,
+  async (req: Request, res: Response) => {
+    try {
+      const result = await socialLinkService.linkSocialAccount(req.user!.user_id, req.body, reauthOf(req), req);
+      sendSuccess(res, result, `${req.body.provider === 'apple' ? 'Apple' : 'Google'} is linked`);
+    } catch (error) {
+      socialLinkFail(res, error);
+    }
+  }
+);
 
 /* ---- Profile ---- */
 router.get('/summary', handle((_req, uid) => meService.summary(uid)));

@@ -52,7 +52,7 @@ jest.mock('../../utils/logger', () => ({
 }));
 
 import type { Request, Response } from 'express';
-import { AccountPausedError, loginUser, socialLogin } from './auth.service';
+import { AccountPausedError, SocialLinkRefusedError, loginUser, socialLogin } from './auth.service';
 import { SocialSignInUnavailableError } from './socialAuth.service';
 import { hashDeviceId } from './trustedDevices';
 import { writeTotpStore } from './totp';
@@ -60,7 +60,13 @@ import * as authController from '../../api/controllers/auth.controller';
 
 const VERIFICATION_ID = '6f1c2b8e-4b7a-4f7e-9d38-2a8a1c0f5e11';
 const DEVICE_ID = 'device-install-id-1234';
-const IDENTITY = { provider: 'google' as const, providerUserId: 'google-user-1', email: 'ada@example.com', fullName: 'Ada Obi' };
+const IDENTITY = {
+  provider: 'google' as const,
+  providerUserId: 'google-user-1',
+  email: 'ada@example.com',
+  emailVerified: true,
+  fullName: 'Ada Obi',
+};
 
 const userRow = (over: Row = {}): Row => ({
   id: 'user-1',
@@ -133,6 +139,9 @@ function makeDb(world: World) {
     accountRestriction: { findFirst: jest.fn(async () => world.suspension) },
     storeStaff: { findUnique: jest.fn(async () => world.staffTeam) },
     auditLog: { findFirst: jest.fn(async () => null) },
+    // Per-account code limits (accountLimits.ts): always room here; their own tests are in authCodes.test.ts.
+    $queryRaw: jest.fn(async () => [{ hits: 1, window_ends_at: new Date(Date.now() + 3_600_000) }]),
+    authLimit: { findUnique: jest.fn(async () => null), deleteMany: jest.fn(async () => ({ count: 0 })) },
   };
   return db;
 }
@@ -322,7 +331,7 @@ describe('2-step account signing in with Google', () => {
   });
 });
 
-describe('linking by email (rules unchanged)', () => {
+describe('linking by email: only when both sides verified the email', () => {
   it('a 2-step account found by email is linked, then asked for the code', async () => {
     setup({ emailMatch: userRow({ id: 'user-email', twoFactorEnabled: true, twoFactorMethod: 'email' }) });
     const result: any = await googleSignIn({ device_id: DEVICE_ID });
@@ -345,6 +354,43 @@ describe('linking by email (rules unchanged)', () => {
     expect(mockDb.tx.socialAccount.create).toHaveBeenCalled();
     expect(mockDb.rolledBack).toBe(true);
     expectNoTokens();
+  });
+
+  it('Google says the email is not verified: refused, nothing linked, told to link in Settings', async () => {
+    setup({ emailMatch: userRow({ id: 'user-email' }) });
+    mockVerifyGoogle.mockResolvedValueOnce({ ...IDENTITY, emailVerified: false });
+    const attempt = googleSignIn();
+    await expect(attempt).rejects.toBeInstanceOf(SocialLinkRefusedError);
+    await expect(attempt).rejects.toThrow(
+      "There's already an account with this email. Log in with your password, then link Google in Settings › Password & security."
+    );
+    expect(mockDb.tx.socialAccount.create).not.toHaveBeenCalled();
+    expect(mockDb.tx.user.create).not.toHaveBeenCalled();
+    expectNoTokens();
+  });
+
+  it('our account never verified its email: refused the same way (Apple too)', async () => {
+    setup({ emailMatch: userRow({ id: 'user-email', isVerified: false }) });
+    expect(await outcome(googleSignIn())).toMatch(/^refused:There's already an account with this email\. .*link Google in Settings/);
+    setup({ emailMatch: userRow({ id: 'user-email', isVerified: false }) });
+    expect(await outcome(socialLogin({ provider: 'apple', id_token: 't', account_type: 'buyer' } as any))).toMatch(
+      /link Apple in Settings/
+    );
+    expect(mockDb.tx.socialAccount.create).not.toHaveBeenCalled();
+    expectNoTokens();
+  });
+
+  it('on the seller side the message points at Store › 2-step sign-in (where sellers link it)', async () => {
+    setup({ emailMatch: userRow({ id: 'user-email', role: 'seller', isVerified: false }) });
+    expect(await outcome(googleSignIn({ account_type: 'seller' }))).toMatch(/link Google in Store › 2-step sign-in\.$/);
+  });
+
+  it('a new account only keeps an email the provider verified', async () => {
+    setup();
+    mockVerifyApple.mockResolvedValueOnce({ ...IDENTITY, provider: 'apple', providerUserId: 'apple-2', emailVerified: false });
+    await socialLogin({ provider: 'apple', id_token: 't', account_type: 'buyer', accepted_terms: true } as any);
+    // No account had that email, but an unverified one doesn't become this account's email.
+    expect(mockDb.tx.user.create).toHaveBeenCalledWith({ data: expect.objectContaining({ email: null }) });
   });
 
   it('a new Google user is created and signed in (no 2-step yet)', async () => {
@@ -408,6 +454,14 @@ describe('POST /auth/social responses', () => {
     const res = await call({ provider: 'google', id_token: 't' });
     expect(res.statusCode).toBe(403);
     expect(res.body).toMatchObject({ success: false, code: 'ADMIN_PAUSED' });
+  });
+
+  it('an account with this email that can’t be joined: 409 LINK_IN_SETTINGS with the plain message', async () => {
+    setup({ emailMatch: userRow({ id: 'user-email', isVerified: false }) });
+    const res = await call({ provider: 'google', id_token: 't', account_type: 'buyer' });
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toMatchObject({ success: false, code: 'LINK_IN_SETTINGS' });
+    expect(res.body.error).toMatch(/Log in with your password, then link Google in Settings/);
   });
 
   it('a bad token is still a 401', async () => {

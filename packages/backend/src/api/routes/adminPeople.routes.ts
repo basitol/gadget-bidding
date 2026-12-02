@@ -6,6 +6,7 @@ import { adminMutationRateLimiter } from '../middlewares/security.middleware';
 import { sendError, sendSuccess } from '../../utils/response';
 import logger from '../../utils/logger';
 import * as people from '../../services/admin/people.service';
+import { resetSellerTwoStep } from '../../services/admin/sellerTwoStep.service';
 import { liftAutomaticPause, ListingPauseError } from '../../services/seller/listingPause.service';
 import { recordAuditEventSafe } from '../../services/audit/audit.service';
 import { Page, Paged, pageFrom, sendPage } from '../../services/admin/paging';
@@ -23,6 +24,7 @@ import { Page, Paged, pageFrom, sendPage } from '../../services/admin/paging';
  *   POST /people/:id/pause-listings { reason, duration: until_fixed|30d|close_store, note? }
  *   POST /people/:id/restore { reason: served|mistake|appeal, note? }
  *   POST /people/:id/password-reset
+ *   POST /people/sellers/:id/reset-two-step { reauth_token } (Super admin only)
  *   POST /people/sellers/:id/lift-listing-pause (the automatic pause after failed sales)
  *   POST /restrictions/:id/approve · POST /restrictions/:id/decline (a second admin)
  */
@@ -94,6 +96,13 @@ router.get('/people/buyers/:id/orders', [id, pageQuery], handleValidationErrors,
 router.get('/people/buyers/:id/bids', [id, pageQuery], handleValidationErrors, paged((req, p) => people.buyerBids(req.params.id as string, p)));
 router.get('/people/buyers/:id/disputes', [id, pageQuery], handleValidationErrors, paged((req, p) => people.buyerDisputes(req.params.id as string, p)));
 router.get('/people/sellers/:id', [id], handleValidationErrors, run(req => people.sellerDetail(req.params.id as string)));
+/** Super admin only (permissions.ts): 2-step off, signed out, emailed, payouts paused 72 h. Body: { reauth_token }. */
+router.post(
+  '/people/sellers/:id/reset-two-step',
+  [id],
+  handleValidationErrors,
+  run(req => resetSellerTwoStep(req, req.params.id as string), '2-step sign-in reset')
+);
 router.get('/people/sellers/:id/listings', [id, pageQuery], handleValidationErrors, paged((req, p) => people.sellerListings(req.params.id as string, p)));
 router.get('/people/sellers/:id/payouts', [id, pageQuery], handleValidationErrors, paged((req, p) => people.sellerPayouts(req.params.id as string, p)));
 

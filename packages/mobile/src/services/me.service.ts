@@ -262,4 +262,12 @@ export const meService = {
   /** The emailed 2-step code on or off; needs "Confirm it's you". */
   setTwoFactor: (enabled: boolean, reauthToken: string) =>
     call<{ two_factor_enabled: boolean }>(api.put('/auth/2fa', { enabled, reauth_token: reauthToken })),
+
+  /** Google / Apple linked to this account (they can sign in to it). */
+  linkedSignIns: () => call<{ accounts: LinkedSignIn[] }>(api.get('/me/social-accounts')),
+  /** Link Google or Apple while signed in. Needs "Confirm it's you". */
+  linkSignIn: (provider: 'google' | 'apple', idToken: string, reauthToken: string) =>
+    call<{ accounts: LinkedSignIn[] }>(api.post('/me/social-accounts', { provider, id_token: idToken, reauth_token: reauthToken })),
 };
+
+export type LinkedSignIn = { provider: 'google' | 'apple'; email: string | null; linked_at: string | null };

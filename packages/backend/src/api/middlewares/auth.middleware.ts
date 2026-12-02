@@ -1,10 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
-import { isSellerRole } from '@gadget-bidding/shared';
+import { isSellerRole, normalizeUserRole } from '@gadget-bidding/shared';
 import { verifyAccessToken } from '../../utils/jwt';
 import { sendError } from '../../utils/response';
 import prisma from '../../config/prisma';
 import { AdminAccess, checkAdminRequest, toAdminAccess } from '../../services/admin/permissions';
 import { StaffActor, staffAccessFor, staffDenialFor } from '../../services/seller/staffPermissions';
+import { SessionUser, isUuid, loadSessionUser, touchSession } from '../../services/auth/sessionUser';
+import { ACCESS_COOKIE, CSRF_FAILED, CSRF_HEADER, csrfMatches, isMutation, readCookie } from './authCookies';
 import type { JwtPayload } from '../../utils/jwt';
 
 // Extend Express Request to include user data
@@ -28,9 +30,6 @@ declare global {
     }
   }
 }
-
-/** Session "last seen" and the person's "last active" are written at most this often. */
-const SEEN_EVERY_MS = 5 * 60_000;
 
 const NOT_ON_TEAM = "You're no longer on a store team. Ask the store owner to add you again.";
 
@@ -137,88 +136,90 @@ export const authenticate = (
   void authenticateUser(req, res, next);
 };
 
+/** The access token: the app's Bearer header, or the dashboard's httpOnly cookie. */
+const tokenOf = (req: Request): { token?: string; viaCookie: boolean } => {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) return { token: header.substring(7), viaCookie: false };
+  const cookie = readCookie(req, ACCESS_COOKIE);
+  return cookie ? { token: cookie, viaCookie: true } : { viaCookie: false };
+};
+
+type Resolved =
+  | { ok: true; current: JwtPayload; user: SessionUser }
+  | { ok: false; status: number; body: Record<string, unknown> };
+
+const SIGNED_OUT = { success: false, error: 'You were signed out. Sign in again.', code: 'SESSION_ENDED' };
+
+/**
+ * Who's asking, from the token and the database: the role and "is on" from the users row (never the
+ * token's claim), and the token's session (`sid`) still signed in. Cookie sessions are team members
+ * only, and their changes need the CSRF header.
+ */
+const resolveRequest = async (req: Request, token: string, viaCookie: boolean): Promise<Resolved> => {
+  const decoded = verifyAccessToken(token);
+  if (viaCookie) {
+    if (!decoded.sid) return { ok: false, status: 401, body: SIGNED_OUT };
+    if (isMutation(req.method) && !csrfMatches(decoded.sid, req.get(CSRF_HEADER))) {
+      return { ok: false, status: 403, body: { success: false, error: CSRF_FAILED, code: 'CSRF_FAILED' } };
+    }
+  }
+  if (decoded.sid !== undefined && !isUuid(decoded.sid)) return { ok: false, status: 401, body: SIGNED_OUT };
+
+  const user = await loadSessionUser(decoded.user_id, decoded.sid);
+  if (!user) {
+    return { ok: false, status: 403, body: { success: false, error: 'This account is suspended. Please contact support.' } };
+  }
+  const role = normalizeUserRole(user.role);
+  if (user.isActive === false) {
+    // A team member paused mid-session: the dashboard signs them out and shows why.
+    const { pauseDetailsFor } = await import('../../services/auth/auth.service');
+    return {
+      ok: false,
+      status: 403,
+      body: {
+        success: false,
+        error: role === 'admin' ? 'Your admin access is paused.' : 'This account is suspended. Please contact support.',
+        code: 'ACCOUNT_PAUSED',
+        ...(role === 'admin' ? { data: await pauseDetailsFor(user) } : {}),
+      },
+    };
+  }
+  // The dashboard's cookie session is for the team only.
+  if (viaCookie && role !== 'admin') return { ok: false, status: 401, body: SIGNED_OUT };
+  // Signed out (this device, other devices, everywhere, or after an email / phone / 2-step change):
+  // the access token stops at once. Tokens from before sessions had ids carry none.
+  if (decoded.sid && !user.session?.live) return { ok: false, status: 401, body: SIGNED_OUT };
+
+  touchSession(user, decoded.sid);
+  return { ok: true, current: { ...decoded, phone_number: user.phoneNumber, role }, user };
+};
+
 const authenticateUser = async (
   req: Request,
   res: Response,
   next: NextFunction
 ) => {
   try {
-    // Get token from header
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const { token, viaCookie } = tokenOf(req);
+    if (!token) {
       return sendError(res, 'No authentication token provided', 401);
     }
 
-    const token = authHeader.substring(7); // Remove 'Bearer ' prefix
+    const resolved = await resolveRequest(req, token, viaCookie);
+    if (!resolved.ok) return res.status(resolved.status).json(resolved.body);
+    const { current, user } = resolved;
 
-    // Verify token
-    const decoded = verifyAccessToken(token);
-
-    const admin = decoded.role === 'admin';
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.user_id },
-      select: {
-        id: true,
-        isActive: true,
-        role: true,
-        email: true,
-        lastActiveAt: true,
-        // Team members: what their role allows, and the session this token belongs to.
-        ...(admin
-          ? {
-              twoFactorEnabled: true,
-              adminRole: { select: { id: true, isSuper: true, permissions: true } },
-              ...(decoded.sid
-                ? { refreshTokens: { where: { id: decoded.sid }, select: { isRevoked: true, expiresAt: true, lastUsedAt: true } } }
-                : {}),
-            }
-          : {}),
-      },
-    });
-
-    if (!user) {
-      return sendError(res, 'This account is suspended. Please contact support.', 403);
-    }
-    if (user.isActive === false) {
-      // A team member paused mid-session: the dashboard signs them out and shows why.
-      const { pauseDetailsFor } = await import('../../services/auth/auth.service');
-      return res.status(403).json({
-        success: false,
-        error: user.role === 'admin' ? 'Your admin access is paused.' : 'This account is suspended. Please contact support.',
-        code: 'ACCOUNT_PAUSED',
-        ...(user.role === 'admin' ? { data: await pauseDetailsFor(user) } : {}),
-      });
-    }
-
-    // "Last active" for the team: written at most every 5 minutes, never waited on.
-    if (!user.lastActiveAt || Date.now() - user.lastActiveAt.getTime() > SEEN_EVERY_MS) {
-      prisma.user.update({ where: { id: user.id }, data: { lastActiveAt: new Date() } }).catch(() => {});
-    }
-
-    if (admin && user.role === 'admin') {
-      // Signed out from Settings (this device, other devices, or everywhere): the access token stops at once.
-      if (decoded.sid) {
-        const session = (user as { refreshTokens?: { isRevoked: boolean | null; expiresAt: Date; lastUsedAt: Date | null }[] })
-          .refreshTokens?.[0];
-        if (!session || session.isRevoked || session.expiresAt < new Date()) {
-          return res.status(401).json({ success: false, error: 'You were signed out. Sign in again.', code: 'SESSION_ENDED' });
-        }
-        if (!session.lastUsedAt || Date.now() - session.lastUsedAt.getTime() > SEEN_EVERY_MS) {
-          prisma.refreshToken.update({ where: { id: decoded.sid }, data: { lastUsedAt: new Date() } }).catch(() => {});
-        }
-      }
-      req.admin = toAdminAccess(user as unknown as Parameters<typeof toAdminAccess>[0]);
+    if (current.role === 'admin') {
+      req.admin = toAdminAccess(user);
     }
 
     // Store staff run the store (as the owner's seller account) but never its money, security or team.
-    if (decoded.role === 'staff') {
-      if (await applyStaffAccess(req, res, decoded)) next();
+    if (current.role === 'staff') {
+      if (await applyStaffAccess(req, res, current)) next();
       return;
     }
 
-    // Attach user to request
-    req.user = decoded;
+    req.user = current;
 
     next();
   } catch (error: any) {
@@ -336,32 +337,30 @@ export const adminOnly = (req: Request, res: Response, next: NextFunction) => {
  */
 export const optionalAuth = (
   req: Request,
-  res: Response,
+  _res: Response,
   next: NextFunction
 ) => {
-  try {
-    const authHeader = req.headers.authorization;
+  void optionalUser(req)
+    .catch(() => {
+      // Continue as a visitor.
+    })
+    .finally(() => next());
+};
 
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.substring(7);
-      const decoded = verifyAccessToken(token);
-      if (decoded.role === 'staff') {
-        // Staff see what their store sees (its pending listings); anything else, as a visitor.
-        if (staffAccessFor(req.method, req.originalUrl) !== 'store') return next();
-        void loadStaffTeam(decoded.user_id)
-          .then(team => {
-            if (team && !team.seller.storeClosedAt && team.seller.isActive !== false) actAsStore(req, decoded, team);
-          })
-          .catch(() => {})
-          .finally(() => next());
-        return;
-      }
-      req.user = decoded;
-    }
-
-    next();
-  } catch (error) {
-    // Continue without user authentication
-    next();
+/** Same checks as authenticate(); anything that fails leaves the request as a visitor's. */
+const optionalUser = async (req: Request) => {
+  const { token, viaCookie } = tokenOf(req);
+  if (!token) return;
+  const resolved = await resolveRequest(req, token, viaCookie);
+  if (!resolved.ok) return;
+  const { current, user } = resolved;
+  if (current.role === 'staff') {
+    // Staff see what their store sees (its pending listings); anything else, as a visitor.
+    if (staffAccessFor(req.method, req.originalUrl) !== 'store') return;
+    const team = await loadStaffTeam(current.user_id);
+    if (team && !team.seller.storeClosedAt && team.seller.isActive !== false) actAsStore(req, current, team);
+    return;
   }
+  if (current.role === 'admin') req.admin = toAdminAccess(user);
+  req.user = current;
 };

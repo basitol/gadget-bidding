@@ -30,12 +30,14 @@ import type { Bank } from '../../services';
 import { useToastStore } from '../../store/toastStore';
 import { Note, TINT } from './onboarding/kit';
 import { moneyService, AccountCheck, PayoutAccountFull, shortDay } from './money/api';
+import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
 
 /**
  * Payout account (route 'PayoutAccount'): add or change where payouts go, in three steps.
  *  1. Bank and account number. The bank's name for the account shows as soon as it's found, with
  *     whether it matches the registered (CAC) business name; only a match can continue.
- *  2. Confirm with the password. Changing an existing account pauses payouts for 7 days.
+ *  2. "Confirm it's you" (password, plus the 2-step code when it's on). Changing an existing account
+ *     pauses payouts for 7 days.
  *  3. Done.
  */
 
@@ -68,11 +70,11 @@ export const PayoutAccountScreen: React.FC<{ navigation: any }> = ({ navigation 
   const [check, setCheck] = useState<AccountCheck | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
 
-  const [password, setPassword] = useState('');
-  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState<Saved | null>(null);
+  // Password, plus the 2-step code when it's on.
+  const { confirm, sheet } = useConfirmItsYou();
 
   const load = useCallback(async () => {
     try {
@@ -142,15 +144,16 @@ export const PayoutAccountScreen: React.FC<{ navigation: any }> = ({ navigation 
   const canContinue = !!bank && number.length === 10 && !!check?.matches && !checking;
 
   const save = async () => {
-    if (!bank || !check?.matches || !password || saving) return;
-    setSaving(true);
+    if (!bank || !check?.matches || saving) return;
     setSaveError(null);
-    setPasswordError(null);
+    const token = await confirm(account ? 'to change where your payouts go' : 'to add your payout account');
+    if (!token) return;
+    setSaving(true);
     try {
       const res = (await payoutService.save({
         bank_code: bank.code,
         account_number: number,
-        password,
+        reauth_token: token,
       })) as Awaited<ReturnType<typeof payoutService.save>> & {
         payouts_resume_at?: string | null;
       };
@@ -161,12 +164,14 @@ export const PayoutAccountScreen: React.FC<{ navigation: any }> = ({ navigation 
         resumes_at: pauses ? (res.payouts_resume_at ?? null) : null,
         changed: !!account,
       });
-      setPassword('');
       setStep(3);
     } catch (e) {
       const code = e instanceof PayoutError ? e.code : undefined;
-      if (code === 'WRONG_PASSWORD') setPasswordError(errText(e, "That password didn't match. Try again."));
-      else setSaveError(errText(e, "We couldn't save your payout account. Try again."));
+      setSaveError(
+        code === 'REAUTH_EXPIRED'
+          ? 'That check ran out. Tap the button to confirm it’s you again.'
+          : errText(e, "We couldn't save your payout account. Try again.")
+      );
     } finally {
       setSaving(false);
     }
@@ -175,8 +180,6 @@ export const PayoutAccountScreen: React.FC<{ navigation: any }> = ({ navigation 
   const back = () => {
     if (step === 2) {
       setStep(1);
-      setPassword('');
-      setPasswordError(null);
       setSaveError(null);
     } else navigation.goBack();
   };
@@ -311,25 +314,11 @@ export const PayoutAccountScreen: React.FC<{ navigation: any }> = ({ navigation 
                 </Note>
               ) : null}
 
-              <Text style={styles.label}>Your password</Text>
-              <TextInput
-                value={password}
-                onChangeText={t => {
-                  setPassword(t);
-                  if (passwordError) setPasswordError(null);
-                }}
-                secureTextEntry
-                autoComplete="current-password"
-                textContentType="password"
-                style={[styles.input, passwordError && styles.inputError]}
-                accessibilityLabel="Your password"
-                onSubmitEditing={save}
-              />
-              {passwordError ? (
-                <Text style={styles.errorText}>{passwordError}</Text>
-              ) : (
-                <Text style={styles.help}>We ask for it to keep your payouts safe.</Text>
-              )}
+              <Text style={[styles.help, styles.topGap]}>
+                {state.two_step_enabled
+                  ? 'To keep your payouts safe, we’ll ask for your password and your 2-step code.'
+                  : 'To keep your payouts safe, we’ll ask for your password.'}
+              </Text>
 
               {saveError ? (
                 <View style={styles.errorBox} accessibilityLiveRegion="polite">
@@ -382,9 +371,8 @@ export const PayoutAccountScreen: React.FC<{ navigation: any }> = ({ navigation 
               <PrimaryButton
                 label={saving ? 'Saving…' : account ? 'Change payout account' : 'Save payout account'}
                 onPress={save}
-                disabled={!password || saving}
+                disabled={saving}
               />
-              {!password && !saving ? <Text style={styles.footerHint}>Enter your password to confirm.</Text> : null}
             </>
           ) : (
             <PrimaryButton
@@ -451,6 +439,7 @@ export const PayoutAccountScreen: React.FC<{ navigation: any }> = ({ navigation 
           />
         )}
       </BottomSheet>
+      {sheet}
     </GlassScreen>
   );
 };

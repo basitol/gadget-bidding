@@ -5,14 +5,17 @@
 import { EventEmitter } from 'events';
 import type { NextFunction, Request, Response } from 'express';
 
-const mockUserFind = jest.fn();
+const mockSessionRow = jest.fn();
 const mockStaffFind = jest.fn();
 const mockAudit = jest.fn();
 
 jest.mock('../../config/prisma', () => ({
   __esModule: true,
   default: {
-    user: { findUnique: (...a: unknown[]) => mockUserFind(...a), update: () => Promise.resolve() },
+    // authenticate() reads the account and its session in one query (services/auth/sessionUser.ts).
+    $queryRaw: (...a: unknown[]) => Promise.resolve([mockSessionRow(...a)].filter(Boolean)),
+    user: { update: () => Promise.resolve() },
+    refreshToken: { update: () => Promise.resolve() },
     storeStaff: { findUnique: (...a: unknown[]) => mockStaffFind(...a) },
   },
 }));
@@ -27,7 +30,8 @@ const STAFF = 'aaaaaaaa-0000-4000-8000-000000000001';
 const OWNER = 'bbbbbbbb-0000-4000-8000-000000000002';
 const ROW = 'cccccccc-0000-4000-8000-000000000003';
 
-const token = generateAccessToken({ user_id: STAFF, phone_number: '+999000000201', role: 'staff', sid: 's1' });
+const SID = 'dddddddd-0000-4000-8000-000000000004';
+const token = generateAccessToken({ user_id: STAFF, phone_number: '+999000000201', role: 'staff', sid: SID });
 
 const team = (over: Record<string, unknown> = {}) => ({
   id: ROW,
@@ -75,7 +79,21 @@ const call = async (mw: typeof authenticate, method: string, url: string) => {
 };
 
 beforeEach(() => {
-  mockUserFind.mockResolvedValue({ id: STAFF, isActive: true, role: 'staff', email: 's@x.test', lastActiveAt: new Date() });
+  mockSessionRow.mockReturnValue({
+    id: STAFF,
+    is_active: true,
+    role: 'staff',
+    email: 's@x.test',
+    phone_number: '+999000000201',
+    two_factor_enabled: false,
+    active_stale: false,
+    admin_role_id: null,
+    admin_is_super: null,
+    admin_permissions: null,
+    session_id: SID,
+    session_live: true,
+    session_seen_stale: false,
+  });
   mockStaffFind.mockResolvedValue(team());
 });
 
@@ -83,7 +101,7 @@ describe('authenticate() for store staff', () => {
   it('a listing route runs as the store, and says which staff member', async () => {
     const { req, nexted } = await call(authenticate, 'POST', '/api/v1/gadgets');
     expect(nexted).toBe(true);
-    expect(req.user).toMatchObject({ user_id: OWNER, role: 'seller', sid: 's1' });
+    expect(req.user).toMatchObject({ user_id: OWNER, role: 'seller', sid: SID });
     expect(req.staff).toEqual({ user_id: STAFF, staff_id: ROW, full_name: 'Ifeoma Okeke', store_id: OWNER });
     // Seller-only routes then let it through.
     const pass = jest.fn();

@@ -8,6 +8,8 @@ import { recordAuditEventSafe } from '../audit/audit.service';
 import * as notificationService from '../notification/notification.service';
 import { checkRowCode } from '../auth/codeAttempts';
 import { requireReauth, type ReauthProof } from '../auth/reauth.service';
+import { otherSessionsRevoke } from '../auth/sessions';
+import { takeCodeSend } from '../auth/accountLimits';
 
 /**
  * Change the email or phone on an account. A 6-digit code goes to the NEW address, so only
@@ -63,6 +65,7 @@ export const startContactChange = async (userId: string, kind: Kind, raw: string
     value = phone;
   }
 
+  await takeCodeSend('contact', { userId });
   // One change at a time: starting again replaces the old code.
   await prisma.userVerification.deleteMany({
     where: { userId, verificationType: kind, target: { startsWith: PREFIX }, isVerified: false },
@@ -91,6 +94,7 @@ const pending = async (userId: string, verificationId: string) => {
 
 export const resendContactCode = async (userId: string, verificationId: string) => {
   const { v, kind, value } = await pending(userId, verificationId);
+  await takeCodeSend('contact', { userId });
   const code = generateOTP();
   // A new code gets a fresh 5 guesses.
   await prisma.userVerification.update({
@@ -101,7 +105,11 @@ export const resendContactCode = async (userId: string, verificationId: string) 
   return { verification_id: v.id, kind, sent_to: mask(kind, value), expires_in_minutes: config.otpExpiryMinutes };
 };
 
-export const finishContactChange = async (userId: string, verificationId: string, code: string) => {
+/**
+ * The code to the new address was right: switch to it. Every other session is signed out (a stolen
+ * session elsewhere can't keep going); `sid`, the session that made the change, stays.
+ */
+export const finishContactChange = async (userId: string, verificationId: string, code: string, sid?: string) => {
   const { v, kind, value } = await pending(userId, verificationId);
   if (!v.expiresAt || isOTPExpired(v.expiresAt)) throw new Error('That code has expired. Send a new one.');
   if (!(await checkRowCode(v.id, code))) throw new Error("That code isn't right. Check it and try again.");
@@ -114,6 +122,7 @@ export const finishContactChange = async (userId: string, verificationId: string
         data: kind === 'email' ? { email: value, isVerified: true, updatedAt: new Date() } : { phoneNumber: value, updatedAt: new Date() },
       }),
       prisma.userVerification.delete({ where: { id: v.id } }),
+      prisma.refreshToken.updateMany(otherSessionsRevoke(userId, sid)),
     ]);
   } catch (e: any) {
     if (e?.code === 'P2002') throw new Error(`That ${kind === 'email' ? 'email' : 'number'} is already on another account`);

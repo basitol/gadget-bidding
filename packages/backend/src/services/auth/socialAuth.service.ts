@@ -14,6 +14,8 @@ export interface SocialIdentity {
   provider: 'google' | 'apple';
   providerUserId: string;
   email?: string;
+  /** The provider says this email is verified (Google / Apple `email_verified`). */
+  emailVerified: boolean;
   fullName?: string;
   avatarUrl?: string;
 }
@@ -78,10 +80,13 @@ export const verifyGoogleIdToken = async (
     throw new Error('Google token issued for an unknown client');
   }
 
+  const verified = !!data.email && String(data.email_verified) === 'true';
   return {
     provider: 'google',
     providerUserId: data.sub,
-    email: data.email && data.email_verified === 'true' ? data.email : undefined,
+    // An email Google hasn't verified is never used.
+    email: verified ? data.email : undefined,
+    emailVerified: verified,
     fullName: data.name,
     avatarUrl: data.picture,
   };
@@ -141,9 +146,12 @@ export const verifyAppleIdToken = async (
     throw new Error('Invalid Apple identity token');
   }
 
+  const email = typeof payload.email === 'string' && payload.email ? payload.email : undefined;
   return {
     provider: 'apple',
     providerUserId: payload.sub as string,
-    email: payload.email as string | undefined,
+    email,
+    // Apple sends true or "true".
+    emailVerified: !!email && String(payload.email_verified) === 'true',
   };
 };

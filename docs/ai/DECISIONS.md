@@ -42,6 +42,15 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 
 ## Auth and accounts
 
+- **Other sessions end after an email, phone or 2-step change (2026-12-02).** On, off, method change or a new authenticator revoke every other refresh token; the session that made the change stays. Access tokens carry `sid` and `authenticate` checks it for every role. — *A stolen session elsewhere mustn't survive the owner securing the account.*
+- **`authenticate` reads the account from the DB on every request (one query, `services/auth/sessionUser.ts`):** role, is_active, admin role, session. The token's role claim is ignored (admin routes and the socket too). — *A demoted or suspended account loses access at once.*
+- **Access tokens: 15 min for admins (`JWT_ADMIN_ACCESS_EXPIRY`), at most 1 h for the apps (`JWT_ACCESS_EXPIRY`); higher env values fall back to the cap with a warning.** Both clients refresh on 401.
+- **Per-account limits in `auth_limits`, one statement per hit.** "Confirm it's you" locks after 5 wrong passwords in 15 min, for 15 min (admin "change my password" shares it). Code guesses 30/hour, codes sent 10/hour, per account per purpose. — *Per-IP limits don't stop many IPs on one account; Postgres because Redis is optional.*
+- **Sign-up, register and resend-otp never say whether an account exists.** Taken addresses get a row that never matches and their inbox gets a "log in instead" email; login with an unknown email runs a dummy password compare.
+- **Phones: Nigerian mobiles only (`+234[789][01]…`), `+999` test numbers outside production; `sendSMS` refuses everything else.** — *SMS pumping.*
+- **Google/Apple joins an existing account only when the provider and our account have both verified the email (owner's pick, 2026-12-02).** Otherwise 409 `LINK_IN_SETTINGS`: sign in with the password and link it in Settings (`/me/social-accounts`, needs "Confirm it's you").
+- **The payout account needs a "Confirm it's you" token, not the password alone (owner's pick, 2026-12-02).** Old apps get "Update the app to change this."
+
 - **Email-first buyer sign-up** (`/auth/signup/email → /verify → /complete`); accounts get a synthetic `+9…` phone like social login. — *Design has no phone step; phone is collected later.*
 - **Phone/SMS is on hold for auth; email is the code channel (2026-12-02, owner).** — *Termii and other SMS providers have sender-verification issues. `users.phone_number` stays required + unique, so test and seed accounts carry placeholder `+999…` phones. `@example.com` QA accounts can't receive emailed codes: flows that need one (password reset, email 2-step) need an inbox the tester owns.*
 - **Two per-network code limits (2026-12-02, owner's call): checking a code 20 per 15 min, sending a code 6 per 15 min.** — *Each code already dies after 5 wrong guesses (#21), so the check limit only stops one network working through many codes; 6 locked out real people (and whole shared IPs) after one slip. Sends stay at 6 so one network can't flood inboxes.*
@@ -137,6 +146,8 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 
 ## Admin
 
+- **Admin session in httpOnly SameSite=Strict cookies (2026-12-02).** Requested with `X-Auth-Mode: cookie`; `gb_admin_at` (Path=/) and `gb_admin_rt` (Path=/api/v1/auth), host-only on the API; changes need `X-CSRF-Token` = HMAC(sid). CORS credentials and the socket cookie only from `FRONTEND_URL` (must be exactly `https://admin.gadgetsbidding.com`). The dashboard must be same-site with the API, so `*.vercel.app` previews can't sign in. The app keeps Bearer tokens. — *No token readable by page script.*
+- **Admin "Reset 2-step" for sellers (owner's pick, 2026-12-02).** Super admin only, after "Confirm it's you": 2-step off, backup codes and trusted devices cleared, every session signed out, seller emailed, payouts paused 72 h (a longer pause is kept), audited `seller_two_step_reset`. Button on the seller's admin page.
 - **Admin site Content-Security-Policy (2026-12-02, `packages/admin-dashboard/vercel.json`).** Scripts only from the site; inline styles allowed (sonner injects a `<style>`); images from https/data/blob; fonts bundled; `connect-src` only `api.gadgetsbidding.com` (https + wss); no framing; `object-src 'none'`. A new outside host (analytics, another API) must be added there. Tokens are still in localStorage (moving them to cookies is a bigger change, not done). — *Limits what injected script could do with the stored tokens.*
 - **Users admin: `account_restrictions` (suspend | pause_listings) with real effects; sellers with live auctions or escrow need a second admin to approve.**
 - **Admin system states use real data only.** (The "no Super admin tier" note is superseded: real roles exist now, see below.)
