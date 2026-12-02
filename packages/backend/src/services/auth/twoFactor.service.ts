@@ -14,7 +14,7 @@ import {
   writeTotpStore,
 } from './totp';
 import { forgetTrustedDevices } from './trustedDevices';
-import { makeBackupCodes } from './backupCodes';
+import { backupCodesLeft, makeBackupCodes } from './backupCodes';
 import { TOO_MANY_CODES, TooManyCodeAttemptsError, checkRowCode, claimCodeAttempt } from './codeAttempts';
 import { requireReauth, type ReauthProof } from './reauth.service';
 
@@ -65,11 +65,16 @@ const liveMethod = (user: { twoFactorEnabled: boolean; twoFactorMethod: string |
 export const getTwoFactorStatus = async (userId: string) => {
   const user = await loadUser(userId);
   const smsPhone = user.twoFactorPhone || user.sellerApplication?.businessPhone || null;
+  const method = liveMethod(user);
+  // Backup codes exist only alongside the authenticator app.
+  const codes = method === 'totp' ? await backupCodesLeft(userId) : { left: 0, total: 0 };
   return {
     enabled: user.twoFactorEnabled,
-    method: liveMethod(user),
+    method,
     email_hint: user.email ? maskEmail(user.email) : null,
     sms_phone_hint: smsPhone ? maskPhone(smsPhone) : null,
+    backup_codes_left: codes.left,
+    backup_codes_total: codes.total,
   };
 };
 
@@ -210,4 +215,20 @@ export const confirmTwoFactorSetup = async (
 
   logger.info(`2-step sign-in on (${update.twoFactorMethod}) for user ${userId}`);
   return { ...toPublicUser(updated.row), ...(updated.codes ? { backup_codes: updated.codes } : {}) };
+};
+
+/**
+ * POST /auth/2fa/backup-codes: a new set of backup codes (the old ones stop working) for anyone with
+ * 2-step by authenticator app on. Needs "Confirm it's you" (password and the app code, or a backup
+ * code). Emailed and texted 2-step have no backup codes. Team members use POST /admin/me/backup-codes.
+ */
+export const newBackupCodes = async (userId: string, reauth: ReauthProof): Promise<{ codes: string[] }> => {
+  const user = await loadUser(userId);
+  if (liveMethod(user) !== 'totp') {
+    throw new Error('Backup codes come with 2-step sign-in by authenticator app. Set that up first.');
+  }
+  await requireReauth(userId, reauth);
+  const codes = await makeBackupCodes(userId);
+  logger.info(`New backup codes made for user ${userId}`);
+  return { codes };
 };

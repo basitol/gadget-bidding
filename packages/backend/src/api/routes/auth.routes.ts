@@ -196,7 +196,8 @@ router.post(
  *   POST /2fa/setup      — { method: totp | sms } → { secret, otpauth_uri } | { verification_id, phone_hint }
  *   POST /2fa/confirm    — { method, code, verification_id? } → the updated user
  *   PUT  /2fa            — { enabled, reauth_token }: the emailed code on/off (off clears every method)
- * Setting up, and turning on/off, need a reauth_token from POST /auth/reauth (below).
+ *   POST /2fa/backup-codes — { reauth_token } → { codes }: a new set (authenticator 2-step only)
+ * Setting up, turning on/off and new backup codes need a reauth_token from POST /auth/reauth (below).
  */
 router.post(
   '/login/2fa',
@@ -223,6 +224,7 @@ router.post(
   authController.confirmTwoFactor
 );
 router.put('/2fa', authRateLimiter, authenticate, authController.setTwoFactor);
+router.post('/2fa/backup-codes', authRateLimiter, authenticate, authController.newBackupCodes);
 
 /**
  * "Confirm it's you" before a sensitive change (email/phone change, 2-step changes, backup codes,

@@ -378,6 +378,28 @@ export const confirmTwoFactor = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * POST /api/v1/auth/2fa/backup-codes { reauth_token } — a new set of backup codes (authenticator
+ * 2-step only); the old ones stop working. → { codes }, shown once.
+ */
+export const newBackupCodes = async (req: Request, res: Response) => {
+  try {
+    if (!req.user) return sendError(res, 'User not authenticated', 401);
+    const result = await twoFactorService.newBackupCodes(req.user.user_id, reauthOf(req));
+    auditService.recordAuditEventSafe({
+      req,
+      userId: req.user.user_id,
+      action: 'backup_codes_made',
+      resourceType: 'user',
+      resourceId: req.user.user_id,
+      changes: { count: result.codes.length } as never,
+    });
+    sendSuccess(res, result, 'New backup codes made');
+  } catch (error: any) {
+    sendError(res, error.message || "Couldn't make new backup codes", 400);
+  }
+};
+
 /* ---------- Confirm it's you (before a sensitive change) ---------- */
 
 /** GET /api/v1/auth/reauth — { two_factor_method, email_code, email_hint } */
