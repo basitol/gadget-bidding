@@ -57,6 +57,19 @@ export const byLabel = (iso: string, now = Date.now()) =>
 export const dayLabel = (iso: string) =>
   new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * "Wed 9 Dec" for the Lagos day a time falls on (Lagos is UTC+1 all year; no Intl time zones on
+ * Hermes). For hub storage days, which end at midnight Lagos whatever the phone's time zone.
+ */
+export const lagosDayLabel = (iso: string | null | undefined) => {
+  if (!iso) return '';
+  const l = new Date(new Date(iso).getTime() + 3_600_000);
+  return `${WEEKDAYS[l.getUTCDay()]} ${l.getUTCDate()} ${MONTHS[l.getUTCMonth()]}`;
+};
+
 /** The item's short name for sentences: "Galaxy S23" from "Galaxy S23 · 256 GB". */
 export const shortTitle = (title: string) => title.split(' · ')[0] || title;
 

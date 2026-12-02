@@ -8,6 +8,8 @@ import { HubError, collectCodeOf, hubAdminSummary, inspectionFailed, markHandedB
 import { caseLabel, markReturnedToSeller } from '../buyer/case.service';
 import { sellerCode } from '../buyer/sellerSummary.service';
 import { REVIEW_TARGET_HOURS } from './overview.service';
+import { freeUntil as storageFreeUntil, keptUntil, mayDispose, storageDay, storageStart } from '../seller/hubStorage.logic';
+import { storageChargedFor } from '../seller/hubStorage.service';
 import {
   STOCK_STAGE,
   atHubLabel,
@@ -42,7 +44,6 @@ import {
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DAY = 86_400_000;
 const num = (v: unknown) => (v == null ? 0 : Number(String(v)));
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
@@ -116,7 +117,7 @@ const STAFF_ID_LABEL: Record<string, string> = {
   voters_card: "Voter's card",
 };
 
-const caseReturnOf = (
+export const caseReturnOf = (
   disputes: { id: string; caseNumber: number; evidence: unknown; return: { status: string; sellerReturnMethod: string | null; returnedToSellerAt: Date | null; receivedAt: Date | null; refundedAt: Date | null } | null }[]
 ) => {
   const d = disputes.find(x => x.return && ['received', 'refunded'].includes(x.return.status));
@@ -129,6 +130,13 @@ const caseReturnOf = (
     returnedAt: d.return.returnedToSellerAt,
     atHubSince: d.return.receivedAt ?? d.return.refundedAt,
   };
+};
+
+const lastPaymentEvent = (events: { kind: string; status: string; createdAt: Date }[], status: string) => {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].kind === 'payment' && events[i].status === status) return events[i].createdAt;
+  }
+  return null;
 };
 
 const lastEvent = (events: { kind: string; status: string; createdAt: Date }[], status: string) => {
@@ -706,7 +714,8 @@ const stockSelect = {
   updatedAt: true,
   auction: { select: { gadget: { select: { title: true, images: true } } } },
   seller: { select: sellerSelect },
-  events: { where: { kind: 'fulfillment' }, select: { kind: true, status: true, createdAt: true }, orderBy: { createdAt: 'asc' as const } },
+  // Arrivals, and when it was refunded (hub storage counts from then for some items).
+  events: { where: { kind: { in: ['fulfillment', 'payment'] } }, select: { kind: true, status: true, createdAt: true }, orderBy: { createdAt: 'asc' as const } },
   disputes: {
     select: { id: true, caseNumber: true, status: true, evidence: true, return: true },
     orderBy: { createdAt: 'desc' as const },
@@ -734,10 +743,24 @@ export const getStock = async (now = new Date()) => {
     take: 1000,
   });
 
-  const rows = orders
+  const built = orders
     .map(o => stockRow(o, now))
     .filter((r): r is NonNullable<typeof r> => !!r)
     .sort((a, b) => b.days - a.days || a.order_number.localeCompare(b.order_number));
+  // Storage charged so far on items waiting for their seller (the job charges ₦1,000 a day after 7 free days).
+  const charged = await storageChargedFor(built.filter(r => r.storage).map(r => r.order_id));
+  const rows = built.map(r =>
+    r.storage
+      ? {
+          ...r,
+          storage: {
+            ...r.storage,
+            fee_so_far: charged.get(r.order_id)?.amount ?? 0,
+            days_charged: charged.get(r.order_id)?.days ?? 0,
+          },
+        }
+      : r
+  );
 
   const today = lagosDayKey(now);
   const ridersToday = rows.filter(r => r.stage === 'ready_rider' && r.window && lagosDayKey(new Date(r.window.start)) === today).length;
@@ -783,7 +806,17 @@ const stockRow = (o: StockRowOrder, now: Date) => {
   const jobKind: JobKind | null = stage === 'ready_rider' ? (caseReturn || o.paymentStatus === 'refunded' ? 'return' : 'delivery') : null;
   const job = jobKind ? o.riderJobs.find(j => j.kind === jobKind) ?? null : null;
   const window = job?.windowStart && job.windowEnd ? { start: job.windowStart.toISOString(), end: job.windowEnd.toISOString(), label: windowLabel(job.windowStart, job.windowEnd, now) } : null;
-  const freeUntil = (from: Date | null | undefined) => (from ? new Date(from.getTime() + SELLER_POLICY.freeCollectionDays * DAY) : null);
+  // Waiting for the seller to collect: hub storage (hubStorage.logic) counts from this.
+  const waitingSince = storageStart({
+    paymentStatus: o.paymentStatus,
+    fulfillmentStatus: o.fulfillmentStatus,
+    failedChoice: o.failedChoice,
+    failedChoiceAt: o.failedChoiceAt,
+    returnedToSellerAt: o.returnedToSellerAt,
+    refundedAt: lastPaymentEvent(o.events, 'refunded'),
+    receivedAt: lastEvent(o.events, 'received_by_backoffice'),
+    caseReturn: caseReturn ? { method: caseReturn.method, atHubSince: caseReturn.atHubSince, returnedAt: caseReturn.returnedAt } : null,
+  });
 
   let sub = store?.name ?? '';
   let next = '';
@@ -822,9 +855,16 @@ const stockRow = (o: StockRowOrder, now: Date) => {
     case 'seller_collect': {
       const failedCheck = !caseReturn;
       sub = failedCheck ? 'Failed inspection' : `Returned by the buyer · ${caseReturn!.case_number}`;
-      const until = freeUntil(failedCheck ? o.failedChoiceAt : caseReturn!.atHubSince);
+      const until = waitingSince ? storageFreeUntil(waitingSince) : null;
       const code = failedCheck ? collectCodeOf(o.orderNumber) : o.orderNumber;
-      next = `Code ${code}${until ? ` · free until ${dayMonth(until)}` : ''}`;
+      const when = !until
+        ? ''
+        : waitingSince && mayDispose(waitingSince, now)
+          ? ` · uncollected after ${dayMonth(keptUntil(waitingSince))}, may be disposed of`
+          : until.getTime() >= now.getTime()
+            ? ` · free until ${dayMonth(until)}`
+            : ` · storage since ${dayMonth(new Date(until.getTime() + 1))}`;
+      next = `Code ${code}${when}`;
       action = { kind: 'collect', label: 'Mark collected', code };
       break;
     }
@@ -853,6 +893,18 @@ const stockRow = (o: StockRowOrder, now: Date) => {
     window,
     job_kind: jobKind,
     action,
+    /** Waiting for the seller to collect: days waiting and storage (fee so far is filled in by getStock). */
+    storage: waitingSince
+      ? {
+          since: waitingSince.toISOString(),
+          days: storageDay(waitingSince, now),
+          free_until: storageFreeUntil(waitingSince).toISOString(),
+          kept_until: keptUntil(waitingSince).toISOString(),
+          may_dispose: mayDispose(waitingSince, now),
+          fee_so_far: 0,
+          days_charged: 0,
+        }
+      : null,
   };
 };
 

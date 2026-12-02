@@ -85,13 +85,28 @@ export interface HubView {
     can_second_check: boolean;
     refunded: boolean;
     collect_code: string;
+    /** Free to collect until the end of this day. */
     collect_by: string | null;
+    /** Storage while it waits for them (missing on older servers). */
+    storage?: HubStorage | null;
     returned_at: string | null;
   } | null;
   hub: { name: string; address: string; hours: string };
   fees: { rider_pickup: number; return_delivery: number; storage_per_day: number; free_collection_days: number };
   can_send: boolean;
   case_open: boolean;
+}
+
+/** Hub storage on an item waiting for the seller: free until, then a daily fee taken from payouts. */
+export interface HubStorage {
+  free_until: string;
+  charged_from: string;
+  fee_per_day: number;
+  charged_so_far: number;
+  days_charged: number;
+  /** We may dispose of it after this. */
+  kept_until: string;
+  may_dispose: boolean;
 }
 
 export interface RiderSlot {

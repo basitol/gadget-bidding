@@ -1241,6 +1241,8 @@ model SellerCharge {
   /// pending → applied (taken off a payout) | waived
   status    String    @default("pending") @db.VarChar(20)
   payoutId  String?   @map("payout_id") @db.Uuid
+  /// Hub storage: the Lagos day this ₦1,000 is for (one charge per order per day; null for other charges).
+  storageDay DateTime? @map("storage_day") @db.Date
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   appliedAt DateTime? @map("applied_at") @db.Timestamp(6)
 
@@ -1250,6 +1252,7 @@ model SellerCharge {
   payout  SellerPayout? @relation(fields: [payoutId], references: [id], onDelete: SetNull)
 
   @@unique([disputeId, reason], map: "seller_charges_dispute_reason_key")
+  @@unique([orderId, storageDay], map: "seller_charges_order_storage_day_key")
   @@index([sellerId, status], map: "idx_seller_charges_seller")
   @@map("seller_charges")
 }

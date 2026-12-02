@@ -132,7 +132,10 @@ export interface SellerCaseSide {
     buyer_return_status: 'started' | 'received' | 'refunded' | null;
     buyer_return_due_at: string | null;
     at_hub_since: string | null;
+    /** Free to collect until the end of this day, then storage. */
     free_until: string | null;
+    /** We may dispose of it after this (missing on older servers). */
+    kept_until?: string | null;
     returned_at: string | null;
     charge: { amount: number; status: 'pending' | 'applied' | 'waived' } | null;
     can_choose: boolean;

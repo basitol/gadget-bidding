@@ -15,6 +15,7 @@ import * as biddingService from '../services/bidding/bidding.service';
 import * as missedPaymentService from '../services/buyer/missedPayment.service';
 import * as idempotencyService from '../services/idempotency/idempotency.service';
 import * as payoutsService from '../services/seller/payouts.service';
+import * as hubStorage from '../services/seller/hubStorage.service';
 import { lastPayoutTime } from '../services/seller/payoutSchedule';
 import { Client } from 'pg';
 import {
@@ -2004,6 +2005,82 @@ const testPayoutRunLiveFailures = () =>
     assert(final?.sent === 0 && transfersFor(stuck.reference) === 1, 'Requeued transfer was sent twice');
   });
 
+/**
+ * Hub storage (owner's rule): an item waiting at the hub for its seller is free for 7 days, then a
+ * ₦1,000 pending seller charge per Lagos day up to day 30, added by the job however often it runs
+ * (one per order per day in the database), and taken off the seller's 6 pm payout like the rider
+ * charges. The day-14 reminder goes once. Items our rider is taking back aren't charged.
+ */
+const testHubStorageCharges = () =>
+  withPayoutsLive(false, async () => {
+    const now = futureRun();
+    const seller = await createPayableSeller(16501);
+    const due = await createReadyOrder(seller, 16511, 50000);
+    // A failed check the seller chose to collect, 10 Lagos days before `now`.
+    const waiting = await createReadyOrder(seller, 16512, 30000);
+    const riderBack = await createReadyOrder(seller, 16513, 30000);
+    const chosen = new Date(now.getTime() - 10 * DAY_MS);
+    for (const [o, choice] of [
+      [waiting, 'collect'],
+      [riderBack, 'deliver'],
+    ] as const) {
+      await prisma.order.update({
+        where: { id: o.id },
+        data: {
+          paymentStatus: 'refunded',
+          fulfillmentStatus: 'received_by_backoffice',
+          payoutStatus: 'held',
+          failedChoice: choice,
+          failedChoiceAt: chosen,
+        },
+      });
+    }
+    const storageOf = (orderId: string) =>
+      prisma.sellerCharge.findMany({ where: { orderId, storageDay: { not: null } }, orderBy: { storageDay: 'asc' } });
+
+    // Day 10: days 8, 9 and 10, even with two runs at once (two servers, or a slow tick).
+    await Promise.all([hubStorage.chargeHubStorage(now), hubStorage.chargeHubStorage(now)]);
+    let charges = await storageOf(waiting.id);
+    assert(charges.length === 3, `Expected 3 storage days by day 10, got ${charges.length}`);
+    assert(charges.every(c => toNumber(c.amount) === 1000 && c.status === 'pending' && c.sellerId === seller.id), 'Storage charges are not pending ₦1,000 for the seller');
+    assert(/^Hub storage, (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d{1,2} [A-Z][a-z]{2}$/.test(charges[0].reason), `Bad charge reason ${charges[0].reason}`);
+    assert((await storageOf(riderBack.id)).length === 0, 'An item our rider is taking back was charged storage');
+    const again = await hubStorage.chargeHubStorage(now);
+    assert(again.charged === 0 && (await storageOf(waiting.id)).length === 3, 'Running again the same day charged again');
+    const reminder = () =>
+      prisma.notification.count({ where: { userId: seller.id, data: { path: ['reminder'], equals: 'hub_storage_14' } } });
+    assert((await reminder()) === 0, 'Storage reminder sent before day 14');
+
+    // Day 15 (the job was down for days): the missed days are caught up, the day-14 reminder goes once.
+    const later = new Date(now.getTime() + 5 * DAY_MS);
+    await hubStorage.chargeHubStorage(later);
+    await hubStorage.chargeHubStorage(later);
+    charges = await storageOf(waiting.id);
+    assert(charges.length === 8, `Expected 8 storage days by day 15, got ${charges.length}`);
+    assert(new Set(charges.map(c => c.storageDay!.toISOString())).size === 8, 'A storage day was charged twice');
+    assert((await reminder()) === 1, 'The day-14 storage reminder was not sent exactly once');
+
+    // Taken off the 6 pm payout like any pending charge: ₦50,000 − ₦8,000.
+    const run = await payoutsService.runDuePayouts(later, { sellerIds: [seller.id] });
+    assert(run?.created.length === 1, 'The payout run made no batch');
+    const [batch] = await batchesOf(seller.id);
+    assert(toNumber(batch.amount) === 42000 && toNumber(batch.chargesTotal) === 8000, `Batch ${toNumber(batch.amount)} with charges ${toNumber(batch.chargesTotal)}, expected 42000 and 8000`);
+    assert((await storageOf(waiting.id)).every(c => c.status === 'applied' && c.payoutId === batch.id), 'Storage charges were not taken off the payout');
+    assert((await orderRow(due.id)).payoutBatchId === batch.id, 'The due order was not in the batch');
+
+    // Day 40: charging stops at day 30 (23 days, ₦23,000), and it's never charged again.
+    const muchLater = new Date(now.getTime() + 30 * DAY_MS);
+    await hubStorage.chargeHubStorage(muchLater);
+    charges = await storageOf(waiting.id);
+    assert(charges.length === 23, `Expected storage to stop at 23 days, got ${charges.length}`);
+    assert(charges.reduce((sum, c) => sum + toNumber(c.amount), 0) === 23000, 'Storage came to more than ₦23,000');
+
+    // Collected: nothing more is added.
+    await prisma.order.update({ where: { id: waiting.id }, data: { returnedToSellerAt: muchLater, fulfillmentStatus: 'cancelled' } });
+    const after = await hubStorage.chargeHubStorage(new Date(muchLater.getTime() + DAY_MS));
+    assert(after.charged === 0, 'A collected item was charged storage');
+  });
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -2032,6 +2109,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['6 pm payout run: marked paid once by hand; failed goes to the next 6 pm', testPayoutSettledByHand],
   ['6 pm payout run (live, Paystack faked): one transfer in kobo, webhook settles once', testPayoutRunLiveTransfers],
   ['6 pm payout run (live): refused and stuck transfers never pay twice', testPayoutRunLiveFailures],
+  ['Hub storage: ₦1,000 a day after 7 free days, once per day, off the 6 pm payout', testHubStorageCharges],
 ];
 
 const run = async () => {

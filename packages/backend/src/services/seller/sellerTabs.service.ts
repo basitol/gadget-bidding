@@ -1,7 +1,7 @@
-import { SELLER_POLICY } from '@gadget-bidding/shared';
 import prisma from '../../config/prisma';
 import { endedByLabel, enderNames } from './endedBy';
 import { SOLD } from './store.service';
+import { freeUntil } from './hubStorage.logic';
 import { caseLabel } from '../buyer/case.service';
 import { dropoffDueOf, dropoffDueAt } from '../order/order.service';
 import { hubFlags } from './hub.service';
@@ -390,9 +390,8 @@ export const getSellerHome = async (sellerId: string, opts: { forStaff?: boolean
         order_id: o.id,
         title: `Collect ${o.orderNumber} from the hub`,
         item: o.auction?.gadget?.title ?? 'Gadget',
-        due_at: o.failedChoiceAt
-          ? new Date(o.failedChoiceAt.getTime() + SELLER_POLICY.freeCollectionDays * 24 * HOUR).toISOString()
-          : null,
+        // Free until the end of the last free day; storage after that (hubStorage.logic).
+        due_at: o.failedChoiceAt ? freeUntil(o.failedChoiceAt).toISOString() : null,
       });
       continue;
     }

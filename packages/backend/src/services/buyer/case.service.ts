@@ -3,6 +3,7 @@ import fs from 'fs';
 import { v2 as cloudinary } from 'cloudinary';
 import config from '../../config';
 import prisma from '../../config/prisma';
+import { freeUntil, keptUntil } from '../seller/hubStorage.logic';
 import { Prisma } from '../../generated/prisma';
 import logger from '../../utils/logger';
 import { isCloudinaryEnabled } from '../media/cloudinary.service';
@@ -197,7 +198,9 @@ const sellerSide = async (d: LoadedCase, viewer: 'seller' | 'team') => {
             buyer_return_status: r?.status ?? null,
             buyer_return_due_at: r?.dueAt.toISOString() ?? null,
             at_hub_since: atHub?.toISOString() ?? null,
-            free_until: atHub ? new Date(atHub.getTime() + SELLER_POLICY.freeCollectionDays * DAY).toISOString() : null,
+            // Free until the end of the last free day, then storage (hubStorage.logic; the job charges it).
+            free_until: atHub ? freeUntil(atHub).toISOString() : null,
+            kept_until: atHub ? keptUntil(atHub).toISOString() : null,
             returned_at: r?.returnedToSellerAt?.toISOString() ?? null,
             charge: charge ? { amount: toNumber(charge.amount), status: charge.status } : null,
             can_choose: isSeller && refundDecided && !r?.returnedToSellerAt,
