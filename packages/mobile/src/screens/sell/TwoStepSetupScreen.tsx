@@ -2,19 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Image, Linking, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePreventRemove, type NavigationAction } from '@react-navigation/native';
-import { A, AuthButton, AuthShell, AuthTitle, CodeBoxes, TextLink, authStyles } from '../../components/auth/GlassAuthKit';
+import { A, AuthButton, AuthShell, AuthTitle, CodeBoxes, authStyles } from '../../components/auth/GlassAuthKit';
 import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
 import { GlassCard } from '../../components/glass';
 import { fonts } from '../../constants';
-import { authService } from '../../services';
+import { authService, meService } from '../../services';
 import type { TwoFactorStatus, UserWithTwoFactor } from '../../services/auth.service';
 import { useAuthStore } from '../../store';
 import { useToastStore } from '../../store/toastStore';
 import { TickRow } from './listing/kit';
 
 /**
- * 2-step sign-in for sellers (route 'TwoStepSetup'): choose a method → add the key / text a code →
- * enter the code → (authenticator app) save the backup codes → done. Required before the first payout.
+ * 2-step sign-in for sellers (route 'TwoStepSetup'). Required before the first payout.
+ *   Authenticator app (recommended): add the key → enter the code → save the backup codes → done.
+ *   Email code: "Confirm it's you" → done (the existing PUT /auth/2fa; no backup codes).
+ * Text message is hidden while SMS is on hold (Termii); sellers already on it still sign in with it.
  */
 
 const toast = (m: string, t: 'success' | 'error' = 'error') => useToastStore.getState().show(m, t);
@@ -23,12 +25,11 @@ const errText = (e: unknown, fallback: string) => (e instanceof Error && e.messa
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const Clipboard: { setString(value: string): void } = require('react-native/Libraries/Components/Clipboard/Clipboard').default;
 
-type Method = 'totp' | 'sms';
-/** 1 method · 2 key or phone · 3 code · 4 backup codes (authenticator app only) · 5 done */
+type Method = 'totp' | 'email';
+/** 1 method · 2 key · 3 code · 4 backup codes · 5 done (email goes 1 → 5) */
 type Step = 1 | 2 | 3 | 4 | 5;
 const CODES: Step = 4;
 const DONE: Step = 5;
-const RESEND_SECONDS = 30;
 
 /** "ABCD EFGH IJKL …": easier to read and type. */
 const groupKey = (key: string) => (key.match(/.{1,4}/g) ?? []).join(' ');
@@ -45,8 +46,6 @@ export const TwoStepSetupScreen: React.FC<{
   const [busy, setBusy] = useState(false);
 
   const [totp, setTotp] = useState<{ secret: string; otpauth_uri: string } | null>(null);
-  const [sms, setSms] = useState<{ verification_id: string; phone_hint: string } | null>(null);
-  const [resendIn, setResendIn] = useState(0);
 
   const [code, setCode] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -80,22 +79,13 @@ export const TwoStepSetupScreen: React.FC<{
   useEffect(() => {
     authService
       .getTwoFactor()
-      .then(s => {
-        setStatus(s);
-        if (s.method === 'sms' && s.sms_phone_hint) setMethod('sms');
-        else if (!s.sms_phone_hint) setMethod('totp');
-      })
+      .then(setStatus)
       .catch(() => setStatus({ enabled: false, method: null, email_hint: null, sms_phone_hint: null }));
   }, []);
 
-  useEffect(() => {
-    if (resendIn <= 0) return;
-    const t = setTimeout(() => setResendIn(s => s - 1), 1000);
-    return () => clearTimeout(t);
-  }, [resendIn]);
-
-  const phoneHint = sms?.phone_hint ?? status?.sms_phone_hint ?? null;
-  const smsAvailable = !!status?.sms_phone_hint;
+  const emailHint = status?.email_hint ?? null;
+  // The server needs an email on the account; sellers sign up with one, so this is a backstop.
+  const emailAvailable = status === null || !!emailHint;
 
   const finish = () => {
     if (confirmed.current) {
@@ -114,13 +104,23 @@ export const TwoStepSetupScreen: React.FC<{
     setStep((step - 1) as Step);
   };
 
-  /* ---- Step 1 → 2 ---- */
+  /* ---- Step 1 → 2 (app), or straight to done (email) ---- */
   const chooseMethod = async () => {
-    if (method === 'sms') return setStep(2);
     const token = await confirmItsYou('to set up 2-step sign-in');
     if (!token) return;
     setBusy(true);
     try {
+      if (method === 'email') {
+        const res = await meService.setTwoFactor(true, token);
+        const current = useAuthStore.getState().user as UserWithTwoFactor | null;
+        if (current) {
+          confirmed.current = { ...current, two_factor_enabled: res.two_factor_enabled, two_factor_method: 'email' };
+          authService.persistUser(confirmed.current).catch(() => undefined);
+        }
+        setBackupCodes([]);
+        setStep(DONE);
+        return;
+      }
       setTotp(await authService.setupAuthenticator(token));
       setStep(2);
     } catch (e) {
@@ -130,32 +130,13 @@ export const TwoStepSetupScreen: React.FC<{
     }
   };
 
-  /* ---- SMS: text a code (step 2, and "Send a new code" on step 3) ---- */
-  const sendCode = async () => {
-    const token = await confirmItsYou('to set up 2-step sign-in');
-    if (!token) return;
-    setBusy(true);
-    try {
-      setSms(await authService.sendTwoFactorSetupCode(token));
-      setResendIn(RESEND_SECONDS);
-      setCode('');
-      setCodeError(null);
-      if (step === 3) toast('We sent a new code', 'success');
-      setStep(3);
-    } catch (e) {
-      toast(errText(e, "We couldn't send the code. Try again."));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /* ---- Step 3 → 4 (backup codes) or 5 ---- */
+  /* ---- Step 3 → 4 (backup codes), or 5 on an older server that sends none ---- */
   const confirm = async (value = code) => {
     if (value.length !== 6 || busy) return;
     setBusy(true);
     setCodeError(null);
     try {
-      const res = await authService.confirmTwoFactor(method, value, method === 'sms' ? sms?.verification_id : undefined);
+      const res = await authService.confirmTwoFactor('totp', value);
       confirmed.current = res.user;
       setBackupCodes(res.backupCodes);
       setSaved(false);
@@ -188,13 +169,9 @@ export const TwoStepSetupScreen: React.FC<{
 
   const footer =
     step === 1 ? (
-      <AuthButton label="Continue" onPress={chooseMethod} busy={busy} disabled={method === 'sms' && !smsAvailable} />
+      <AuthButton label="Continue" onPress={chooseMethod} busy={busy} disabled={method === 'email' && !emailAvailable} />
     ) : step === 2 ? (
-      method === 'totp' ? (
-        <AuthButton label="Continue" onPress={() => setStep(3)} />
-      ) : (
-        <AuthButton label="Send code" onPress={sendCode} busy={busy} />
-      )
+      <AuthButton label="Continue" onPress={() => setStep(3)} />
     ) : step === 3 ? (
       <AuthButton label="Turn on 2-step sign-in" onPress={() => confirm()} disabled={code.length !== 6} busy={busy} />
     ) : step === CODES ? (
@@ -203,8 +180,8 @@ export const TwoStepSetupScreen: React.FC<{
       <AuthButton label="Finish" onPress={finish} />
     );
 
-  // Text message has no backup-codes step.
-  const progress = method === 'totp' ? { step, of: 5 } : { step: Math.min(step, 4), of: 4 };
+  // Email is two steps: choose, then done.
+  const progress = method === 'totp' ? { step, of: 5 } : { step: step === DONE ? 2 : 1, of: 2 };
 
   return (
     <AuthShell title="2-step sign-in" onBack={back} progress={progress} footer={footer}>
@@ -222,17 +199,15 @@ export const TwoStepSetupScreen: React.FC<{
               onPress={() => setMethod('totp')}
             />
             <MethodCard
-              title="Text message (SMS)"
+              title="Email code"
               sub={
-                status === null
-                  ? 'Codes sent to your business phone'
-                  : smsAvailable
-                    ? `Codes sent to ${status.sms_phone_hint}`
-                    : 'Add a business phone to your seller details first'
+                !emailAvailable
+                  ? 'Add an email to your account first'
+                  : `We email a code to ${emailHint ?? 'your business email'} · no extra app`
               }
-              selected={method === 'sms'}
-              disabled={status !== null && !smsAvailable}
-              onPress={() => setMethod('sms')}
+              selected={method === 'email'}
+              disabled={!emailAvailable}
+              onPress={() => setMethod('email')}
             />
           </View>
         </>
@@ -274,28 +249,11 @@ export const TwoStepSetupScreen: React.FC<{
         </>
       ) : null}
 
-      {step === 2 && method === 'sms' ? (
-        <>
-          <AuthTitle title="Text a code to your phone" sub="We'll send a 6-digit code to your business phone to check it's yours." />
-          <View style={[styles.card, styles.phoneCard]}>
-            <Image source={require('../../../assets/icons/phonecheck.png')} style={styles.phoneIcon} />
-            <View style={styles.flex}>
-              <Text style={styles.cardSub}>Business phone</Text>
-              <Text style={styles.cardTitle}>{phoneHint}</Text>
-            </View>
-          </View>
-        </>
-      ) : null}
-
       {step === 3 ? (
         <>
           <AuthTitle
             title="Enter the 6-digit code"
-            sub={
-              method === 'totp'
-                ? 'Type the code your authenticator app shows for Gadgets Bidding. It changes every 30 seconds.'
-                : `We texted a code to ${phoneHint}. It works for 10 minutes.`
-            }
+            sub="Type the code your authenticator app shows for Gadgets Bidding. It changes every 30 seconds."
           />
           <CodeBoxes
             value={code}
@@ -310,13 +268,6 @@ export const TwoStepSetupScreen: React.FC<{
             <Text style={authStyles.error} accessibilityRole="alert">
               {codeError}
             </Text>
-          ) : null}
-          {method === 'sms' ? (
-            resendIn > 0 ? (
-              <Text style={authStyles.resend}>Send a new code in 0:{String(resendIn).padStart(2, '0')}</Text>
-            ) : (
-              <TextLink label="Send a new code" onPress={sendCode} style={styles.resendLink} />
-            )
           ) : null}
         </>
       ) : null}
@@ -368,7 +319,7 @@ export const TwoStepSetupScreen: React.FC<{
               ? `When you sign in on a new phone, we'll ask for a code from your authenticator app.${
                   backupCodes.length ? ' No phone? Use one of your backup codes.' : ''
                 }`
-              : `When you sign in on a new phone, we'll text a code to ${phoneHint}.`}
+              : `When you sign in on a new phone, we'll email a code to ${emailHint ?? 'your business email'}. Keep that inbox safe: it's how you get back in.`}
           </Text>
         </View>
       ) : null}
@@ -448,11 +399,6 @@ const styles = StyleSheet.create({
 
   note: { marginTop: 16, padding: 16, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.6)' },
   noteText: { color: A.slate, fontSize: 14, lineHeight: 21, fontFamily: fonts.regular },
-
-  phoneCard: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  phoneIcon: { width: 40, height: 40, resizeMode: 'contain' },
-
-  resendLink: { alignSelf: 'center', marginTop: 20 },
 
   hero: { alignItems: 'center', marginTop: 32 },
   heroTile: { width: 88, height: 88, borderRadius: 24, backgroundColor: '#F1F5FF', alignItems: 'center', justifyContent: 'center' },

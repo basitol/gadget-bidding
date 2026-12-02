@@ -653,6 +653,18 @@ describe('"Confirm it\'s you" before sensitive changes (ROADMAP #22)', () => {
     await expect(confirmItsYou(user.id, SID, { reauth_id: again.reauth_id, code: backup })).resolves.toHaveProperty('reauth_token');
   });
 
+  it('moving from the authenticator app to emailed codes removes the old backup codes', async () => {
+    const { user, secret } = totpUser();
+    await makeBackupCodes(user.id);
+    const r: any = await confirmItsYou(user.id, SID, { password: PASSWORD });
+    const ok: any = await confirmItsYou(user.id, SID, { reauth_id: r.reauth_id, code: totpCode(secret) });
+    await expect(setTwoFactor(user.id, true, { token: ok.reauth_token, sid: SID })).resolves.toMatchObject({
+      two_factor_enabled: true,
+      two_factor_method: 'email',
+    });
+    expect(mockDb.twoFactorBackupCode.rows.filter((c: Row) => c.userId === user.id)).toHaveLength(0);
+  });
+
   it('someone else\'s token is refused', async () => {
     const a = addUser();
     const b = addUser();
