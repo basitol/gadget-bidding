@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { refreshQueues } from '@/hooks/useQueues';
 import { useAccess } from '@/lib/access';
 import { ago, friendlyTime, money } from '@/lib/format';
-import { liveAuctionsApi, type AuctionBid, type AuctionDetail } from '@/lib/liveAuctionsApi';
+import { liveAuctionsApi, type AuctionBid, type AuctionDetail, type CancelRequest } from '@/lib/liveAuctionsApi';
 import { connectAdminSocket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
 import { CHECK_TONE } from '../listing-review/parts';
@@ -30,6 +30,7 @@ import {
   th,
 } from '../people/shared';
 import { NEEDS_DECISION, PhaseChip, endingSoon, timeLeft, useNow } from './parts';
+import { CancelAuctionSheet } from './CancelAuctionSheet';
 
 /** /auctions/:id — a new auction, a fresh page. */
 export function AuctionDetailPage() {
@@ -43,8 +44,8 @@ const startedAt = (iso: string) =>
 
 /**
  * One auction (Live auctions › item): its numbers, the bid history with who bid (admins only), the
- * listing, and the fair-bidding checks. Updates as bids land. Cancel is the existing one (before the
- * first bid); Add 1 hour, End now and Pause need a decision.
+ * listing, and the fair-bidding checks. Updates as bids land. Cancel opens CancelAuctionSheet (with bids,
+ * a second admin approves it here); Add 1 hour, End now and Pause need a decision.
  */
 function AuctionView({ id }: { id: string }) {
   const { confirm } = useConfirmDialog();
@@ -52,7 +53,8 @@ function AuctionView({ id }: { id: string }) {
   const [failure, setFailure] = useState<unknown>(null);
   const loaded = useRef(false);
   const [version, setVersion] = useState(0);
-  const [cancelling, setCancelling] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [deciding, setDeciding] = useState(false);
   const now = useNow(1000);
   const canManage = useAccess().can('auctions', 'manage');
 
@@ -121,30 +123,50 @@ function AuctionView({ id }: { id: string }) {
     );
   }
 
-  const open = a.status === 'active' || a.status === 'scheduled';
+  const open = a.status === 'active' || a.status === 'scheduled' || a.status === 'paused';
 
-  const cancel = async () => {
+  const pending = a.cancel_request?.status === 'pending' ? a.cancel_request : null;
+
+  const approve = async () => {
+    if (!pending) return;
+    const bidders = a.stats.bidders;
     if (
       !(await confirm({
         title: `Cancel ${a.title}?`,
-        description:
-          'It comes off the marketplace now, and the seller can’t relist an auction our team cancelled. It has no bids, so no one’s money is held.',
-        confirmLabel: 'Cancel auction',
-        cancelLabel: 'Keep it',
+        description: `${
+          bidders ? `${bidders} bidder${bidders === 1 ? '' : 's'} get their ₦1,000 back and a message that our team cancelled it. ` : ''
+        }${pending.seller_fault ? 'The seller’s listings are paused for 7 days. ' : ''}This can’t be undone.`,
+        confirmLabel: 'Approve cancel',
+        cancelLabel: 'Not yet',
         danger: true,
       }))
     )
       return;
-    setCancelling(true);
+    setDeciding(true);
     try {
-      await liveAuctionsApi.cancel(a.id);
-      toast.success('Auction cancelled', { description: 'It’s off the marketplace.' });
+      await liveAuctionsApi.approveCancel(a.id);
+      toast.success('Auction cancelled', { description: bidders ? 'Bidders got their ₦1,000 back.' : 'It’s off the marketplace.' });
       refreshQueues();
       load();
     } catch (e) {
       toast.error('That didn’t cancel', { description: errorText(e) });
+      load();
     } finally {
-      setCancelling(false);
+      setDeciding(false);
+    }
+  };
+
+  const decline = async () => {
+    if (!pending) return;
+    setDeciding(true);
+    try {
+      await liveAuctionsApi.declineCancel(a.id);
+      toast.success(pending.mine ? 'Request withdrawn' : 'Cancel declined', { description: 'The auction carries on.' });
+      load();
+    } catch (e) {
+      toast.error('That didn’t save', { description: errorText(e) });
+    } finally {
+      setDeciding(false);
     }
   };
 
@@ -157,6 +179,7 @@ function AuctionView({ id }: { id: string }) {
   return (
     <div className="flex flex-col gap-6 pb-16">
       <Seo title={`${a.title} · Live auctions`} description="One auction: bids, listing and fair-bidding checks." path={`/auctions/${a.id}`} noindex />
+      <CancelAuctionSheet auction={a} open={cancelOpen} onClose={() => setCancelOpen(false)} onDone={load} />
 
       <section className="gb-elev rounded-[24px] border border-white/80 bg-white/90 px-6 py-6">
         <div className="flex flex-wrap items-center gap-2">
@@ -169,17 +192,17 @@ function AuctionView({ id }: { id: string }) {
               <Button
                 variant="outline"
                 className={redOutline}
-                disabled={!a.can_cancel || !canManage || cancelling}
+                disabled={!a.can_cancel || !canManage || !!pending}
                 title={
                   !canManage
                     ? 'Your role can see auctions but not change them.'
-                    : a.can_cancel
-                      ? undefined
-                      : 'Needs a decision: cancelling after the first bid doesn’t release bidders’ ₦1,000 holds yet.'
+                    : pending
+                      ? 'A cancel is waiting for another admin.'
+                      : undefined
                 }
-                onClick={cancel}
+                onClick={() => setCancelOpen(true)}
               >
-                {cancelling ? 'Cancelling…' : 'Cancel'}
+                Cancel
               </Button>
             </div>
           ) : null}
@@ -187,7 +210,25 @@ function AuctionView({ id }: { id: string }) {
         {open ? (
           <p id="auction-needs-decision" className="mt-2 text-right text-[13px] text-slate">
             {a.status === 'active' ? 'Add 1 hour, End now and Pause need a decision before they can be built. ' : ''}
-            {a.can_cancel ? 'Cancel works until the first bid.' : 'Cancel needs a decision once there are bids (holds aren’t released yet).'}
+            {pending ? '' : a.cancel_needs_approval ? 'It has bids, so cancelling needs a second admin.' : 'Cancel takes it off the marketplace now.'}
+          </p>
+        ) : null}
+        {pending ? (
+          <CancelWaiting
+            request={pending}
+            canManage={canManage}
+            busy={deciding}
+            onApprove={approve}
+            onDecline={decline}
+          />
+        ) : a.status === 'cancelled' && a.cancel_request?.status === 'approved' ? (
+          <p className="mt-4 rounded-[12px] bg-fill px-4 py-3 text-[14px] text-ink">
+            Cancelled by our team · {a.cancel_request.reason_label}
+            {a.cancel_request.requested_by?.name ? ` · asked by ${a.cancel_request.requested_by.name}` : ''}
+            {a.cancel_request.decided_by?.name && a.cancel_request.decided_by.id !== a.cancel_request.requested_by?.id
+              ? `, approved by ${a.cancel_request.decided_by.name}`
+              : ''}
+            {a.cancel_request.seller_fault ? ' · seller’s listings paused 7 days' : ''}
           </p>
         ) : null}
 
@@ -353,6 +394,55 @@ function Line({ k, children }: { k: string; children: React.ReactNode }) {
     <div className="flex items-center gap-3 border-b border-line px-6 py-3.5 last:border-0">
       <dt className="min-w-0 flex-1 text-[14px] text-slate">{k}</dt>
       <dd className="text-right text-[14px] font-medium text-ink tabular-nums">{children}</dd>
+    </div>
+  );
+}
+
+/** A cancel waiting for a second admin: who asked and why; Approve / Decline, or Withdraw your own. */
+function CancelWaiting({
+  request,
+  canManage,
+  busy,
+  onApprove,
+  onDecline,
+}: {
+  request: CancelRequest;
+  canManage: boolean;
+  busy: boolean;
+  onApprove: () => void;
+  onDecline: () => void;
+}) {
+  return (
+    <div role="status" className="mt-4 flex flex-wrap items-start gap-4 rounded-[12px] bg-[#FFF6EE] px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-[14px] font-medium text-ink">
+          {request.mine ? 'Your cancel is waiting for another admin' : `${request.requested_by?.name ?? 'An admin'} wants to cancel this auction`}
+        </p>
+        <p className="mt-0.5 text-[14px] text-slate">
+          {request.reason_label}
+          {request.seller_fault ? ' · seller’s fault: listings paused 7 days' : ''} · {request.bids_at_request} bid
+          {request.bids_at_request === 1 ? '' : 's'} when asked · {ago(request.created_at)}
+        </p>
+        {request.note ? <p className="mt-1 text-[14px] text-ink">“{request.note}”</p> : null}
+      </div>
+      {canManage ? (
+        <div className="flex flex-wrap gap-2">
+          {request.mine ? (
+            <Button variant="outline" className={secondary} disabled={busy} onClick={onDecline}>
+              {busy ? 'Withdrawing…' : 'Withdraw'}
+            </Button>
+          ) : (
+            <>
+              <Button variant="outline" className={secondary} disabled={busy} onClick={onDecline}>
+                Decline
+              </Button>
+              <Button variant="outline" className={redOutline} disabled={busy} onClick={onApprove}>
+                {busy ? 'Cancelling…' : 'Approve cancel'}
+              </Button>
+            </>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

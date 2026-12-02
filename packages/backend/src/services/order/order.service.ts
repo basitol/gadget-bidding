@@ -19,6 +19,8 @@ import * as emailService from '../notification/email.service';
 import * as riskService from '../risk/risk.service';
 import { applyBalanceDelta } from '../../utils/wallet-balance';
 import logger from '../../utils/logger';
+import { hasOpenChargeback } from '../payment/paystackDisputes.service';
+import { startOrderCardRefund } from './buyerRefund.service';
 
 // Helper to convert Prisma Decimal to number
 const toNumber = (value: any): number => {
@@ -879,6 +881,16 @@ export const updateFulfillmentStatus = async (
     cancelled: [],
   };
 
+  // Cancelling a paid order: card and bank payers get it back on the card (started first).
+  let cardRefund: { reference: string } | null = null;
+  if (status === 'cancelled') {
+    const current = await prisma.order.findFirst({ where: { id: orderId, sellerId } });
+    const from = current?.fulfillmentStatus as FulfillmentStatus | undefined;
+    if (current?.paymentStatus === 'paid' && from && validTransitions[from]?.includes('cancelled')) {
+      cardRefund = await startOrderCardRefund(orderId, `Gadgets Bidding refund (${current.orderNumber})`);
+    }
+  }
+
   const updated = await prisma.$transaction(async tx => {
     // Get order
     const order = await tx.order.findFirst({
@@ -904,15 +916,19 @@ export const updateFulfillmentStatus = async (
 
     // If cancelled, refund buyer
     if (status === 'cancelled' && order.paymentStatus === 'paid') {
-      await refundBuyer(tx, order);
+      await refundBuyer(tx, order, cardRefund?.reference);
     }
 
     logger.info(`Order ${order.orderNumber} status updated to: ${status}`);
 
     return transformOrder(updatedOrder);
+  }).catch(err => {
+    if (cardRefund) cardRefundStranded(orderId, cardRefund.reference, err);
+    throw err;
   });
 
   void buyerAlerts.notifyBuyerFulfillment(updated.id, status);
+  if (cardRefund) afterCardRefund(updated, cardRefund.reference);
 
   if (status === 'sent_to_backoffice') {
     notificationService
@@ -978,6 +994,25 @@ export const adminUpdateOrder = async (
     throw new Error('Invalid payout status');
   }
 
+  // Cancelling a paid order or marking it refunded: card and bank payers get it back on the card,
+  // started at Paystack before the transaction. So first refuse anything the transaction would.
+  let cardRefund: { reference: string } | null = null;
+  if (updates.payment_status === 'refunded' || updates.fulfillment_status === 'cancelled') {
+    const current = await prisma.order.findUnique({ where: { id: orderId } });
+    const refunding =
+      current?.paymentStatus === 'paid' &&
+      (updates.payment_status === 'refunded' || current.fulfillmentStatus !== 'cancelled');
+    if (current && refunding) {
+      if (updates.payout_status !== undefined || updates.payout_reference !== undefined) {
+        throw new Error('Refund the buyer on its own first, then change the payout.');
+      }
+      if (current.payoutStatus === 'paid' || current.payoutStatus === 'sending' || current.payoutBatchId) {
+        throw new Error("The seller's payout for this order has gone or is on its way, so the buyer can't be refunded here.");
+      }
+      cardRefund = await startOrderCardRefund(orderId, `Gadgets Bidding refund (${current.orderNumber})`);
+    }
+  }
+
   return prisma.$transaction(async tx => {
     const order = await tx.order.findUnique({ where: { id: orderId } });
     if (!order) {
@@ -1010,6 +1045,23 @@ export const adminUpdateOrder = async (
     }
     if (nextPayout === 'sending' && prevPayout !== 'sending') {
       throw new Error('Payouts are sent by the 6 pm run. Mark the order ready instead.');
+    }
+    // Paid out is final here: the seller's wallet was already credited, so moving it back to
+    // ready/pending/held would let the 6 pm run pay the same order a second time.
+    if (prevPayout === 'paid' && nextPayout !== 'paid') {
+      throw new Error(
+        "This order was already paid out to the seller. It can't be moved back, or the next payout would pay it again."
+      );
+    }
+    // A buyer's bank is disputing the charge: the seller's money stays until the bank decides.
+    if (
+      prevPayout === 'held' &&
+      ['ready', 'paid'].includes(nextPayout) &&
+      (await hasOpenChargeback(tx, orderId))
+    ) {
+      throw new Error(
+        "A chargeback is open on this order's payment. Release the payout once the bank has decided."
+      );
     }
     let nextFulfillment =
       (updates.fulfillment_status as FulfillmentStatus) ?? prevFulfillment;
@@ -1062,12 +1114,6 @@ export const adminUpdateOrder = async (
       if (!updates.payout_reference) {
         data.payoutReference = `MANUAL-${order.orderNumber}`;
       }
-    } else if (
-      updates.payout_status &&
-      updates.payout_status !== 'paid' &&
-      prevPayout === 'paid'
-    ) {
-      data.payoutPaidAt = null;
     }
 
     await tx.order.update({
@@ -1155,7 +1201,7 @@ export const adminUpdateOrder = async (
         },
       });
       if (!existingRefund) {
-        await refundBuyer(tx, order);
+        await refundBuyer(tx, order, cardRefund?.reference);
       } else if (markedRefunded) {
         await tx.order.update({
           where: { id: orderId },
@@ -1173,13 +1219,56 @@ export const adminUpdateOrder = async (
     );
 
     return transformOrder(finalOrder);
+  }).catch(err => {
+    if (cardRefund) cardRefundStranded(orderId, cardRefund.reference, err);
+    throw err;
   }).then(result => {
     // Marked paid by our team: the seller hears it sold, same as any payment.
     if (updates.payment_status === 'paid' && result.payment_status === 'paid') {
       import('../seller/sellerAlerts').then(a => a.notifySellerSold(orderId)).catch(() => {});
     }
+    if (cardRefund) afterCardRefund(result, cardRefund.reference);
     return result;
   });
+};
+
+/** A card refund started but the order change then failed: the team must look (a retry reuses the refund). */
+const cardRefundStranded = (orderId: string, reference: string, err: unknown) => {
+  logger.error(`Card refund ${reference} started but order ${orderId} wasn't updated:`, err);
+  notificationService
+    .notifyAdmins(
+      'payment_failed',
+      'Card refund started, order not updated',
+      `A card refund (${reference}) went to Paystack, but the order change failed. Try the change again: it won't refund twice.`,
+      { orderId, reference, route: '/refunds' }
+    )
+    .catch(e => logger.error('Card refund alert failed:', e));
+};
+
+/** After a card refund: tell the buyer it's on its way (or the team, if the order didn't take it). */
+const afterCardRefund = (order: Order, reference: string) => {
+  if (order.payment_status !== 'refunded') {
+    notificationService
+      .notifyAdmins(
+        'payment_failed',
+        'Card refund without a refunded order',
+        `A card refund (${reference}) was started for order ${order.order_number}, but the order wasn't marked refunded. Check it.`,
+        { orderId: order.id, orderNumber: order.order_number, reference, route: '/refunds' }
+      )
+      .catch(err => logger.error('Card refund alert failed:', err));
+    return;
+  }
+  if (!order.buyer_id) return;
+  notificationService
+    .createNotification(
+      order.buyer_id,
+      'fulfillment_updated',
+      'Your order was refunded',
+      `₦${Number(order.total_amount).toLocaleString('en-NG')} for order ${order.order_number} is going back to the card or account you paid with. Banks usually take 3–5 working days.`,
+      { orderId: order.id, orderNumber: order.order_number, kind: 'card_refund' },
+      ['push']
+    )
+    .catch(err => logger.error('Card refund buyer alert failed:', err));
 };
 
 /**
@@ -1389,7 +1478,14 @@ const creditSeller = async (tx: any, order: any): Promise<void> => {
 /**
  * Refund buyer for cancelled order
  */
-const refundBuyer = async (tx: any, order: any): Promise<void> => {
+const refundBuyer = async (tx: any, order: any, cardReference?: string | null): Promise<void> => {
+  // Paid by card or bank: the money is already on its way back there (startOrderCardRefund).
+  if (cardReference) {
+    await tx.order.update({ where: { id: order.id }, data: { paymentStatus: 'refunded' } });
+    logger.info(`Buyer refunded ₦${toNumber(order.totalAmount)} to their card for order ${order.orderNumber} (${cardReference})`);
+    return;
+  }
+
   // Get buyer wallet
   const wallet = await tx.wallet.findUnique({
     where: { userId: order.buyerId },

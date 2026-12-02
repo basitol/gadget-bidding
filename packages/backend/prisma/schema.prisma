@@ -134,6 +134,8 @@ model User {
   restrictionsAsked     AccountRestriction[] @relation("RestrictionRequester")
   restrictionsToApprove AccountRestriction[] @relation("RestrictionApprover")
   restrictionsLifted    AccountRestriction[] @relation("RestrictionLifter")
+  auctionCancelsAsked   AuctionCancelRequest[] @relation("AuctionCancelRequester")
+  auctionCancelsDecided AuctionCancelRequest[] @relation("AuctionCancelDecider")
   notesAbout            UserNote[]           @relation("NoteSubject")
   notesWritten          UserNote[]           @relation("NoteAuthor")
   deviceModelsAdded     DeviceModel[]        @relation("DeviceModelsAdded")
@@ -306,6 +308,7 @@ model Auction {
   autoBids AutoBid[]
 
   viewDays AuctionViewDay[]
+  cancelRequests AuctionCancelRequest[]
 
   @@index([sellerId], map: "idx_auctions_seller")
   @@index([status, startTime, endTime], map: "idx_auctions_status")
@@ -1384,4 +1387,31 @@ model ListingReview {
   @@index([decidedAt(sort: Desc)], map: "idx_listing_reviews_decided")
   @@index([gadgetId, decidedAt(sort: Desc)], map: "idx_listing_reviews_gadget")
   @@map("listing_reviews")
+}
+
+/// Admin cancels of auctions: every one recorded with its reason; one that needs a second admin
+/// (bids, or a seller strike on a seller with live auctions/escrow) waits as pending.
+/// pending → approved (cancelled) | declined | withdrawn. One pending per auction (partial unique
+/// index auction_cancel_requests_one_pending, in the migration).
+model AuctionCancelRequest {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  auctionId     String    @map("auction_id") @db.Uuid
+  requestedBy   String?   @map("requested_by") @db.Uuid
+  decidedBy     String?   @map("decided_by") @db.Uuid
+  /// fake_listing | wrong_listing | seller_cant_sell | other
+  reason        String    @db.VarChar(30)
+  note          String?   @db.VarChar(500)
+  /// Seller's fault: their listings are paused for 7 days when it's cancelled.
+  sellerFault   Boolean   @default(false) @map("seller_fault")
+  status        String    @default("pending") @db.VarChar(20)
+  bidsAtRequest Int       @default(0) @map("bids_at_request")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  decidedAt     DateTime? @map("decided_at") @db.Timestamp(6)
+
+  auction   Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  requester User?   @relation("AuctionCancelRequester", fields: [requestedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  decider   User?   @relation("AuctionCancelDecider", fields: [decidedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([auctionId, createdAt(sort: Desc)], map: "idx_auction_cancel_requests_auction")
+  @@map("auction_cancel_requests")
 }

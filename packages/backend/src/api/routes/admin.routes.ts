@@ -65,6 +65,8 @@ router.post('/gadgets/:id/reject', adminController.rejectGadget);
 
 router.get('/auctions', adminController.getAuctions);
 router.post('/auctions/:id/cancel', adminController.cancelAuction);
+router.post('/auctions/:id/cancel-request/approve', adminController.approveAuctionCancel);
+router.post('/auctions/:id/cancel-request/decline', adminController.declineAuctionCancel);
 
 router.get('/orders', adminController.getAllOrders);
 router.patch('/orders/:id', adminController.updateOrder);

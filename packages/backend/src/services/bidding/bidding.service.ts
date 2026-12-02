@@ -641,12 +641,20 @@ export const getHighestBid = async (auctionId: string): Promise<Bid | null> => {
 /**
  * End auction and determine winner
  */
-export const endAuction = async (
-  auctionId: string
+export const endAuction = async <T = undefined>(
+  auctionId: string,
+  /**
+   * Runs inside the same transaction when someone won (the job creates the order here), so an
+   * ended auction always has its order: if this throws, the auction isn't ended either and the
+   * next run tries again.
+   */
+  onWinner?: (tx: Prisma.TransactionClient, winnerId: string, finalPrice: number) => Promise<T>
 ): Promise<{
   winnerId?: string;
   finalPrice?: number;
   reserveMet: boolean;
+  /** What onWinner returned (when it ran). */
+  won?: T;
 }> => {
   return prisma.$transaction(async tx => {
     // Waits for any bid in flight, so a last-second bid's anti-snipe extension is seen below.
@@ -784,7 +792,12 @@ export const endAuction = async (
       data: { isActive: false, updatedAt: new Date() },
     });
 
-    return { winnerId, finalPrice, reserveMet };
+    const won =
+      onWinner && winnerId && finalPrice !== undefined && reserveMet
+        ? await onWinner(tx, winnerId, finalPrice)
+        : undefined;
+
+    return { winnerId, finalPrice, reserveMet, won };
   });
 };
 

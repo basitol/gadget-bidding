@@ -11,7 +11,7 @@ import { pageFrom, paginationOf } from '../../services/admin/paging';
  *   GET /activity                                         the latest bids across every auction
  *   GET /:id                                              one auction: numbers, listing, fair-bidding checks
  *   GET /:id/bids?page=                                   its bid history (admins see who bid)
- * Cancelling stays POST /admin/auctions/:id/cancel.
+ * Cancelling: POST /admin/auctions/:id/cancel, /cancel-request/approve, /cancel-request/decline (admin.routes).
  */
 const router: Router = Router();
 router.use(authenticate, adminOnly);
@@ -50,7 +50,7 @@ router.get('/activity', async (_req: Request, res: Response) => {
 
 router.get('/:id', async (req: Request, res: Response) => {
   try {
-    sendSuccess(res, await live.auctionDetail(String(req.params.id)));
+    sendSuccess(res, await live.auctionDetail(String(req.params.id), req.user!.user_id));
   } catch (error) {
     fail(res, error, 'detail');
   }

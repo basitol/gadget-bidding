@@ -12,6 +12,24 @@ _Last updated: 2026-12-02_
 - **iPhone Duo (2026-11-29, in `HEAD`):** screens pad the left/right safe-area insets (status bar sits down the right edge), and the tab-bar pill is placed with a 0-duration native animation. Checked closed, half-open and open. See DECISIONS › Mobile and BUGS › Patterns #8.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261130100000_idempotency_keys`. Not checked: the app on a device (fee screen, reconnect behaviour).
 
+## Just finished: card refunds, lost chargebacks, admin Cancel after bids (2026-12-02, owner's picks)
+
+- Card/bank payers are refunded to the card on admin cancel/"mark refunded" and seller cancel (`buyerRefund.service.startOrderCardRefund`).
+- A decided chargeback is settled by what we can prove (`paystackDisputes.service.settleDecided`); lost after a confirmed delivery suspends the buyer (`people.service.suspendForChargeback`, reason `chargeback`).
+- Admin Cancel with bids: `services/admin/auctionCancel.service.ts` + routes `POST /admin/auctions/:id/cancel {reason, note, seller_fault}`, `/cancel-request/approve`, `/cancel-request/decline`; admin `live-auctions/CancelAuctionSheet.tsx` and a waiting banner on the auction page. `auctionService.cancelAuction` now locks and releases holds. Seller strike = 7-day pause (`pauseSellerForCancel`).
+- **New migration `20261204100000_auction_cancel_requests`: apply to Neon before deploying** (applied locally and on the E2E DB).
+- Checked: all packages type-check, backend lint, jest 510/510, payment harness 30/30 (new: card refund refused then once; chargeback lost both ways; cancel with bids needs a second admin, releases holds, blocks late bids, applies the strike). Admin page walked locally: sheet, "Sent for approval", waiting banner with Withdraw, then (approved by a second local admin through the service) the "Cancelled by our team" record. The approve button itself wasn't clicked in a browser (needs a second admin signed in).
+- Local test data: auction "Cancel test · Galaxy S24" (cancelled); the QA seller's strike was lifted again (restore, "mistake").
+
+## Just finished: money and admin security fixes (2026-12-02, owner: "fix them")
+
+- Paid-out orders can't be moved back in admin (`adminUpdateOrder`), so the 6 pm run can't pay one twice.
+- Paystack `refund.*` and `charge.dispute.*` webhooks: `services/payment/paystackDisputes.service.ts` records them on the payment row and alerts admins; an open chargeback holds an unpaid payout and blocks its release (by hand, by closing a case; Payouts › Held says why). Nothing moves money. To configure on Paystack: nothing (same webhook URL), but check the dashboard sends refund and dispute events.
+- The auction job makes the winner's order inside `endAuction`'s transaction (`onWinner`).
+- Admin CSP in `packages/admin-dashboard/vercel.json`. Only checked on the sign-in page of a local build (API calls, toast styles, fonts); signed-in pages, image previews and the email preview frames weren't walked. If Vercel previews use another API host, add it to `connect-src`.
+- Checked: backend type-check + lint, jest 510/510 (6 new), payment harness 28/28 on `gadget_bidding_payment_e2e` (new: paid-out stays paid; failed order step leaves the auction live; chargeback hold/release and failed refund through the signed webhook).
+- Still open, needing the owner: refunds to card for card payers (#24), what happens when a chargeback is lost, admin force-cancel with bids.
+
 ## Just finished: store staff run the store, not its money (2026-12-02, committed)
 
 - Owner's rule: staff list and do every store action except money. Staff already had their own sign-in (owner adds them by email → emailed code → password), so no new sign-in was needed.

@@ -75,8 +75,33 @@ export type AuctionDetail = {
   winner: { id: string; name: string } | null;
   order: { id: string; order_number: string } | null;
   fair_checks: FairCheck[];
+  /** Admin Cancel is offered (before it ends). */
   can_cancel: boolean;
+  /** It has bids: a second admin approves the cancel. */
+  cancel_needs_approval: boolean;
+  /** The latest cancel request (a pending one is waiting for a second admin). */
+  cancel_request: CancelRequest | null;
 };
+
+export type CancelReason = 'fake_listing' | 'wrong_listing' | 'seller_cant_sell' | 'other';
+
+export type CancelRequest = {
+  id: string;
+  status: 'pending' | 'approved' | 'declined' | 'withdrawn';
+  reason: CancelReason;
+  reason_label: string;
+  note: string | null;
+  seller_fault: boolean;
+  bids_at_request: number;
+  requested_by: { id: string; name: string | null } | null;
+  decided_by: { id: string; name: string | null } | null;
+  created_at: string;
+  decided_at: string | null;
+  /** You asked for it: you can withdraw it, another admin approves it. */
+  mine: boolean;
+};
+
+export type CancelResult = { status: 'cancelled' | 'pending' | 'declined' | 'withdrawn'; request: CancelRequest };
 
 export type AuctionBid = {
   id: string;
@@ -100,6 +125,12 @@ export const liveAuctionsApi = {
   activity: () => request<{ data: BidActivity[] }>('/admin/live-auctions/activity'),
   get: (id: string) => request<{ data: AuctionDetail }>(`/admin/live-auctions/${id}`),
   bids: (id: string, page = 1) => request<PageResult<AuctionBid>>(`/admin/live-auctions/${id}/bids?page=${page}`),
-  /** The existing cancel: only offered while the auction has no bids. */
-  cancel: (id: string) => request(`/admin/auctions/${id}/cancel`, { method: 'POST', body: JSON.stringify({ force: false }) }),
+  /** Cancels now, or (with bids) asks a second admin. The reason goes in the audit log. */
+  cancel: (id: string, body: { reason: CancelReason; note?: string; seller_fault: boolean }) =>
+    request<{ data: CancelResult }>(`/admin/auctions/${id}/cancel`, { method: 'POST', body: JSON.stringify(body) }),
+  approveCancel: (id: string) =>
+    request<{ data: CancelResult }>(`/admin/auctions/${id}/cancel-request/approve`, { method: 'POST', body: '{}' }),
+  /** Decline someone else's request, or withdraw your own. */
+  declineCancel: (id: string) =>
+    request<{ data: CancelResult }>(`/admin/auctions/${id}/cancel-request/decline`, { method: 'POST', body: '{}' }),
 };

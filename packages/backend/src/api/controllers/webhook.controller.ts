@@ -9,6 +9,7 @@ import logger from '../../utils/logger';
 import * as savedCardService from '../../services/buyer/savedCard.service';
 import * as notificationService from '../../services/notification/notification.service';
 import * as payoutsService from '../../services/seller/payouts.service';
+import * as paystackDisputes from '../../services/payment/paystackDisputes.service';
 
 /**
  * Paystack webhook handler
@@ -40,6 +41,21 @@ export const paystackWebhook = async (req: Request, res: Response) => {
       case 'transfer.failed':
       case 'transfer.reversed':
         await handleTransferEvent(event.event, event.data || {});
+        break;
+
+      // Refunds we started (cases, failed hub checks, extra payments, card checks).
+      case 'refund.failed':
+      case 'refund.processed':
+      case 'refund.pending':
+      case 'refund.processing':
+        await paystackDisputes.handleRefundEvent(event.event, event.data || {});
+        break;
+
+      // Chargebacks: a buyer's bank disputing a charge.
+      case 'charge.dispute.create':
+      case 'charge.dispute.remind':
+      case 'charge.dispute.resolve':
+        await paystackDisputes.handleChargebackEvent(event.event, event.data || {});
         break;
 
       default:

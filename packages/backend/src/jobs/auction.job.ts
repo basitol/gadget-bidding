@@ -30,7 +30,11 @@ const processExpiredAuctions = async (): Promise<void> => {
       try {
         // Maintenance started mid-run: leave the rest for when it ends.
         if (await isMaintenanceActive()) return;
-        const result = await biddingService.endAuction(auction.id);
+        // The winner's order is made in the same transaction as the end (never an ended auction
+        // with no order).
+        const result = await biddingService.endAuction(auction.id, (tx, winnerId, finalPrice) =>
+          orderService.createOrderFromAuctionInTx(tx, auction.id, winnerId, finalPrice)
+        );
 
         // Broadcast auction ended via socket
         socketService.broadcastAuctionEnded(
@@ -50,13 +54,8 @@ const processExpiredAuctions = async (): Promise<void> => {
         const sellerId = gadgetResult[0]?.seller_id;
 
         if (result.winnerId && result.finalPrice && result.reserveMet) {
-          // Create order for winner
           try {
-            const order = await orderService.createOrderFromAuction(
-              auction.id,
-              result.winnerId,
-              result.finalPrice
-            );
+            const order = result.won!;
 
             // Notify winner
             await notificationService.notifyAuctionWon(
@@ -91,10 +90,10 @@ const processExpiredAuctions = async (): Promise<void> => {
             logger.info(
               `Order ${order.order_number} created for auction ${auction.id}`
             );
-          } catch (orderError) {
+          } catch (notifyError) {
             logger.error(
-              `Failed to create order for auction ${auction.id}:`,
-              orderError
+              `Failed to send the auction-won alerts for auction ${auction.id}:`,
+              notifyError
             );
           }
         } else {

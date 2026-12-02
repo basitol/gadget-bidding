@@ -7,6 +7,7 @@
  * Auction times are compared with JS dates, the way placeBid and the auction job read them.
  */
 import prisma from '../../config/prisma';
+import { latestCancelRequest } from './auctionCancel.service';
 import { query } from '../../config/database';
 import { Prisma } from '../../generated/prisma';
 import { CONDITION_GRADES } from '@gadget-bidding/shared';
@@ -193,7 +194,7 @@ const conditionText = (condition: string | null | undefined, specs: any) => {
   return [grade, battery].filter(Boolean).join(' · ') || null;
 };
 
-export const auctionDetail = async (auctionId: string) => {
+export const auctionDetail = async (auctionId: string, viewerId = '') => {
   if (!UUID.test(auctionId)) throw new LiveAuctionError('Auction not found', 404);
   const a = await prisma.auction.findUnique({
     where: { id: auctionId },
@@ -324,8 +325,11 @@ export const auctionDetail = async (auctionId: string) => {
       seller_has_device: hashes.length > 0,
       now,
     }),
-    /** The existing cancel (no bids yet). With bids it needs a decision: force-cancel releases no ₦1,000 holds. */
-    can_cancel: (a.status === 'scheduled' || a.status === 'active') && bids === 0,
+    /** Admin Cancel (auctionCancel.service): before it ends; with bids a second admin approves. */
+    can_cancel: ['scheduled', 'active', 'paused'].includes(a.status ?? ''),
+    cancel_needs_approval: bids > 0,
+    /** The latest cancel request (a pending one shows Approve / Decline to other admins). */
+    cancel_request: await latestCancelRequest(auctionId, viewerId),
   };
 };
 

@@ -16,6 +16,8 @@ import * as listingService from '../../services/gadget/listing.service';
 import { getListingForReview } from '../../services/admin/listingReview.service';
 import { profileByKey } from '@gadget-bidding/shared';
 import { hubAdminSummary } from '../../services/seller/hub.service';
+import { hasOpenChargeback } from '../../services/payment/paystackDisputes.service';
+import * as auctionCancel from '../../services/admin/auctionCancel.service';
 
 const toNumber = (value: unknown): number => {
   if (value == null) return 0;
@@ -826,24 +828,44 @@ export const recordInspection = async (req: Request, res: Response) => {
 };
 
 /**
- * POST /api/v1/admin/auctions/:id/cancel
+ * POST /api/v1/admin/auctions/:id/cancel { reason, note?, seller_fault? }
+ * Cancels now, or waits for a second admin when it has bids (services/admin/auctionCancel.service.ts).
  */
 export const cancelAuction = async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
-    const force = Boolean((req.body as { force?: boolean })?.force);
-
-    await auctionService.cancelAuction(id, req.user!.user_id, {
-      asAdmin: true,
-      force,
-    });
-
-    await audit(req, 'auction_cancel', 'auction', id, { force });
-
-    sendSuccess(res, null, 'Auction cancelled');
+    const result = await auctionCancel.requestCancel(req.user!.user_id, String(req.params.id), req.body || {});
+    sendSuccess(
+      res,
+      result,
+      result.status === 'pending' ? 'Waiting for another admin to approve' : 'Auction cancelled'
+    );
   } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
     logger.error('Admin cancel auction error:', error);
-    sendError(res, error.message || 'Failed to cancel auction', 400);
+    sendError(res, 'Couldn’t cancel the auction. Try again.', 500);
+  }
+};
+
+/** POST /api/v1/admin/auctions/:id/cancel-request/approve — another admin approves the cancel. */
+export const approveAuctionCancel = async (req: Request, res: Response) => {
+  try {
+    sendSuccess(res, await auctionCancel.approveCancel(req.user!.user_id, String(req.params.id)), 'Auction cancelled');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin approve auction cancel error:', error);
+    sendError(res, 'Couldn’t cancel the auction. Try again.', 500);
+  }
+};
+
+/** POST /api/v1/admin/auctions/:id/cancel-request/decline — decline it (or withdraw your own). */
+export const declineAuctionCancel = async (req: Request, res: Response) => {
+  try {
+    const r = await auctionCancel.declineCancel(req.user!.user_id, String(req.params.id));
+    sendSuccess(res, r, r.status === 'withdrawn' ? 'Request withdrawn' : 'Cancel declined');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin decline auction cancel error:', error);
+    sendError(res, 'Couldn’t save that. Try again.', 500);
   }
 };
 
@@ -1633,10 +1655,12 @@ export const resolveDispute = async (req: Request, res: Response) => {
             },
           });
 
+          // Closing the case doesn't release a payout held for a chargeback.
           if (
             order?.paymentStatus === 'paid' &&
             order.fulfillmentStatus === 'delivered' &&
-            order.payoutStatus === 'held'
+            order.payoutStatus === 'held' &&
+            !(await hasOpenChargeback(tx, updated.orderId))
           ) {
             await tx.order.update({
               where: { id: updated.orderId },

@@ -10,6 +10,8 @@ import logger from '../../utils/logger';
 import config from '../../config';
 import * as notificationService from '../notification/notification.service';
 import { sellerCode } from '../buyer/sellerSummary.service';
+import { lockAuction } from '../bidding/bidding.service';
+import * as walletService from '../wallet/wallet.service';
 
 // Helper to convert Prisma Decimal to number
 const toNumber = (value: any): number => {
@@ -444,17 +446,32 @@ export const updateAuction = async (
 /**
  * Cancel auction
  */
+export type CancelledAuction = {
+  title: string | null;
+  sellerId: string | null;
+  /** Everyone who bid: their ₦1,000 commitments were released. */
+  bidderIds: string[];
+  bids: number;
+};
+
+/**
+ * Cancel an auction. A seller (or an admin without `force`) only before the first bid; an admin
+ * with `force` (services/admin/auctionCancel.service.ts, approved by a second admin) also after.
+ * One transaction that starts with the same lock as placeBid/buyNow/endAuction, so no bid lands
+ * while it's being cancelled; every held ₦1,000 commitment is released inside it (with its wallet
+ * line) and auto-bids stop. The caller tells bidders and the seller.
+ */
 export const cancelAuction = async (
   auctionId: string,
   sellerId: string,
   options?: { force?: boolean; asAdmin?: boolean }
-): Promise<void> => {
+): Promise<CancelledAuction> => {
   return prisma.$transaction(async tx => {
-    // Get auction
+    await lockAuction(tx, auctionId);
+
     const auction = await tx.auction.findFirst({
-      where: options?.asAdmin
-        ? { id: auctionId }
-        : { id: auctionId, sellerId },
+      where: options?.asAdmin ? { id: auctionId } : { id: auctionId, sellerId },
+      include: { gadget: { select: { title: true, sellerId: true } } },
     });
 
     if (!auction) {
@@ -465,22 +482,27 @@ export const cancelAuction = async (
       throw new Error(`Cannot cancel an auction that is already ${auction.status}`);
     }
 
-    // Can only cancel scheduled auctions or active auctions with no bids
-    // Admins may force-cancel active auctions with bids.
-    if (!options?.force && auction.status !== 'scheduled') {
-      const bidsCount = await tx.bid.count({
-        where: { auctionId },
-      });
-
-      if (bidsCount > 0) {
-        throw new Error('Cannot cancel auction with existing bids');
-      }
+    const bids = await tx.bid.count({ where: { auctionId } });
+    if (!options?.force && bids > 0) {
+      throw new Error('Cannot cancel auction with existing bids');
     }
 
-    // Cancel auction
+    // Every bidder's ₦1,000 commitment comes back.
+    const held = await tx.bidHold.findMany({
+      where: { bid: { auctionId }, status: 'held' },
+      select: { bid: { select: { id: true } } },
+    });
+    for (const h of held) {
+      if (h.bid?.id) await walletService.releaseHold(h.bid.id, tx);
+    }
+    await tx.autoBid.updateMany({
+      where: { auctionId, isActive: true },
+      data: { isActive: false, updatedAt: new Date() },
+    });
+
     await tx.auction.update({
       where: { id: auctionId },
-      data: { status: 'cancelled' },
+      data: { status: 'cancelled', updatedAt: new Date() },
     });
 
     // Update gadget status back to approved
@@ -491,9 +513,21 @@ export const cancelAuction = async (
       });
     }
 
+    const bidders = await tx.bid.findMany({
+      where: { auctionId, bidderId: { not: null } },
+      select: { bidderId: true },
+      distinct: ['bidderId'],
+    });
+
     logger.info(
-      `Auction cancelled: ${auctionId}${options?.asAdmin ? ' (admin)' : ''}`
+      `Auction cancelled: ${auctionId}${options?.asAdmin ? ' (admin)' : ''}; ${bids} bid(s), ${held.length} hold(s) released`
     );
+    return {
+      title: auction.gadget?.title ?? null,
+      sellerId: auction.sellerId ?? auction.gadget?.sellerId ?? null,
+      bidderIds: bidders.map(b => b.bidderId!).filter(Boolean),
+      bids,
+    };
   });
 };
 

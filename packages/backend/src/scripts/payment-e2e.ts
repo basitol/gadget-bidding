@@ -648,6 +648,22 @@ const testPayoutRelease = async () => {
     )) === 1,
     'Duplicate payout protection failed'
   );
+
+  // Paid out is final: moving it back to ready would let the 6 pm run pay the seller again.
+  for (const back of ['ready', 'pending', 'held']) {
+    let refused = false;
+    try {
+      await orderService.adminUpdateOrder(fixture.orderId, { payout_status: back });
+    } catch {
+      refused = true;
+    }
+    assert(refused, `A paid-out order was moved back to ${back}`);
+  }
+  const stillPaid = await prisma.order.findUniqueOrThrow({ where: { id: fixture.orderId } });
+  assert(
+    stillPaid.payoutStatus === 'paid' && Boolean(stillPaid.payoutPaidAt),
+    'A refused move back changed the paid-out order'
+  );
 };
 
 /**
@@ -1111,8 +1127,35 @@ const testEndAuctionReleasesHolds = async () => {
     where: { id: auctionId },
     data: { endTime: new Date(Date.now() - 1000) },
   });
-  const result = await biddingService.endAuction(auctionId);
+
+  // The order step fails: the auction isn't ended either (never ended with no order).
+  let failed = false;
+  try {
+    await biddingService.endAuction(auctionId, async () => {
+      throw new Error('order step failed');
+    });
+  } catch {
+    failed = true;
+  }
+  assert(failed, 'endAuction swallowed a failed order step');
+  const stillLive = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(stillLive.status === 'active', 'A failed order step left the auction ended');
+  assert((await prisma.order.count({ where: { auctionId } })) === 0, 'A failed order step left an order');
+  assert(
+    (await prisma.bidHold.count({ where: { bid: { auctionId }, status: 'released' } })) === 0,
+    'A failed order step released holds'
+  );
+
+  // The next run: ended and its order made together.
+  const result = await biddingService.endAuction(auctionId, (tx, winnerId, finalPrice) =>
+    orderService.createOrderFromAuctionInTx(tx, auctionId, winnerId, finalPrice)
+  );
   assert(result.winnerId === winner.id, 'Wrong auction winner');
+  assert(result.won?.buyer_id === winner.id, 'Auction end did not return the winner’s order');
+  assert(
+    (await prisma.order.findUnique({ where: { auctionId } }))?.buyerId === winner.id,
+    'Auction end did not save the order'
+  );
 
   const holds = await prisma.bidHold.findMany({
     where: { bid: { auctionId } },
@@ -2004,6 +2047,221 @@ const testPayoutRunLiveFailures = () =>
     assert(final?.sent === 0 && transfersFor(stuck.reference) === 1, 'Requeued transfer was sent twice');
   });
 
+/**
+ * Chargebacks and failed refunds through the signed webhook route: recorded once on the payment,
+ * an open chargeback holds the seller's payout and it can't be released until the bank decides.
+ */
+const testChargebackAndRefundEvents = async () => {
+  const seller = await createPayableSeller(19001);
+  const order = await createReadyOrder(seller, 19011, 45000);
+  const reference = `CB-E2E-${Date.now()}`;
+  await prisma.paymentTransaction.create({
+    data: {
+      userId: order.buyerId,
+      paymentGateway: 'paystack',
+      gatewayReference: reference,
+      amount: 50000,
+      status: 'success',
+      metadata: { purpose: 'order_payment', order_id: order.id },
+    },
+  });
+  const dispute = { id: 358950, status: 'awaiting-merchant-feedback', resolution: null, transaction: { reference } };
+  const chargeback = async () =>
+    ((await prisma.paymentTransaction.findUniqueOrThrow({ where: { gatewayReference: reference } })).metadata as any)
+      ?.chargeback;
+
+  assert((await postPaystackWebhook('charge.dispute.create', dispute)) === 200, 'Chargeback webhook was not accepted');
+  assert((await orderRow(order.id)).payoutStatus === 'held', 'An open chargeback did not hold the ready payout');
+  const opened = await chargeback();
+  assert(opened?.outcome === 'open' && opened.payout_held === true, 'Chargeback was not recorded as open');
+
+  // Paystack repeats it: nothing changes.
+  assert((await postPaystackWebhook('charge.dispute.create', dispute)) === 200, 'Repeated chargeback was not accepted');
+  assert((await chargeback())?.opened_at === opened.opened_at, 'A repeated chargeback was recorded again');
+
+  // Can't be released by hand while it's open.
+  let refused = false;
+  try {
+    await orderService.adminUpdateOrder(order.id, { payout_status: 'ready' });
+  } catch {
+    refused = true;
+  }
+  assert(refused, 'A payout held for an open chargeback was released');
+
+  // The bank declines the claim on a delivered, confirmed order: the payout we held goes back to the run.
+  await postPaystackWebhook('charge.dispute.resolve', { ...dispute, status: 'resolved', resolution: 'declined' });
+  const won = await chargeback();
+  assert(won?.outcome === 'won' && Boolean(won.resolved_at), 'Resolved chargeback was not recorded as won');
+  assert(won.action === 'payout_released', `Won chargeback did not release the payout: ${won.action}`);
+  assert((await orderRow(order.id)).payoutStatus === 'ready', 'Payout was not released after the chargeback was won');
+
+  const chargebackOn = async (orderId: string, buyerId: string, tag: string) => {
+    const ref = `CB-E2E-${tag}-${Date.now()}`;
+    await prisma.paymentTransaction.create({
+      data: { userId: buyerId, paymentGateway: 'paystack', gatewayReference: ref, amount: 50000, status: 'success', metadata: { purpose: 'order_payment', order_id: orderId } },
+    });
+    const d = { id: `${tag}-1`, status: 'awaiting-merchant-feedback', resolution: null, transaction: { reference: ref } };
+    await postPaystackWebhook('charge.dispute.create', d);
+    await postPaystackWebhook('charge.dispute.resolve', { ...d, status: 'resolved', resolution: 'merchant-accepted' });
+    // Paystack repeats the resolve: nothing happens twice.
+    await postPaystackWebhook('charge.dispute.resolve', { ...d, status: 'resolved', resolution: 'merchant-accepted' });
+    return ((await prisma.paymentTransaction.findUniqueOrThrow({ where: { gatewayReference: ref } })).metadata as any)?.chargeback;
+  };
+
+  // Lost, but delivered and confirmed: we take the loss, the seller is paid, the buyer is suspended.
+  const proven = await createReadyOrder(seller, 19021, 30000);
+  const lostProven = await chargebackOn(proven.id, proven.buyerId, 'proven');
+  assert(lostProven?.outcome === 'lost' && lostProven.action === 'absorbed', `Lost (proven) chargeback: ${lostProven?.action}`);
+  const provenRow = await orderRow(proven.id);
+  assert(provenRow.payoutStatus === 'ready' && provenRow.paymentStatus === 'paid', 'Lost (proven) chargeback changed the order or kept the payout held');
+  const restrictions = await prisma.accountRestriction.findMany({ where: { userId: proven.buyerId, reason: 'chargeback' } });
+  assert(restrictions.length === 1 && restrictions[0].status === 'active', 'Buyer was not suspended exactly once after a lost chargeback');
+  assert((await prisma.user.findUniqueOrThrow({ where: { id: proven.buyerId } })).isActive === false, 'Suspended buyer is still active');
+
+  // Lost, and the item never reached the buyer: order refunded (no wallet credit), cancelled, seller not paid.
+  const atHub = await createReadyOrder(seller, 19031, 30000, 'pending');
+  await prisma.order.update({ where: { id: atHub.id }, data: { fulfillmentStatus: 'received_by_backoffice', buyerConfirmedAt: null } });
+  const walletBefore = await walletBalance(atHub.buyerId);
+  const lostAtHub = await chargebackOn(atHub.id, atHub.buyerId, 'athub');
+  assert(lostAtHub?.action === 'order_refunded', `Lost (not delivered) chargeback: ${lostAtHub?.action}`);
+  const hubRow = await orderRow(atHub.id);
+  assert(
+    hubRow.paymentStatus === 'refunded' && hubRow.fulfillmentStatus === 'cancelled' && hubRow.payoutStatus === 'held',
+    `Lost (not delivered) chargeback left ${hubRow.paymentStatus}/${hubRow.fulfillmentStatus}/${hubRow.payoutStatus}`
+  );
+  assert((await walletBalance(atHub.buyerId)) === walletBefore, 'A lost chargeback also credited the buyer’s wallet');
+  assert(
+    (await prisma.accountRestriction.count({ where: { userId: atHub.buyerId } })) === 0,
+    'A buyer whose item never arrived was suspended'
+  );
+
+  // A refund Paystack couldn't send: recorded on the payment, once.
+  const refundRef = `RF-E2E-${Date.now()}`;
+  await prisma.paymentTransaction.create({
+    data: { paymentGateway: 'paystack', gatewayReference: refundRef, amount: 20000, status: 'success', metadata: { purpose: 'order_payment' } },
+  });
+  for (let i = 0; i < 2; i++) {
+    assert(
+      (await postPaystackWebhook('refund.failed', { status: 'failed', transaction_reference: refundRef, id: 77 })) === 200,
+      'Refund webhook was not accepted'
+    );
+  }
+  const failed = ((await prisma.paymentTransaction.findUniqueOrThrow({ where: { gatewayReference: refundRef } })).metadata as any)
+    ?.refund_event;
+  assert(failed?.status === 'failed' && failed.refund_id === '77', 'Failed refund was not recorded');
+};
+
+/**
+ * Admin "mark refunded" (or cancel) on a card-paid order: the money goes back to the card through
+ * Paystack, once, never to the wallet. If Paystack refuses, nothing changes and it can be retried.
+ */
+const testAdminRefundGoesBackToCard = async () => {
+  const fixture = await createOrderFixture(1951, {
+    buyerBalance: 0,
+    totalAmount: 70000,
+    paymentStatus: 'paid',
+    fulfillmentStatus: 'processing',
+  });
+  const reference = `CARD-E2E-${Date.now()}`;
+  const row = await orderPaymentRow(fixture.buyer.id, fixture.orderId, fixture.orderNumber, 70000, reference);
+  await prisma.paymentTransaction.update({ where: { id: row.id }, data: { status: 'success' } });
+
+  // Paystack refuses first: nothing refunded, nothing changed, claim released.
+  const real = (paystackService as any).refundTransaction;
+  (paystackService as any).refundTransaction = async () => {
+    throw new Error('Paystack is down');
+  };
+  let refused = false;
+  try {
+    await orderService.adminUpdateOrder(fixture.orderId, { payment_status: 'refunded' });
+  } catch {
+    refused = true;
+  } finally {
+    (paystackService as any).refundTransaction = real;
+  }
+  assert(refused, 'A refused card refund still went through');
+  assert((await orderRow(fixture.orderId)).paymentStatus === 'paid', 'A refused card refund changed the order');
+  const afterRefused = (await prisma.paymentTransaction.findUniqueOrThrow({ where: { id: row.id } })).metadata as any;
+  assert(!afterRefused?.card_refund, 'A refused card refund kept its claim');
+
+  // Then it works: back to the card, once, nothing in the wallet.
+  const before = stubbedRefunds.length;
+  await orderService.adminUpdateOrder(fixture.orderId, { payment_status: 'refunded' });
+  await orderService.adminUpdateOrder(fixture.orderId, { payment_status: 'refunded' });
+  assert(stubbedRefunds.length === before + 1 && stubbedRefunds[before] === reference, 'Card refund was not started exactly once');
+  assert((await orderRow(fixture.orderId)).paymentStatus === 'refunded', 'Card refund did not mark the order refunded');
+  assert((await walletBalance(fixture.buyer.id)) === 0, 'A card payer was refunded to the wallet');
+  assert(
+    (await walletTransactionCount(fixture.buyer.walletId, 'refund', fixture.orderNumber)) === 0,
+    'A card refund wrote a wallet refund row'
+  );
+  const meta = (await prisma.paymentTransaction.findUniqueOrThrow({ where: { id: row.id } })).metadata as any;
+  assert(meta?.card_refund?.status === 'started' && String(meta.card_refund.reference).startsWith('PSR-'), 'Card refund was not recorded');
+};
+
+/**
+ * Admin Cancel with bids (owner's rule): a second admin approves; then every ₦1,000 hold is
+ * released (with its ledger row), auto-bids stop, no bid can land, and the seller strike applies.
+ * Without bids it cancels at once.
+ */
+const testAdminCancelWithBids = async () => {
+  const auctionCancel = await import('../services/admin/auctionCancel.service');
+  const adminA = await createUser('admin', 19601, 0);
+  const adminB = await createUser('admin', 19602, 0);
+  const { auctionId, seller } = await createLiveAuction(1961);
+  const a = await createUser('bidder', 19641, 5000);
+  const b = await createUser('bidder', 19642, 5000);
+  await biddingService.placeBid(a.id, { auction_id: auctionId, amount: 10500 });
+  await biddingService.placeBid(b.id, { auction_id: auctionId, amount: 11000 });
+
+  // A reason is required.
+  let noReason = false;
+  try {
+    await auctionCancel.requestCancel(adminA.id, auctionId, {});
+  } catch {
+    noReason = true;
+  }
+  assert(noReason, 'A cancel without a reason went through');
+
+  const asked = await auctionCancel.requestCancel(adminA.id, auctionId, { reason: 'wrong_listing', seller_fault: true });
+  assert(asked.status === 'pending', 'A cancel with bids did not wait for a second admin');
+  assert((await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } })).status === 'active', 'A pending cancel changed the auction');
+
+  let selfApproved = false;
+  try {
+    await auctionCancel.approveCancel(adminA.id, auctionId);
+    selfApproved = true;
+  } catch {
+    /* expected */
+  }
+  assert(!selfApproved, 'An admin approved their own cancel');
+
+  const done = await auctionCancel.approveCancel(adminB.id, auctionId);
+  assert(done.status === 'cancelled', 'Approved cancel did not cancel');
+  assert((await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } })).status === 'cancelled', 'Auction is not cancelled');
+  const holds = await prisma.bidHold.findMany({ where: { bid: { auctionId } } });
+  assert(holds.length > 0 && holds.every(h => h.status === 'released'), 'Cancel left a ₦1,000 hold held');
+  assert((await walletTransactionCount(a.walletId, 'bid_release')) === 1, "Bidder A's release has no ledger row");
+  assert((await walletTransactionCount(b.walletId, 'bid_release')) === 1, "Bidder B's release has no ledger row");
+
+  let lateBid = false;
+  try {
+    await biddingService.placeBid(a.id, { auction_id: auctionId, amount: 12000 });
+    lateBid = true;
+  } catch {
+    /* expected */
+  }
+  assert(!lateBid, 'A bid landed on a cancelled auction');
+
+  const strike = await prisma.accountRestriction.findFirst({ where: { userId: seller.id, kind: 'pause_listings', status: 'active' } });
+  assert(strike?.until && strike.until.getTime() > Date.now() + 6 * 24 * 3600_000, "Seller's 7-day strike was not applied");
+
+  // No bids: one admin, at once.
+  const quiet = await createLiveAuction(1962);
+  const now = await auctionCancel.requestCancel(adminA.id, quiet.auctionId, { reason: 'seller_cant_sell' });
+  assert(now.status === 'cancelled', 'A cancel without bids waited for approval');
+};
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -2032,6 +2290,9 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['6 pm payout run: marked paid once by hand; failed goes to the next 6 pm', testPayoutSettledByHand],
   ['6 pm payout run (live, Paystack faked): one transfer in kobo, webhook settles once', testPayoutRunLiveTransfers],
   ['6 pm payout run (live): refused and stuck transfers never pay twice', testPayoutRunLiveFailures],
+  ['Chargebacks: held while open, then settled by what we can prove; failed refunds recorded once', testChargebackAndRefundEvents],
+  ['Admin refund of a card payment goes back to the card, once', testAdminRefundGoesBackToCard],
+  ['Admin cancel with bids: second admin approves, holds released, strike applied', testAdminCancelWithBids],
 ];
 
 const run = async () => {

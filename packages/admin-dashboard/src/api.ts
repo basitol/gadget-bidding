@@ -1265,10 +1265,11 @@ export const adminApi = {
   auctions: (params: Record<string, any> = {}) =>
     request<PageResult<any>>(`/admin/auctions${qs(params)}`),
 
-  cancelAuction: (id: string, force = false) =>
+  /** Prefer liveAuctionsApi.cancel (reason, approval). A reason is required. */
+  cancelAuction: (id: string, body: { reason: string; note?: string; seller_fault?: boolean }) =>
     request(`/admin/auctions/${id}/cancel`, {
       method: 'POST',
-      body: JSON.stringify({ force }),
+      body: JSON.stringify(body),
     }),
 
   orders: (params: Record<string, any> = {}) =>
