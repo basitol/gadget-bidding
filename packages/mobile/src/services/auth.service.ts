@@ -224,21 +224,33 @@ class AuthService {
     }
   }
 
-  /** Turns 2-step sign-in on with that method; saves and returns the updated user. */
+  /**
+   * Turns 2-step sign-in on with that method; saves and returns the updated user. The authenticator
+   * app also gets the first backup codes (the app's code can't be used twice, so they come with the
+   * confirm). They're shown once and never saved on the phone; an older server sends none.
+   */
   async confirmTwoFactor(
     method: 'totp' | 'sms',
     code: string,
     verification_id?: string
-  ): Promise<UserWithTwoFactor> {
+  ): Promise<{ user: UserWithTwoFactor; backupCodes: string[] }> {
     let user: UserWithTwoFactor;
+    let backupCodes: string[] = [];
     try {
-      const response = await api.post('/auth/2fa/confirm', { method, code, verification_id });
-      user = response.data.data;
+      const response = await api.post('/auth/2fa/confirm', {
+        method,
+        code,
+        verification_id,
+        ...(method === 'totp' ? { backup_codes: true } : {}),
+      });
+      const { backup_codes, ...rest } = response.data.data as UserWithTwoFactor & { backup_codes?: unknown };
+      user = rest;
+      if (Array.isArray(backup_codes)) backupCodes = backup_codes.filter((c): c is string => typeof c === 'string');
     } catch (error) {
       throw new Error(getErrorMessage(error));
     }
     await this.persistUser(user).catch(() => undefined);
-    return user;
+    return { user, backupCodes };
   }
 
   /* ---------- Email-first buyer sign-up ---------- */

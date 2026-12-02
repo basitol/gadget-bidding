@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { BottomSheet } from '../motion';
-import { A, AuthButton, CodeBoxes, Field, PasswordField, TextLink, authStyles } from './GlassAuthKit';
+import { A, AuthButton, BackupCodeField, CodeBoxes, Field, PasswordField, TextLink, authStyles, isBackupCode } from './GlassAuthKit';
 import { fonts } from '../../constants';
 import { authService } from '../../services';
 import type { ReauthOptions, ReauthStep } from '../../services/auth.service';
@@ -45,6 +45,9 @@ const ConfirmItsYouSheet: React.FC<{
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Authenticator accounts can type a backup code instead (e.g. moving 2-step after losing the phone). */
+  const [backup, setBackup] = useState(false);
+  const codeReady = (value: string) => (backup ? isBackupCode(value) : value.length === 6);
 
   useEffect(() => {
     if (!visible) return;
@@ -53,6 +56,7 @@ const ConfirmItsYouSheet: React.FC<{
     setChallenge(null);
     setCode('');
     setError(null);
+    setBackup(false);
     setOptions(null);
     authService
       .reauthOptions()
@@ -84,13 +88,16 @@ const ConfirmItsYouSheet: React.FC<{
   };
 
   const submitCode = async (value = code) => {
-    if (!challenge || value.length !== 6 || busy) return;
+    if (!challenge || !codeReady(value) || busy) return;
     setBusy(true);
     setError(null);
     try {
-      handle(await authService.reauth({ reauth_id: challenge.reauth_id, code: value }));
+      // A backup code goes as its 10 letters and digits ("ABCD EFGH-JK" → "abcdefghjk").
+      const sent = backup ? value.toLowerCase().replace(/[^a-z0-9]/g, '') : value;
+      handle(await authService.reauth({ reauth_id: challenge.reauth_id, code: sent }));
     } catch (e) {
-      setCode('');
+      // A mistyped backup code stays so it can be fixed; the six boxes start again.
+      if (!backup) setCode('');
       setError(errText(e, "That code didn't match. Try again."));
     } finally {
       setBusy(false);
@@ -100,6 +107,7 @@ const ConfirmItsYouSheet: React.FC<{
   // A new code (or, for the authenticator app, back to the password) starts the check again.
   const again = () => {
     setCode('');
+    setBackup(false);
     if (start && challenge?.method !== 'totp') return begin(start);
     setChallenge(null);
     setError(null);
@@ -138,17 +146,44 @@ const ConfirmItsYouSheet: React.FC<{
         </>
       ) : (
         <>
-          <Text style={styles.title}>Enter the code</Text>
-          <Text style={styles.sub}>{codeCopy(challenge)}</Text>
-          <CodeBoxes value={code} onChange={setCode} onComplete={submitCode} error={!!error} />
-          {error ? (
-            <Text style={authStyles.error} accessibilityRole="alert">
-              {error}
-            </Text>
-          ) : null}
+          <Text style={styles.title}>{backup ? 'Use a backup code' : 'Enter the code'}</Text>
+          <Text style={styles.sub}>
+            {backup ? 'Type one of the codes you saved when you set up 2-step sign-in. Each works once.' : codeCopy(challenge)}
+          </Text>
+          {backup ? (
+            <BackupCodeField
+              value={code}
+              onChange={v => {
+                setCode(v);
+                if (error) setError(null);
+              }}
+              onSubmit={submitCode}
+              error={error}
+            />
+          ) : (
+            <>
+              <CodeBoxes value={code} onChange={setCode} onComplete={submitCode} error={!!error} />
+              {error ? (
+                <Text style={authStyles.error} accessibilityRole="alert">
+                  {error}
+                </Text>
+              ) : null}
+            </>
+          )}
           <View style={styles.button}>
-            <AuthButton label="Confirm" onPress={() => submitCode()} disabled={code.length !== 6} busy={busy} />
+            <AuthButton label="Confirm" onPress={() => submitCode()} disabled={!codeReady(code)} busy={busy} />
           </View>
+          {challenge.method === 'totp' ? (
+            <TextLink
+              label={backup ? 'Use the app instead' : 'Use a backup code'}
+              onPress={() => {
+                setBackup(b => !b);
+                setCode('');
+                setError(null);
+              }}
+              style={styles.alt}
+            />
+          ) : null}
           <TextLink
             label={challenge.method === 'totp' ? 'Start again' : 'Send a new code'}
             onPress={again}

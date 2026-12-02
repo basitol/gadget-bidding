@@ -21,6 +21,19 @@ _Last updated: 2026-12-02_
 - Simulator walk (iPhone 17 Pro, main checkout's backend on :3000 + Metro): owner (QA seller) sees Ngozi "Signed in" on Store staff with the new copy, payout card and 5 tabs unchanged. Staff `qa-staff4@example.com` (password = `QA_STAFF1_PASSWORD`, store QA Gadgets Ltd): 4 tabs, no payout card, owner-only Store rows greyed with a lock (tapping does nothing), Your hub pass (code + on the way), the listing wizard opens, relisted then ended QA Manage A, an order opens without "See payout", Store details saved (the QA store's "About your shop" now has a test sentence), notifications show All/Sales/Listings only. The app made no owner-only call (no `store_staff_refused` rows during the walk). Owner removing the staff member signed the app out at once; Ngozi was re-invited and rejoined afterwards.
 - Follow-ups in BUGS › Open (no live updates/pushes for staff; owner can't see staff activity in the app).
 
+## Just finished: seller backup codes in the app (2026-12-02, branch `claude/zealous-driscoll-0ecd66` on top of `feat/buyer-app-revamp` `47419e8`)
+
+- `TwoStepSetupScreen`: authenticator confirms send `backup_codes: true`; new step 4 "Save your backup codes" (8 codes in a glass card, Copy all codes, "Keep them somewhere other than this phone" note, tick "I've saved these somewhere safe" before Continue), then "2-step sign-in is on" (step 5).
+- Methods (owner, "App + email code"): Authenticator app (Recommended) or Email code (`PUT /auth/2fa` after "Confirm it's you", 2 steps, no backup codes). SMS hidden. Backend `setTwoFactor` now clears backup codes when the method changes or 2-step goes off (jest 351/351). Back or swipe on step 4 asks "Leave without saving your codes?" (`usePreventRemove`). `authService.confirmTwoFactor` now returns `{ user, backupCodes }` and strips the codes from the saved user; an older server without codes skips step 4.
+- Log in's code sheet and `ConfirmItsYou` offer "Use a backup code" / "Use the app instead" for authenticator accounts (`BackupCodeField` + `isBackupCode` in `GlassAuthKit`); the code is sent as its 10 letters and digits.
+- Checked: mobile and backend type-check, backend lint, jest 351/351. Walked on the iPhone 17 Pro simulator against the local backend with a throwaway local seller `qa-2step-seller@gadgetbid.test` (`+999000000199`; password not kept anywhere):
+  - app path: set-up → codes → Copy all (8 lines) → guard on swipe and header back → tick → done; sign-in with a wrong backup code → plain error; sign-in with a backup code typed in capitals with spaces; "Confirm it's you" with a backup code.
+  - email path: app → email via "Confirm it's you" with a backup code → done screen; the sign-in sheet for the email account shows the emailed-code copy and no backup link.
+  - The seller is now on email 2-step. Its 5 old app codes are still in the local DB, because the running backend was main's code without the clean-up fix.
+  - Mobile has no ESLint config. The "Leave without saving" body was shortened after the walk (string only).
+- Open: no way for an approved seller with 2-step on to make new codes or move 2-step, and no admin reset for sellers (BUGS › Open).
+- Simulator: signed in as the throwaway seller, pointed back at main's Metro on 8081 (the QA seller was logged out).
+
 ## Just finished: test database on Neon (2026-12-02, owner's call)
 
 - `api.gadgetsbidding.com` (Render, Oregon, free instance) now uses Neon free project `gadgets-bidding-oregon` (`patient-fog-51721101`, branch `main`, `aws-us-west-2`) via the **direct** URL. Checked 2026-12-02: live health ok; the live backend holds its `LISTEN order_updated` connection on Neon. The old Render free database is no longer used (expires on its own).

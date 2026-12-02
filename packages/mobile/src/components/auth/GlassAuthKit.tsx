@@ -254,6 +254,42 @@ export const CodeBoxes: React.FC<{
   );
 };
 
+/** A 2-step backup code ("abcd-efgh-jk"): 10 letters and digits once dashes and spaces are dropped. */
+export const isBackupCode = (value: string) => {
+  const v = value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return v.length === 10 && !/^\d+$/.test(v);
+};
+
+/**
+ * Typing a backup code instead of the 6-digit code (authenticator accounts, e.g. a lost phone).
+ * The server tells the two apart, so it goes to the same endpoint as the code.
+ */
+export const BackupCodeField: React.FC<{
+  value: string;
+  onChange: (v: string) => void;
+  onSubmit: (v: string) => void;
+  error?: string | null;
+}> = ({ value, onChange, onSubmit, error }) => (
+  <Field label="Backup code" error={error} style={styles.fieldTight}>
+    <TextField
+      value={value}
+      onChangeText={onChange}
+      onSubmitEditing={() => isBackupCode(value) && onSubmit(value)}
+      placeholder="abcd-efgh-jk"
+      autoFocus
+      autoCapitalize="none"
+      autoCorrect={false}
+      spellCheck={false}
+      autoComplete="off"
+      textContentType="none"
+      returnKeyType="go"
+      maxLength={14}
+      invalid={!!error}
+      accessibilityLabel="Backup code"
+    />
+  </Field>
+);
+
 export const AuthButton: React.FC<{
   label: string;
   onPress: () => void;
@@ -343,6 +379,7 @@ const styles = StyleSheet.create({
   },
   inputBare: { flex: 1, backgroundColor: 'transparent', borderWidth: 0 },
   inputRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: 'transparent' },
+  fieldTight: { marginBottom: 0 },
   inputFocused: { borderColor: A.blue },
   inputInvalid: { borderColor: A.red },
   eye: { paddingHorizontal: 16, height: 52, justifyContent: 'center' },
