@@ -12,15 +12,18 @@ live database moves to Supabase (free plan runs all the time, 500 MB).
 1. **(you)** supabase.com → New project. Region: the West US one closest to Oregon. Set a strong database
    password and keep it in your password manager.
 2. **(you)** Project Settings → Database → Connection string → **Session pooler** (port 5432, works with
-   Render's IPv4 and keeps `LISTEN` and advisory locks). Put it in the repo's root `.env` as
+   Render's IPv4 and keeps `LISTEN` and advisory locks). Put it in `packages/backend/.env` as
    `SUPABASE_DATABASE_URL=…` with your password in place of `[YOUR-PASSWORD]`. Don't paste it in a chat.
-   I then test the connection and add the right SSL setting to the end of the URL (Supabase signs its
-   certificates with its own authority).
+   Add `?sslmode=require&uselibpqcompat=true` to the end wherever the app uses it (Render). Checked
+   2026-12-02: without it node-pg connects unencrypted; plain `sslmode=require` is refused because
+   Supabase signs its certificates with its own authority. LISTEN/NOTIFY and advisory locks work through
+   the session pooler. (Done: all migrations are applied on Supabase.)
 3. Set up the schema (from the repo root; reads the URL from `.env` without printing it):
-   `DATABASE_URL="$(grep '^SUPABASE_DATABASE_URL=' .env | cut -d= -f2-)" pnpm --filter @gadget-bidding/backend exec prisma migrate deploy`.
+   `DATABASE_URL="$(grep '^SUPABASE_DATABASE_URL=' packages/backend/.env | cut -d= -f2-)?sslmode=require&uselibpqcompat=true" pnpm --filter @gadget-bidding/backend exec prisma migrate deploy`.
    Neon only has test data (3 QA accounts), so nothing is copied over: the migrations create the device
    models, categories and built-in admin roles.
-4. **(you)** Render → the API service → Environment → `DATABASE_URL` = the same Session pooler URI → Save
+4. **(you)** Render → the API service → Environment → `DATABASE_URL` = the same Session pooler URI plus
+   `?sslmode=require&uselibpqcompat=true`, and `FRONTEND_URL=https://admin.gadgetsbidding.com` → Save
    (it redeploys). Check `https://api.gadgetsbidding.com/api/v1/health` says `postgres: ok`.
 5. Keep the Neon project a week as a fallback, then delete it.
 
@@ -31,7 +34,7 @@ Backups: Supabase's free plan has no downloadable backups. Until the app pays fo
 
 ```bash
 BOOTSTRAP_ADMIN_EMAIL=you@gadgetsbidding.com BOOTSTRAP_ADMIN_NAME="Your Name" \
-  DATABASE_URL="$(grep '^SUPABASE_DATABASE_URL=' .env | cut -d= -f2-)" FRONTEND_URL=https://admin.gadgetsbidding.com \
+  DATABASE_URL="$(grep '^SUPABASE_DATABASE_URL=' packages/backend/.env | cut -d= -f2-)?sslmode=require&uselibpqcompat=true" FRONTEND_URL=https://admin.gadgetsbidding.com \
   pnpm --filter @gadget-bidding/backend bootstrap:admin
 ```
 
