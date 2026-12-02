@@ -627,7 +627,7 @@ export const OrderTrackScreen: React.FC<{ navigation: any; route: any }> = ({ na
   }
   const condition = CONDITION_LABEL[order.gadget?.condition];
   const won = order.auction?.end_time
-    ? `Won ${dayInline(order.auction.end_time)}${order.auction.total_bids ? ` · ${order.auction.total_bids} bids` : ''}`
+    ? `Won ${dayInline(order.auction.end_time)}${order.auction.total_bids ? ` · ${order.auction.total_bids} bid${order.auction.total_bids === 1 ? '' : 's'}` : ''}`
     : null;
 
   const emailReceipt = async () => {
