@@ -229,6 +229,8 @@ class SocketService {
         amount: number;
         currentPrice: number;
         totalBids: number;
+        /** The end after this bid (anti-snipe may have moved it). Older servers don't send it. */
+        endTime?: string;
       }) => {
         console.log(
           'Socket: Received bid:placed event from server',
@@ -239,6 +241,7 @@ class SocketService {
           bid: data.bid,
           current_price: data.currentPrice,
           total_bids: data.totalBids,
+          end_time: data.endTime,
         };
         console.log(
           'Socket: Emitting new_bid to local listeners',

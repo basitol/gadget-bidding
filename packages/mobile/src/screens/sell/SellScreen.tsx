@@ -15,7 +15,7 @@ import { colors, fonts, spacing, borderRadius } from '../../constants';
 import { Button } from '../../components';
 import { useAuthStore, useSellerDashboardStore } from '../../store';
 import { isSellerRole } from '../../utils';
-import { mediaUrl } from '../../utils/images';
+import { thumbUrl } from '../../utils/images';
 
 type SellScreenProps = {
   navigation: any;
@@ -97,7 +97,7 @@ export const SellScreen: React.FC<SellScreenProps> = ({ navigation }) => {
               <View key={gadget.id} style={styles.readyCard}>
                 {gadget.images?.[0] ? (
                   <Image
-                    source={{ uri: mediaUrl(gadget.images[0]) }}
+                    source={{ uri: thumbUrl(gadget.images[0], 64) }}
                     style={styles.readyImage}
                   />
                 ) : (
@@ -141,7 +141,7 @@ export const SellScreen: React.FC<SellScreenProps> = ({ navigation }) => {
               <View key={gadget.id} style={styles.rejectedCard}>
                 {gadget.images?.[0] ? (
                   <Image
-                    source={{ uri: mediaUrl(gadget.images[0]) }}
+                    source={{ uri: thumbUrl(gadget.images[0], 64) }}
                     style={styles.readyImage}
                   />
                 ) : (

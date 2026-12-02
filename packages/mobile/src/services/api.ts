@@ -8,6 +8,8 @@ import { API_BASE_URL, STORAGE_KEYS } from '../constants';
 import { useErrorLogStore } from '../store/errorLogStore';
 import { useNetworkStore } from '../store/networkStore';
 import { GATE_CODES, INSTALLED_VERSION, useAppGateStore } from '../store/appGateStore';
+import { retryDelayMs, shouldRetryRequest } from '@gadget-bidding/shared';
+import { getDeviceId } from '../utils/deviceId';
 
 // Create axios instance
 const api: AxiosInstance = axios.create({
@@ -46,6 +48,10 @@ api.interceptors.request.use(
     // Lets the server refuse bids from builds below the minimum version (→ "Time to update").
     if (config.headers) {
       config.headers['X-App-Version'] = INSTALLED_VERSION;
+      // This install's random id (the server keeps a hash): bids from a seller's own phone on
+      // another account are refused, and accounts sharing a phone are flagged for our team.
+      const deviceId = await getDeviceId().catch(() => null);
+      if (deviceId) config.headers['X-Device-Id'] = deviceId;
     }
 
     if (isPublicAuthRequest(config.url)) {
@@ -89,13 +95,33 @@ api.interceptors.response.use(
     return response;
   },
   async (error: AxiosError) => {
+    const originalRequest = error.config as InternalAxiosRequestConfig & {
+      _retry?: boolean;
+      _attempt?: number;
+    };
+
+    // Reads only (GET/HEAD) are sent again after a dropped connection, a timeout or a server
+    // error, with a short backoff: never a 4xx, never a POST (it could pay or bid twice).
+    const attempt = originalRequest?._attempt ?? 0;
+    if (
+      originalRequest &&
+      shouldRetryRequest({
+        method: originalRequest.method,
+        status: error.response?.status,
+        code: error.code,
+        serverCode: (error.response?.data as { code?: string } | undefined)?.code,
+        attempt,
+      })
+    ) {
+      originalRequest._attempt = attempt + 1;
+      await new Promise(resolve => setTimeout(resolve, retryDelayMs(attempt)));
+      return api(originalRequest);
+    }
+
     // No response at all (not even an error page): the phone is offline or can't reach us.
     if (!error.response && error.code !== 'ERR_CANCELED') {
       useNetworkStore.getState().markOffline();
     }
-    const originalRequest = error.config as InternalAxiosRequestConfig & {
-      _retry?: boolean;
-    };
 
     // Maintenance / too-old app: show the full-screen state instead of a one-off error.
     const gate = (error.response?.data as { code?: string; data?: unknown } | undefined) ?? undefined;

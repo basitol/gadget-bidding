@@ -16,7 +16,7 @@ import { colors, fonts, spacing, borderRadius } from '../../constants';
 import { EmptyState, LoadingScreen, SegmentedTabs } from '../../components';
 import { auctionService } from '../../services';
 import { formatCurrency, formatRelativeTime } from '../../utils';
-import { mediaUrl } from '../../utils/images';
+import { thumbUrl } from '../../utils/images';
 import { Bid } from '../../types';
 
 type MyBidsScreenProps = {
@@ -124,7 +124,7 @@ export const MyBidsScreen: React.FC<MyBidsScreenProps> = ({ navigation }) => {
           <View style={styles.auctionImage}>
             {(item as any).auction?.gadget?.images?.[0] ? (
               <Image
-                source={{ uri: mediaUrl((item as any).auction.gadget.images[0]) }}
+                source={{ uri: thumbUrl((item as any).auction.gadget.images[0], 64) }}
                 style={styles.auctionImageContent}
               />
             ) : (

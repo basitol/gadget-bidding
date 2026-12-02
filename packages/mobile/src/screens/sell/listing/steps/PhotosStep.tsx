@@ -5,7 +5,7 @@ import { photoSlotsFor, missingPhotos, type PhotoSlot } from '@gadget-bidding/sh
 import { AuthTitle } from '../../../../components/auth/GlassAuthKit';
 import { G, GlassCard } from '../../../../components/glass';
 import { fonts } from '../../../../constants';
-import { mediaUrl } from '../../../../utils';
+import { thumbUrl } from '../../../../utils';
 import { listingService, pickListingPhoto, takeListingPhoto, type PickedPhoto } from '../../../../services/listing.service';
 import { Eyebrow, Ticks } from '../../onboarding/kit';
 import { RequiredTag, listingStyles as ls } from '../kit';
@@ -107,7 +107,7 @@ export const PhotosStep: React.FC<
           const url = d.photos[sl.key];
           const local = uploading[sl.key];
           const required = sl.required || (sl.ifDamage && damage);
-          const src = local ?? (url ? mediaUrl(url) : null);
+          const src = local ?? (url ? thumbUrl(url, 160) : null);
           return (
             <Pressable
               key={sl.key}

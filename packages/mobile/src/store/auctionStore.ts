@@ -232,6 +232,7 @@ export const useAuctionStore = create<AuctionState>((set, get) => ({
         bid: Bid;
         current_price: number;
         total_bids?: number;
+        end_time?: string;
       }) => {
         console.log(
           'Store: Received new_bid event for auction',
@@ -245,6 +246,8 @@ export const useAuctionStore = create<AuctionState>((set, get) => ({
           get().updateAuctionFromSocket(auctionId, {
             current_price: data.current_price,
             bid_count: data.total_bids,
+            // Anti-snipe: a late bid moves the end; auction:extended says so too, this covers a missed one.
+            ...(data.end_time ? { end_time: data.end_time } : {}),
           });
         }
       }

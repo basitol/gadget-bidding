@@ -13,7 +13,7 @@ import {
   Chip,
 } from '../../../components/glass';
 import { fonts } from '../../../constants';
-import { mediaUrl } from '../../../utils';
+import { thumbUrl } from '../../../utils';
 import { listingManageService, daysLabel } from '../../../services/listingManage.service';
 import { CaseLoading } from '../case/shared';
 import { Label } from '../onboarding/kit';
@@ -174,7 +174,7 @@ export const EditListingScreen: React.FC<{ navigation: any; route: any }> = ({ n
           <View style={styles.grid}>
             {v.photos.map(p => (
               <View key={p.url} style={styles.tile} accessible accessibilityLabel={`${p.label} photo`}>
-                <Image source={{ uri: mediaUrl(p.url) }} style={styles.tileImage} />
+                <Image source={{ uri: thumbUrl(p.url, 72) }} style={styles.tileImage} />
                 <Text style={styles.tileLabel} numberOfLines={1}>
                   {p.label}
                 </Text>
@@ -182,7 +182,7 @@ export const EditListingScreen: React.FC<{ navigation: any; route: any }> = ({ n
             ))}
             {v.pending_photos.map(url => (
               <View key={url} style={styles.tile}>
-                <Image source={{ uri: mediaUrl(url) }} style={[styles.tileImage, styles.tilePending]} />
+                <Image source={{ uri: thumbUrl(url, 72) }} style={[styles.tileImage, styles.tilePending]} />
                 <Text style={styles.tileLabel}>Checking</Text>
                 <Pressable
                   onPress={() => removePending(url)}
