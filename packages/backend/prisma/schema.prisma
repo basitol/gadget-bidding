@@ -140,6 +140,7 @@ model User {
 
   sellerCharges SellerCharge[]
   idempotencyKeys IdempotencyKey[]
+  listingReviews ListingReview[] @relation("ListingReviewer")
 
   @@index([phoneNumber], map: "idx_users_phone")
   @@index([role], map: "idx_users_role")
@@ -250,6 +251,10 @@ model Gadget {
   bidderNote           String?   @map("bidder_note")
   /// A new note waiting for the team (replaces bidderNote once approved).
   bidderNotePending    String?   @map("bidder_note_pending")
+  /// Why our team sent it back (codes from shared/src/listingReview.ts); the seller reads rejectionReason.
+  changeReasons        String[]  @default([]) @map("change_reasons")
+  /// Turned down for good (status stays 'rejected'): the seller can't send it again.
+  rejectionFinal       Boolean   @default(false) @map("rejection_final")
   createdAt            DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt            DateTime? @default(now()) @map("updated_at") @db.Timestamp(6)
 
@@ -257,6 +262,7 @@ model Gadget {
   seller   User?           @relation(fields: [sellerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   category GadgetCategory? @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   auctions Auction[]
+  reviews  ListingReview[]
 
   @@index([deviceIdentifierHash], map: "idx_gadgets_device_identifier_hash")
   @@index([categoryId], map: "idx_gadgets_category")
@@ -391,6 +397,8 @@ model Order {
   secondCheckAt     DateTime? @map("second_check_at") @db.Timestamp(6)
   /// A failed item went back to the seller (collected at the hub or delivered to the shop).
   returnedToSellerAt DateTime? @map("returned_to_seller_at") @db.Timestamp(6)
+  /// Where it sits at the hub ("A-03"), set by hub staff at check-in or from Hub stock.
+  hubShelf          String?   @map("hub_shelf") @db.VarChar(12)
   createdAt         DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt         DateTime? @default(now()) @map("updated_at") @db.Timestamp(6)
 
@@ -407,6 +415,9 @@ model Order {
   payoutBatch SellerPayout? @relation(fields: [payoutBatchId], references: [id], onDelete: SetNull)
 
   charges SellerCharge[]
+
+  riderJobs    RiderJob[]
+  hubHandovers HubHandover[]
 
   @@index([buyerId, paymentStatus], map: "idx_orders_buyer")
   @@index([orderNumber], map: "idx_orders_order_number")
@@ -488,7 +499,9 @@ model Dispute {
   sellerAcceptedAt              DateTime? @map("seller_accepted_at") @db.Timestamp(6)
   /// The seller can ask for one second review after a refund decision.
   sellerSecondReviewRequestedAt DateTime? @map("seller_second_review_requested_at") @db.Timestamp(6)
-  createdAt                     DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
+  /// The team member handling the case (admin pages only; never shown to the buyer or seller).
+  ownerId                       String?   @map("owner_id") @db.Uuid
+  createdAt                    DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt                     DateTime? @default(now()) @map("updated_at") @db.Timestamp(6)
 
   // Relations
@@ -513,6 +526,8 @@ model DisputeMessage {
   authorId   String?  @map("author_id") @db.Uuid
   /// 'buyer', 'seller' or 'team'
   authorRole String   @map("author_role") @db.VarChar(10)
+  /// Team messages only: 'buyer' or 'seller' when sent to one side; null = both see it.
+  audience   String?  @db.VarChar(10)
   body       String
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
@@ -1145,6 +1160,73 @@ model AuctionViewDay {
 }
 
 /// Taken off a seller's next payout (e.g. a rider bringing a returned item to the shop).
+/// Our riders: pickups from shops to the hub, deliveries to buyers, returns to sellers' shops.
+model Rider {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fullName  String    @map("full_name") @db.VarChar(120)
+  phone     String    @db.VarChar(15)
+  bikePlate String?   @map("bike_plate") @db.VarChar(20)
+  /// The Lagos date they're off ("Off today" while it's today).
+  offOn     DateTime? @map("off_on") @db.Date
+  /// No longer riding for us (kept for past jobs).
+  removedAt DateTime? @map("removed_at") @db.Timestamp(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+
+  jobs RiderJob[]
+
+  @@map("riders")
+}
+
+/// A rider job for an order: 'pickup' (seller's shop → hub, booked by the seller), 'delivery' (hub →
+/// buyer) or 'return' (hub → seller's shop). Waiting / out / done comes from the order; this row holds
+/// who rides it, the window (delivery and return; a pickup keeps the seller's booked slot) and times.
+model RiderJob {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId     String    @map("order_id") @db.Uuid
+  /// 'pickup' | 'delivery' | 'return'
+  kind        String    @db.VarChar(10)
+  riderId     String?   @map("rider_id") @db.Uuid
+  windowStart DateTime? @map("window_start") @db.Timestamp(6)
+  windowEnd   DateTime? @map("window_end") @db.Timestamp(6)
+  assignedAt  DateTime? @map("assigned_at") @db.Timestamp(6)
+  /// Left with the rider.
+  outAt       DateTime? @map("out_at") @db.Timestamp(6)
+  /// Arrived (delivered, or back at the seller's shop).
+  doneAt      DateTime? @map("done_at") @db.Timestamp(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamp(6)
+
+  order Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  rider Rider? @relation(fields: [riderId], references: [id], onDelete: SetNull)
+
+  @@unique([orderId, kind], map: "rider_jobs_order_kind_key")
+  @@index([riderId], map: "idx_rider_jobs_rider")
+  @@map("rider_jobs")
+}
+
+/// Who handed an item over at the hub counter, or took it away, and that their ID was checked.
+model HubHandover {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId    String   @map("order_id") @db.Uuid
+  /// 'dropoff' (it came in) | 'collection' (it left with them)
+  kind       String   @db.VarChar(12)
+  /// 'owner' | 'staff' | 'buyer' | 'rider'
+  personRole String   @map("person_role") @db.VarChar(10)
+  personName String   @map("person_name") @db.VarChar(255)
+  /// The store_staff or riders row (no FK: the record stays if they're removed later).
+  personRef  String?  @map("person_ref") @db.Uuid
+  /// Name, code and photo on their ID were checked at the counter.
+  idChecked  Boolean  @default(false) @map("id_checked")
+  /// Team member at the counter.
+  recordedBy String?  @map("recorded_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId], map: "idx_hub_handovers_order")
+  @@map("hub_handovers")
+}
+
 model SellerCharge {
   id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   sellerId  String    @map("seller_id") @db.Uuid
@@ -1278,4 +1360,28 @@ model TwoFactorBackupCode {
 
   @@index([userId], map: "idx_two_factor_backup_codes_user")
   @@map("two_factor_backup_codes")
+}
+
+/// One listing-review decision (admin Listing review). queued_at / decided_at are stamped like
+/// gadgets.updated_at (session NOW()): compare them in SQL.
+model ListingReview {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  gadgetId   String    @map("gadget_id") @db.Uuid
+  reviewerId String?   @map("reviewer_id") @db.Uuid
+  /// approved | changes_requested | rejected (CHECK listing_reviews_decision_check)
+  decision   String    @db.VarChar(20)
+  /// Change-request reason codes (shared/src/listingReview.ts).
+  reasons    String[]  @default([])
+  note       String?
+  /// Reviewer checklist items ticked when approving.
+  checklist  String[]  @default([])
+  queuedAt   DateTime? @map("queued_at") @db.Timestamp(6)
+  decidedAt  DateTime  @default(now()) @map("decided_at") @db.Timestamp(6)
+
+  gadget   Gadget @relation(fields: [gadgetId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  reviewer User?  @relation("ListingReviewer", fields: [reviewerId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([decidedAt(sort: Desc)], map: "idx_listing_reviews_decided")
+  @@index([gadgetId, decidedAt(sort: Desc)], map: "idx_listing_reviews_gadget")
+  @@map("listing_reviews")
 }

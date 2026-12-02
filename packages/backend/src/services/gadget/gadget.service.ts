@@ -33,6 +33,42 @@ const cleanSpecifications = <T extends Record<string, unknown> | undefined>(spec
   return (keep ? { ...rest, warranty_until } : rest) as T;
 };
 
+export const TURNED_DOWN_MESSAGE = 'This listing was turned down, so it can’t be sent again. Contact support if you think that’s wrong.';
+
+/** Who decided and what they picked (admin Listing review). */
+export type ReviewMeta = {
+  reviewerId?: string | null;
+  /** Reviewer checklist items ticked (approve). */
+  checklist?: string[];
+  /** Change-request reason codes (send back). */
+  reasons?: string[];
+  note?: string | null;
+};
+
+/**
+ * One row in listing_reviews, inside the decision's transaction and before the gadget changes, so
+ * queued_at is the time it entered the queue (its updated_at until now).
+ */
+const recordReview = async (
+  client: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  gadgetId: string,
+  decision: 'approved' | 'changes_requested' | 'rejected',
+  review: ReviewMeta
+) => {
+  await client.query(
+    `INSERT INTO listing_reviews (gadget_id, reviewer_id, decision, reasons, note, checklist, queued_at)
+     SELECT g.id, $2, $3, $4, $5, $6, g.updated_at FROM gadgets g WHERE g.id = $1`,
+    [
+      gadgetId,
+      review.reviewerId ?? null,
+      decision,
+      review.reasons ?? [],
+      review.note?.trim() ? review.note.trim().slice(0, 1000) : null,
+      review.checklist ?? [],
+    ]
+  );
+};
+
 /**
  * Create a new gadget listing
  */
@@ -218,6 +254,9 @@ export const updateGadget = async (
     if (gadget.status !== 'pending' && gadget.status !== 'rejected') {
       throw new Error('Can only update pending or rejected gadgets');
     }
+    if (gadget.rejection_final) {
+      throw new Error(TURNED_DOWN_MESSAGE);
+    }
 
     // Build update query
     const updateFields: string[] = [];
@@ -315,6 +354,7 @@ export const updateGadget = async (
     // Reset to pending status when updated
     updateFields.push(`status = 'pending'`);
     updateFields.push(`rejection_reason = NULL`);
+    updateFields.push(`change_reasons = '{}'`);
     updateFields.push(`updated_at = NOW()`);
 
     values.push(gadgetId, sellerId);
@@ -393,10 +433,11 @@ export const deleteGadget = async (
  * the auction is created and goes live as part of the same transaction and the
  * gadget is marked 'listed' so it becomes visible on the public feed.
  */
-export const approveGadget = async (gadgetId: string): Promise<Gadget> => {
+export const approveGadget = async (gadgetId: string, review: ReviewMeta = {}): Promise<Gadget> => {
   const gadget = await transaction(async client => {
+    // Row lock: a second reviewer's approve / send-back waits, then finds it already decided.
     const gadgetResult = await client.query(
-      `SELECT * FROM gadgets WHERE id = $1 AND status = 'pending'`,
+      `SELECT * FROM gadgets WHERE id = $1 AND status = 'pending' FOR UPDATE`,
       [gadgetId]
     );
 
@@ -405,6 +446,7 @@ export const approveGadget = async (gadgetId: string): Promise<Gadget> => {
     }
 
     const existing = gadgetResult.rows[0];
+    await recordReview(client, gadgetId, 'approved', review);
 
     // Auction config captured at listing time -> create the auction and go live
     const hasAuctionConfig =
@@ -478,29 +520,37 @@ export const approveGadget = async (gadgetId: string): Promise<Gadget> => {
 };
 
 /**
- * Reject gadget (admin only)
+ * Send a listing back to the seller (admin only). By default they can fix it and send it again
+ * ("Changes requested"); `final` turns it down for good (status stays 'rejected', rejection_final).
  */
 export const rejectGadget = async (
   gadgetId: string,
-  reason: string
+  reason: string,
+  review: ReviewMeta & { final?: boolean } = {}
 ): Promise<Gadget> => {
-  const result = await query(
-    `UPDATE gadgets
-     SET status = 'rejected', rejection_reason = $2, updated_at = NOW()
-     WHERE id = $1 AND status = 'pending'
-     RETURNING *`,
-    [gadgetId, reason]
-  );
+  const final = review.final === true;
+  const rejected = await transaction(async client => {
+    const found = await client.query(`SELECT id FROM gadgets WHERE id = $1 AND status = 'pending' FOR UPDATE`, [gadgetId]);
+    if (found.rows.length === 0) {
+      throw new Error('Gadget not found or already processed');
+    }
+    await recordReview(client, gadgetId, final ? 'rejected' : 'changes_requested', review);
+    const result = await client.query(
+      `UPDATE gadgets
+       SET status = 'rejected', rejection_reason = $2, change_reasons = $3, rejection_final = $4, updated_at = NOW()
+       WHERE id = $1 AND status = 'pending'
+       RETURNING *`,
+      [gadgetId, reason, final ? [] : review.reasons ?? [], final]
+    );
+    return stripPrivate(result.rows[0]) as Gadget;
+  });
 
-  if (result.length === 0) {
-    throw new Error('Gadget not found or already processed');
-  }
-
-  logger.info(`Gadget rejected: ${gadgetId}`);
-  const rejected = stripPrivate(result[0]) as Gadget;
+  logger.info(`Gadget ${final ? 'turned down' : 'sent back'}: ${gadgetId}`);
 
   import('../seller/sellerAlerts')
-    .then(a => a.notifySellerChangesRequested(gadgetId, reason))
+    .then(a =>
+      final ? a.notifySellerListingTurnedDown(gadgetId, reason) : a.notifySellerChangesRequested(gadgetId, reason)
+    )
     .catch(error => {
       logger.error('Failed to notify seller about rejected listing:', error);
     });

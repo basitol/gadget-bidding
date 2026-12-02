@@ -163,8 +163,9 @@ export const deviceCheck = async (
 
 type Range = { low: number; high: number; count: number } | null;
 
-const round5k = (n: number) => Math.max(5000, Math.round(n / 5000) * 5000);
-const rangeOf = (prices: number[]): Range =>
+/** Lowest–highest of at least 2 sales, to the nearest ₦5,000. */
+export const round5k = (n: number) => Math.max(5000, Math.round(n / 5000) * 5000);
+export const rangeOf = (prices: number[]): Range =>
   prices.length >= 2 ? { low: round5k(Math.min(...prices)), high: round5k(Math.max(...prices)), count: prices.length } : null;
 
 /** "Similar items sold for": our own paid sales in the last 180 days, with and without replaced parts. */
@@ -397,6 +398,13 @@ export const prepareListing = async (
     if (n === null || n < 1 || n > 100) bad('Battery health is a percentage from 1 to 100.');
     batteryHealth = Math.round(n as number);
   }
+  // Charge cycles: optional, shown by iPhone 15 and newer.
+  let batteryCycles: number | undefined;
+  if (profile.batteryCycles && !isBlank(specs.battery_cycles)) {
+    const n = toNumber(specs.battery_cycles);
+    if (n === null || !Number.isInteger(n) || n < 0 || n > 9999) bad('Cycle count is a whole number, like 312.');
+    batteryCycles = n as number;
+  }
   const faults = pickKeys(specs.faults, profile.faults);
   const included = pickKeys(specs.included, profile.inBox);
 
@@ -471,6 +479,7 @@ export const prepareListing = async (
     from_serial: fromSerial,
     locks_confirmed: true,
     ...(batteryHealth !== undefined ? { battery_health: batteryHealth } : {}),
+    ...(batteryCycles !== undefined ? { battery_cycles: batteryCycles } : {}),
     faults,
     included,
     repairs,
@@ -529,6 +538,7 @@ export const buildDescription = (
     .join(' · ');
   if (specLine) lines.push(specLine);
   if (typeof specs.battery_health === 'number') lines.push(`Battery health: ${specs.battery_health}%`);
+  if (typeof specs.battery_cycles === 'number') lines.push(`Battery cycle count: ${specs.battery_cycles}`);
 
   const repairs = specs.repairs ?? {};
   const changed = Object.entries((repairs.parts ?? {}) as Record<string, string>).map(
@@ -590,7 +600,7 @@ export const createListing = async (sellerId: string, body: ListingBody): Promis
 export const updateListing = async (gadgetId: string, sellerId: string, body: ListingBody): Promise<string> => {
   return transaction(async client => {
     const found = await client.query(
-      `SELECT id, status, device_identifier, specifications->>'profile' AS profile
+      `SELECT id, status, rejection_final, device_identifier, specifications->>'profile' AS profile
        FROM gadgets WHERE id = $1 AND seller_id = $2 FOR UPDATE`,
       [gadgetId, sellerId]
     );
@@ -598,6 +608,8 @@ export const updateListing = async (gadgetId: string, sellerId: string, body: Li
     const g = found.rows[0];
     if (g.status !== 'pending' && g.status !== 'rejected')
       throw new ListingInputError('You can only change a listing while it’s waiting for review or was sent back.');
+    if (g.rejection_final)
+      throw new ListingInputError('This listing was turned down, so it can’t be sent again. Contact support if you think that’s wrong.');
     const p = await prepareListing(body, { device_identifier: g.device_identifier, profile: g.profile });
     await client.query(
       `UPDATE gadgets SET
@@ -605,7 +617,7 @@ export const updateListing = async (gadgetId: string, sellerId: string, body: Li
          specifications = $9, images = $10, auction_starting_price = $11, auction_reserve_price = $12,
          auction_buy_now_price = NULL, auction_bid_increment = NULL, auction_duration_hours = $13,
          auction_start_now = true, device_identifier = $14, device_identifier_hash = $15, seller_attested_at = $16,
-         status = 'pending', rejection_reason = NULL, updated_at = NOW()
+         status = 'pending', rejection_reason = NULL, change_reasons = '{}', updated_at = NOW()
        WHERE id = $1 AND seller_id = $2`,
       [
         gadgetId,

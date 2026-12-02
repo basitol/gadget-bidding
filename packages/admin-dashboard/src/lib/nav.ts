@@ -51,6 +51,9 @@ export type NavItem = {
   area?: AdminArea | AdminArea[];
 };
 
+/** Every page under Payouts & escrow (Payments and Orders stay reachable from Overview and links). */
+const MONEY_PATHS = ['/payouts', '/payout-runs', '/refunds', '/escrow-ledger', '/reconciliation', '/payment-settings', '/payments', '/orders'];
+
 export const NAV: NavItem[] = [
   { key: 'overview', label: 'Overview', to: '/', icon: LayoutGrid, match: ['/'], group: 'main' },
   { key: 'updates', label: 'Updates', to: '/notifications', icon: FileText, match: ['/notifications'], count: 'unread_notifications', group: 'main' },
@@ -63,7 +66,7 @@ export const NAV: NavItem[] = [
   { key: 'disputes', label: 'Disputes', to: '/disputes', icon: Flag, match: ['/disputes', '/support'], count: 'disputes', tint: 'red', group: 'queues', area: 'disputes' },
   { key: 'reports', label: 'Listing reports', to: '/reports', icon: ShieldAlert, match: ['/reports'], count: 'listing_reports', tint: 'red', group: 'queues', area: 'listings' },
   { key: 'auctions', label: 'Live auctions', to: '/auctions', icon: Gavel, match: ['/auctions'], tint: 'teal', group: 'queues', area: 'auctions' },
-  { key: 'money', label: 'Payouts & escrow', to: '/payouts', icon: Wallet, match: ['/payouts', '/payments', '/orders'], tint: 'green', group: 'queues', area: 'payouts' },
+  { key: 'money', label: 'Payouts & escrow', to: '/payouts', icon: Wallet, match: MONEY_PATHS, tint: 'green', group: 'queues', area: 'payouts' },
 
   { key: 'rules', label: 'Fees & rules', to: '/rules', icon: ListChecks, match: ['/rules'], group: 'settings', area: 'rules' },
   { key: 'device-models', label: 'Device models', to: '/device-models', icon: Smartphone, match: ['/device-models'], group: 'settings', area: 'rules' },
@@ -86,11 +89,14 @@ export type SubNavItem = {
 /** Sibling pages reached with pills under the header (design guide: Money and Team areas). */
 export const SUB_NAV: { match: string[]; items: SubNavItem[] }[] = [
   {
-    match: ['/payouts', '/payments', '/orders'],
+    match: MONEY_PATHS,
     items: [
       { label: 'Payouts', to: '/payouts', area: 'payouts' },
-      { label: 'Payments', to: '/payments', area: 'payouts' },
-      { label: 'Orders', to: '/orders', area: ['payouts', 'inspections'] },
+      { label: 'Payout runs', to: '/payout-runs', area: 'payouts' },
+      { label: 'Refunds', to: '/refunds', area: 'refunds' },
+      { label: 'Escrow ledger', to: '/escrow-ledger', area: 'payouts' },
+      { label: 'Reconciliation', to: '/reconciliation', area: 'payouts' },
+      { label: 'Payment settings', to: '/payment-settings', area: 'payouts' },
     ],
   },
   {
@@ -134,10 +140,14 @@ export function activeItem(pathname: string, search: string): NavItem | undefine
 }
 
 const PAGE_TITLES: Record<string, string> = {
+  '/payout-runs': 'Payout runs',
+  '/refunds': 'Refunds',
+  '/escrow-ledger': 'Escrow ledger',
+  '/reconciliation': 'Reconciliation',
+  '/payment-settings': 'Payment settings',
   '/payments': 'Payments',
   '/orders': 'Orders',
   '/support': 'Support chats',
-  '/gadgets': 'Listings',
 };
 
 const SETTINGS_TITLES: [string, string][] = [
@@ -159,7 +169,8 @@ export function crumbsFor(pathname: string, search: string): string[] {
   const group = GROUP_LABEL[item.group];
   if (group) crumbs.push(group);
   crumbs.push(item.label);
-  const page = PAGE_TITLES[pathname];
+  // A detail page (/refunds/<id>) keeps its list's name; the page adds its own last crumb.
+  const page = PAGE_TITLES[pathname] ?? (pathname.startsWith('/refunds/') ? PAGE_TITLES['/refunds'] : undefined);
   if (page && page !== item.label && !(item.key === 'kyb' && pathname === '/sellers')) crumbs.push(page);
   return crumbs;
 }

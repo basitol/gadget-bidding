@@ -200,7 +200,7 @@ export const approveGadget = async (req: Request, res: Response) => {
 
     const { id } = req.params;
 
-    const gadget = await gadgetService.approveGadget(id);
+    const gadget = await gadgetService.approveGadget(id, { reviewerId: req.user.user_id });
 
     sendSuccess(res, gadget, 'Gadget approved successfully');
   } catch (error: any) {
@@ -224,7 +224,10 @@ export const rejectGadget = async (req: Request, res: Response) => {
     const { id } = req.params;
     const { rejection_reason } = req.body;
 
-    const gadget = await gadgetService.rejectGadget(id, rejection_reason);
+    const gadget = await gadgetService.rejectGadget(id, rejection_reason, {
+      reviewerId: req.user.user_id,
+      note: rejection_reason,
+    });
 
     sendSuccess(res, gadget, 'Gadget rejected');
   } catch (error: any) {

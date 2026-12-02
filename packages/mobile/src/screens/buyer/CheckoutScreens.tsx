@@ -15,7 +15,7 @@ import {
   useNow,
 } from '../../components/glass';
 import { fonts } from '../../constants';
-import { addressService, api, orderService } from '../../services';
+import { addressService, api, orderService, walletService } from '../../services';
 import { meService, SavedCard } from '../../services/me.service';
 import { dropoffByLabel } from '../../services/order.service';
 import { useToastStore } from '../../store/toastStore';
@@ -386,7 +386,7 @@ export const CheckoutAddressScreen: React.FC<{ navigation: any; route: any }> = 
 
 /* ================= Checkout · step 3 ================= */
 
-type PayChoice = { kind: 'saved'; card: SavedCard } | { kind: 'card' | 'bank_transfer' | 'ussd' };
+type PayChoice = { kind: 'saved'; card: SavedCard } | { kind: 'wallet' | 'card' | 'bank_transfer' | 'ussd' };
 
 export const CheckoutPaymentScreen: React.FC<{ navigation: any; route: any }> = ({ navigation, route }) => {
   const { orderId } = route.params;
@@ -394,20 +394,31 @@ export const CheckoutPaymentScreen: React.FC<{ navigation: any; route: any }> = 
   const [cards, setCards] = useState<SavedCard[] | null>(null);
   const [choice, setChoice] = useState<PayChoice | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Spendable wallet balance (holds on other auctions excluded); null while loading or unavailable. */
+  const [wallet, setWallet] = useState<number | null>(null);
+  const [walletLoaded, setWalletLoaded] = useState(false);
 
   useEffect(() => {
     meService
       .cards()
-      .then(c => {
-        setCards(c);
-        const def = c.find(x => x.is_default) ?? c[0];
-        setChoice(prev => prev ?? (def ? { kind: 'saved', card: def } : { kind: 'card' }));
-      })
-      .catch(() => {
-        setCards([]);
-        setChoice(prev => prev ?? { kind: 'card' });
-      });
+      .then(c => setCards(c))
+      .catch(() => setCards([]));
+    walletService
+      .getAvailableBalance()
+      .then(r => setWallet(Number(r.data?.available_balance ?? 0)))
+      .catch(() => setWallet(null))
+      .finally(() => setWalletLoaded(true));
   }, []);
+
+  const total = Number(order?.total_amount ?? 0);
+  const walletCovers = wallet !== null && total > 0 && wallet >= total;
+
+  // Default: the wallet when it covers the total (no card needed), else the default saved card, else a new card.
+  useEffect(() => {
+    if (choice || cards === null || !walletLoaded || !order) return;
+    const def = cards.find(x => x.is_default) ?? cards[0];
+    setChoice(walletCovers ? { kind: 'wallet' } : def ? { kind: 'saved', card: def } : { kind: 'card' });
+  }, [choice, cards, walletLoaded, walletCovers, order]);
 
   useEffect(() => {
     if (order?.payment_status === 'paid') navigation.replace('Paid', { orderId });
@@ -416,6 +427,22 @@ export const CheckoutPaymentScreen: React.FC<{ navigation: any; route: any }> = 
   if (!order || cards === null || !choice) return <Loading title="Payment" onBack={() => navigation.goBack()} />;
 
   const pay = async () => {
+    if (choice.kind === 'wallet') {
+      if (!walletCovers) {
+        toast(`Add ${formatCurrency(total - (wallet ?? 0))} to your wallet first, or pick another way to pay.`);
+        return;
+      }
+      setBusy(true);
+      try {
+        await orderService.confirmPayment(orderId);
+        navigation.replace('Paid', { orderId, paidWith: 'Wallet' });
+      } catch (e) {
+        toast(e instanceof Error ? e.message : "That didn't go through. Nothing was taken from your wallet.");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (choice.kind === 'saved') {
       setBusy(true);
       try {
@@ -461,6 +488,18 @@ export const CheckoutPaymentScreen: React.FC<{ navigation: any; route: any }> = 
           )}
         </View>
         <View style={styles.gap10}>
+          {wallet !== null ? (
+            <Option
+              on={on('wallet')}
+              title="Wallet"
+              sub={
+                walletCovers
+                  ? `${formatCurrency(wallet)} available`
+                  : `${formatCurrency(wallet)} available · add ${formatCurrency(total - wallet)} to use it`
+              }
+              onPress={() => (walletCovers ? setChoice({ kind: 'wallet' }) : navigation.navigate('Wallet'))}
+            />
+          ) : null}
           {cards.map(c => (
             <Option
               key={c.id}
@@ -485,7 +524,11 @@ export const CheckoutPaymentScreen: React.FC<{ navigation: any; route: any }> = 
         </View>
       </ScrollView>
       <FooterBar>
-        <PrimaryButton label={busy ? 'Paying…' : 'Pay now'} onPress={pay} disabled={busy} />
+        <PrimaryButton
+          label={busy ? 'Paying…' : choice.kind === 'wallet' ? `Pay ${formatCurrency(total)} from wallet` : 'Pay now'}
+          onPress={pay}
+          disabled={busy}
+        />
       </FooterBar>
     </GlassScreen>
   );

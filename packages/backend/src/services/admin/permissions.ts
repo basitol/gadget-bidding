@@ -24,7 +24,7 @@ const RULES: Rule[] = [
   { test: /^\/seller-applications(\/|$)/, area: 'seller_kyb' },
   { test: /^\/sellers\/kyb-pending$/, area: 'seller_kyb' },
   { test: /^\/sellers\/[^/]+\/kyb(\/|$)/, area: 'seller_kyb' },
-  { test: /^\/(gadgets|listing-additions|listing-reports)(\/|$)/, area: 'listings' },
+  { test: /^\/(gadgets|listing-additions|listing-reports|listing-review)(\/|$)/, area: 'listings' },
 
   // Inspection hub
   { test: /^\/hub(\/|$)/, area: 'inspections' },
@@ -40,9 +40,12 @@ const RULES: Rule[] = [
 
   // Money
   { test: /^\/(seller-payouts|payments)(\/|$)/, area: 'payouts' },
+  // Payouts & escrow pages: refunds are Refunds, the rest (payouts, runs, ledger, reconciliation, settings) Escrow & payouts.
+  { test: /^\/money\/refunds(\/|$)/, area: 'refunds' },
+  { test: /^\/money(\/|$)/, area: 'payouts' },
 
   // Marketplace
-  { test: /^\/auctions(\/|$)/, area: 'auctions' },
+  { test: /^\/(auctions|live-auctions)(\/|$)/, area: 'auctions' },
   { test: /^\/(users|people|restrictions|data-requests)(\/|$)/, area: 'users' },
   { test: /^\/sellers\/[^/]+\/(store|reopen-store)$/, area: 'users' },
 

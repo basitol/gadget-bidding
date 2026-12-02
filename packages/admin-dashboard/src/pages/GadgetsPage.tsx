@@ -1,394 +1,495 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { getOrderedSpecEntries } from '@gadget-bidding/shared';
-import { adminApi } from '@/api';
-import { mediaUrl } from '@/lib/media';
-import { label, when } from '@/lib/format';
-import { useConfirmDialog } from '@/components/ConfirmDialogProvider';
-import { ListingReviewSheet } from '@/components/ListingReviewSheet';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { ChevronLeft, ChevronRight, Columns2, ListChecks, Search } from 'lucide-react';
+import { REVIEW_CHECKLIST } from '@gadget-bidding/shared';
 import { ListingAdditionsCard } from '@/components/ListingAdditionsCard';
-import { Chip } from '@/components/SellerApplicationPanel';
-import {
-  Badge,
-  Empty,
-  ErrorAlert,
-  Modal,
-  PageHeader,
-  Pagination,
-  Panel,
-  SearchButton,
-  SearchInput,
-  StatusTabs,
-  Toolbar,
-  statusTone,
-} from '@/components/shared';
+import { Seo } from '@/components/Seo';
+import { Chip, Note, redOutline, secondary } from '@/components/SellerApplicationPanel';
+import { ErrorAlert } from '@/components/shared';
+import { PageLoadError, usePageStatus } from '@/components/states';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useAccess } from '@/lib/access';
+import { ago } from '@/lib/format';
+import { listingReviewApi, type QueueRow, type QueueSummary, type QueueTab, type ReviewListing } from '@/lib/listingReviewApi';
+import { mediaUrl } from '@/lib/media';
+import { cn } from '@/lib/utils';
+import { SegmentedTabs, Thumb, errorText, num, primary } from './people/shared';
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { toast } from 'sonner';
+  CHECK_TEXT,
+  CompareTable,
+  DECISION_TEXT,
+  DecisionNote,
+  PhotoGrid,
+  ReasonPicker,
+  SectionTitle,
+  listingStatus,
+  useReviewDecisions,
+} from './listing-review/parts';
 
-const STATUSES = ['pending', 'approved', 'rejected', 'listed', 'sold', 'all'];
+const TABS: { key: Exclude<QueueTab, 'all'>; label: string; empty: string }[] = [
+  { key: 'pending', label: 'Waiting', empty: 'Nothing is waiting. Every listing sent so far has been checked.' },
+  { key: 'listed', label: 'Live', empty: 'No approved listings are live right now.' },
+  { key: 'changes', label: 'Changes requested', empty: 'No listings are with their sellers for changes.' },
+  { key: 'rejected', label: 'Rejected', empty: 'No listings have been rejected.' },
+];
+const isTab = (v: string | null): v is QueueTab => v === 'all' || TABS.some(t => t.key === v);
 
+const plural = (n: number, one: string, many: string) => `${num(n)} ${n === 1 ? one : many}`;
+
+/** The line under a listing in the queue: when it came in, or who decided and when. */
+const whenLine = (row: QueueRow, now: number) => {
+  if (row.status === 'pending') return ago(row.queued_at, now);
+  const d = row.last_decision;
+  return d?.decided_at ? `${DECISION_TEXT[d.decision]} ${ago(d.decided_at, now).toLowerCase()}` : ago(row.queued_at, now);
+};
+
+function QueueItem({ row, selected, now, onOpen }: { row: QueueRow; selected: boolean; now: number; onOpen: () => void }) {
+  const waiting = row.status === 'pending';
+  const status = listingStatus(row.status, row.rejection_final);
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-current={selected ? 'true' : undefined}
+        className={cn(
+          'flex w-full items-center gap-3 rounded-[18px] border p-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
+          selected ? 'border-blue-brand bg-blue-tint' : 'border-line bg-white/90 hover:bg-fill'
+        )}
+      >
+        <Thumb src={row.image ? mediaUrl(row.image) : null} alt="" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[15px] font-medium text-ink">{row.title}</span>
+          <span className="mt-0.5 block truncate text-[13px] text-slate">
+            {[row.seller?.name, whenLine(row, now)].filter(Boolean).join(' · ')}
+          </span>
+          <span className={cn('mt-0.5 block truncate text-[13px]', waiting ? CHECK_TEXT[row.top_check.tone] : 'text-slate')}>
+            {waiting ? row.top_check.text : status.text}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+/**
+ * Listing review: nothing goes live until it's checked here. The queue on the left (oldest first while
+ * waiting), the listing on the right with the automatic checks we run, the reviewer checklist and the
+ * three decisions. ?gadget=<id> opens one (Overview and My tasks link here); /gadgets/:id is the full page.
+ */
 export function GadgetsPage() {
-  const { prompt } = useConfirmDialog();
+  const searchId = useId();
   const [params, setParams] = useSearchParams();
-  const status = params.get('status') || 'pending';
-  const [search, setSearch] = useState(params.get('search') || '');
-  const [appliedSearch, setAppliedSearch] = useState(
-    params.get('search') || ''
-  );
-  const [page, setPage] = useState(1);
-  const [limit, setLimit] = useState(20);
-  const [items, setItems] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
+  const rawStatus = params.get('status');
+  const search = params.get('search') ?? '';
+  // A search without a tab looks through every listing (links from Search).
+  const status: QueueTab = isTab(rawStatus) ? rawStatus : search ? 'all' : 'pending';
+  const page = Math.max(1, Number(params.get('page')) || 1);
+  const openId = params.get('gadget');
+
+  const [query, setQuery] = useState(search);
+  const [rows, setRows] = useState<QueueRow[] | null>(null);
+  const [rowsFor, setRowsFor] = useState('');
+  const listKey = `${status}|${search}|${page}`;
+  const [summary, setSummary] = useState<QueueSummary | null>(null);
+  const [paging, setPaging] = useState({ total: 0, totalPages: 1, limit: 8 });
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [selected, setSelected] = useState<any | null>(null);
-  /** Listing-flow listings (with a device profile) open the full review sheet. */
-  const [reviewId, setReviewId] = useState<string | null>(null);
-  const open = (g: any) => (g.profile ? setReviewId(g.id) : setSelected(g));
+  const [failure, setFailure] = useState<unknown>(null);
+  const [now, setNow] = useState(Date.now());
+  const panelRef = useRef<HTMLDivElement>(null);
 
-  const query = useMemo(
-    () => ({ status, search: appliedSearch, page, limit }),
-    [status, appliedSearch, page, limit]
+  const patch = useCallback(
+    (changes: Record<string, string | null>, replace = false) => {
+      setParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          Object.entries(changes).forEach(([k, v]) => (v == null || v === '' ? next.delete(k) : next.set(k, v)));
+          return next;
+        },
+        { replace }
+      );
+    },
+    [setParams]
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(() => {
     setError('');
-    try {
-      const res = await adminApi.gadgets(query);
-      setItems(res.data || []);
-      setTotal(res.pagination?.total || 0);
-      setTotalPages(
-        res.pagination?.totalPages || res.pagination?.total_pages || 1
-      );
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [query]);
+    return listingReviewApi
+      .queue({ status, search, page })
+      .then(r => {
+        setRows(r.data);
+        setRowsFor(`${status}|${search}|${page}`);
+        setSummary(r.summary);
+        setNow(Date.now());
+        setPaging({
+          total: r.pagination?.total ?? r.data.length,
+          totalPages: r.pagination?.totalPages ?? r.pagination?.total_pages ?? 1,
+          limit: r.pagination?.limit ?? 8,
+        });
+      })
+      .catch(err => {
+        setRows(prev => {
+          if (prev === null) setFailure(err);
+          return prev ?? [];
+        });
+        setError(errorText(err));
+      });
+  }, [status, search, page]);
 
   useEffect(() => {
+    setRows(null);
     load();
   }, [load]);
 
-  const setStatus = (value: string) => {
-    const next = new URLSearchParams(params);
-    next.set('status', value);
-    setParams(next);
-    setPage(1);
+  // Ages tick, and the queue refreshes, every minute.
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      setNow(Date.now());
+      if (document.visibilityState === 'visible') load();
+    }, 60_000);
+    return () => window.clearInterval(t);
+  }, [load]);
+
+  // Search as you type, a moment after the last key.
+  useEffect(() => {
+    if (query.trim() === search) return;
+    const t = window.setTimeout(() => patch({ search: query.trim() || null, page: null, gadget: null }, true), 300);
+    return () => window.clearTimeout(t);
+  }, [query, search, patch]);
+
+  const current = rowsFor === listKey;
+  // Nothing open yet: open the first in this tab (the oldest while waiting).
+  useEffect(() => {
+    if (openId || !current || !rows?.length) return;
+    patch({ gadget: rows[0].id }, true);
+  }, [rows, current, openId, patch]);
+
+  const open = (id: string) => {
+    patch({ gadget: id });
+    if (window.innerWidth < 1024) window.setTimeout(() => panelRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
   };
 
-  const approve = async (id: string) => {
-    setBusyId(id);
-    try {
-      await adminApi.approveGadget(id);
-      setSelected(null);
-      setReviewId(null);
-      await load();
-      toast.success('Listing approved');
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to approve listing');
-    } finally {
-      setBusyId(null);
-    }
-  };
+  usePageStatus(rows === null && !failure ? 'Loading' : null);
 
-  const reject = async (id: string) => {
-    const reason = await prompt('What should the seller fix?', '', {
-      title: 'Send this listing back?',
-      description: 'The seller sees your note, fixes the listing and sends it again. It goes back in this queue.',
-      placeholder: 'e.g. Add a clear photo of the About screen showing the IMEI.',
-      confirmLabel: 'Send back to the seller',
-      required: true,
-    });
-    if (!reason) return;
-    setBusyId(id);
-    try {
-      await adminApi.rejectGadget(id, reason);
-      setSelected(null);
-      setReviewId(null);
-      await load();
-      toast.success('Listing rejected');
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to reject listing');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  return (
-    <>
-      <PageHeader
-        title="Gadgets"
-        description="Moderate seller listings before they go to auction."
-      />
-
-      <ErrorAlert>{error}</ErrorAlert>
-
-      <ListingAdditionsCard />
-
-      <Toolbar>
-        <StatusTabs value={status} onValueChange={setStatus} items={STATUSES} />
-        <SearchInput
-          placeholder="Search title, brand, seller…"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter') {
-              setAppliedSearch(search);
-              setPage(1);
-            }
-          }}
-        />
-        <SearchButton
-          disabled={loading}
-          onClick={() => {
-            setAppliedSearch(search);
-            setPage(1);
+  if (failure && !summary) {
+    return (
+      <div className="pb-16 pt-1">
+        <PageLoadError
+          area="LST"
+          title="We couldn’t load listing review"
+          error={failure}
+          onRetry={() => {
+            setFailure(null);
+            setRows(null);
             load();
           }}
         />
-      </Toolbar>
+      </div>
+    );
+  }
 
-      <Panel>
-        {loading ? (
-          <Empty>Loading gadgets…</Empty>
-        ) : items.length === 0 ? (
-          <Empty>No gadgets match these filters.</Empty>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Listing</TableHead>
-                <TableHead>Seller</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Created</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map(g => (
-                <TableRow key={g.id}>
-                  <TableCell>
-                    <Button
-                      variant="ghost"
-                      className="h-auto justify-start gap-3 px-0 py-1"
-                      onClick={() => open(g)}
-                    >
-                      {g.images?.[0] ? (
-                        <img
-                          className="size-14 rounded-lg object-cover ring-1 ring-border"
-                          src={mediaUrl(g.images[0])}
-                          alt={g.title || 'Gadget listing photo'}
-                        />
-                      ) : (
-                        <div className="size-14 rounded-lg bg-muted" />
-                      )}
-                      <div className="text-left">
-                        <div className="font-medium">{g.title}</div>
-                        <div className="text-sm font-normal text-muted-foreground">
-                          {[
-                            g.profile_label,
-                            g.brand,
-                            g.model,
-                            g.condition && label(g.condition),
-                            g.category_name,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </div>
-                      </div>
-                    </Button>
-                  </TableCell>
-                  <TableCell>
-                    <div>{g.seller?.full_name || '—'}</div>
-                    <div className="text-sm text-muted-foreground">
-                      {g.seller?.phone_number}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone={statusTone(g.status)}>{label(g.status)}</Badge>
-                      {g.duplicate ? <Chip tone="danger">Duplicate</Chip> : null}
-                    </div>
-                    {g.auction ? (
-                      <div className="mt-1.5 text-sm text-muted-foreground">
-                        Auction: {label(g.auction.status)}
-                      </div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {when(g.created_at)}
-                  </TableCell>
-                  <TableCell>
-                    {g.status === 'pending' ? (
-                      <div className="flex flex-wrap gap-2">
-                        <Button
-                          size="sm"
-                          disabled={busyId === g.id}
-                          onClick={() => approve(g.id)}
-                        >
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          disabled={busyId === g.id}
-                          onClick={() => reject(g.id)}
-                        >
-                          Reject
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => open(g)}
-                      >
-                        View
-                      </Button>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-        <Pagination
-          page={page}
-          totalPages={totalPages}
-          total={total}
-          limit={limit}
-          onChange={setPage}
-          onLimitChange={value => {
-            setLimit(value);
-            setPage(1);
-          }}
-        />
-      </Panel>
+  const counts = summary?.counts;
+  const waiting = counts?.pending ?? 0;
+  const tab = TABS.find(t => t.key === status);
+  const from = paging.total ? (page - 1) * paging.limit + 1 : 0;
+  const to = Math.min(page * paging.limit, paging.total);
 
-      <ListingReviewSheet
-        gadgetId={reviewId}
-        busy={!!reviewId && busyId === reviewId}
-        onClose={() => setReviewId(null)}
-        onApprove={approve}
-        onReject={reject}
-      />
-
-      <Modal
-        open={Boolean(selected)}
-        title={selected?.title || 'Gadget'}
-        onClose={() => setSelected(null)}
-        wide
-        footer={
-          selected?.status === 'pending' ? (
-            <>
-              <Button
-                variant="outline"
-                disabled={busyId === selected.id}
-                onClick={() => setSelected(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                disabled={busyId === selected.id}
-                onClick={() => reject(selected.id)}
-              >
-                Reject
-              </Button>
-              <Button
-                disabled={busyId === selected.id}
-                onClick={() => approve(selected.id)}
-              >
-                Approve listing
-              </Button>
-            </>
-          ) : undefined
-        }
-      >
-        {selected ? (
-          <div className="grid gap-6 md:grid-cols-2">
-            <div className="grid grid-cols-2 gap-2">
-              {(selected.images?.length ? selected.images : [null]).map(
-                (src: string | null, i: number) =>
-                  src ? (
-                    <img
-                      key={i}
-                      src={mediaUrl(src)}
-                      alt={`${selected.title || 'Gadget'} photo ${i + 1}`}
-                      className="aspect-square w-full rounded-lg object-cover ring-1 ring-border"
-                    />
-                  ) : (
-                    <div
-                      key={i}
-                      className="aspect-square w-full rounded-lg bg-muted"
-                    />
-                  )
-              )}
-            </div>
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                <Badge tone={statusTone(selected.status)}>
-                  {label(selected.status)}
-                </Badge>
-                {selected.category_name ? (
-                  <Badge tone="info">{selected.category_name}</Badge>
-                ) : null}
-              </div>
-              <p className="text-sm text-muted-foreground">
-                {selected.description}
-              </p>
-              <dl className="space-y-3 text-sm">
-                <div>
-                  <dt className="text-muted-foreground">Brand / model</dt>
-                  <dd className="font-medium">
-                    {[selected.brand, selected.model]
-                      .filter(Boolean)
-                      .join(' ') || '—'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">Condition</dt>
-                  <dd className="font-medium">{label(selected.condition)}</dd>
-                </div>
-                {getOrderedSpecEntries(selected.specifications).map(entry => (
-                  <div key={entry.key}>
-                    <dt className="text-muted-foreground">{entry.label}</dt>
-                    <dd className="font-medium">{entry.value}</dd>
-                  </div>
-                ))}
-                <div>
-                  <dt className="text-muted-foreground">Seller</dt>
-                  <dd className="font-medium">
-                    {selected.seller?.full_name}
-                    <div className="text-muted-foreground">
-                      {selected.seller?.phone_number}
-                    </div>
-                  </dd>
-                </div>
-                {selected.rejection_reason ? (
-                  <div>
-                    <dt className="text-muted-foreground">Rejection reason</dt>
-                    <dd className="font-medium">{selected.rejection_reason}</dd>
-                  </div>
-                ) : null}
-              </dl>
-            </div>
+  return (
+    <div className="flex flex-col gap-6 pb-16">
+      <Seo title="Listing review" description="Check new listings before they go live." path="/gadgets" noindex />
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-[30px] font-medium leading-tight tracking-[-0.02em] text-ink">Listing review</h1>
+          <p className="mt-1.5 text-[15px] leading-6 text-slate">
+            Nothing goes live until it’s checked here.{' '}
+            {summary ? (
+              <>
+                <span className="font-medium text-ink">{plural(waiting, 'waiting', 'waiting')}</span>
+                {summary.oldest_waiting_at ? ` · oldest ${ago(summary.oldest_waiting_at, now).toLowerCase()}` : ''}
+              </>
+            ) : null}
+          </p>
+        </div>
+        {summary ? (
+          <div className="flex flex-wrap gap-2">
+            <Chip tone="ok">{num(summary.approved_today)} approved today</Chip>
+            <span title="From sent to decided, last 7 days">
+              <Chip tone="neutral">
+                {summary.avg_review_minutes != null ? `Avg. review ${num(summary.avg_review_minutes)} min` : 'Avg. review: no timed reviews yet'}
+              </Chip>
+            </span>
           </div>
         ) : null}
-      </Modal>
-    </>
+      </div>
+
+      <ErrorAlert>{error}</ErrorAlert>
+      <ListingAdditionsCard />
+
+      <div className="flex flex-wrap items-center gap-3">
+        <SegmentedTabs
+          label="Listings by status"
+          active={status}
+          items={[
+            ...TABS.map(t => ({
+              key: t.key as QueueTab,
+              label: t.label,
+              count: counts ? counts[t.key] : null,
+              to: `/gadgets?status=${t.key}${search ? `&search=${encodeURIComponent(search)}` : ''}`,
+            })),
+            ...(status === 'all' ? [{ key: 'all' as QueueTab, label: 'All results', to: `/gadgets?status=all&search=${encodeURIComponent(search)}` }] : []),
+          ]}
+        />
+        <div className="relative ml-auto w-full sm:w-72">
+          <Label htmlFor={searchId} className="sr-only">
+            Search listings
+          </Label>
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" aria-hidden />
+          <Input
+            id={searchId}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Search item, seller or IMEI"
+            className="h-10 rounded-[12px] border-line bg-white pl-9 text-[14px] placeholder:text-faint"
+          />
+        </div>
+      </div>
+
+      <div className="grid items-start gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <div className="flex flex-col gap-3">
+          {rows === null || !current ? (
+            <ul className="flex flex-col gap-3" aria-busy aria-label="Loading">
+              {Array.from({ length: 4 }, (_, i) => (
+                <Skeleton key={i} className="h-[84px] rounded-[18px]" />
+              ))}
+            </ul>
+          ) : rows.length === 0 ? (
+            <p className="rounded-[18px] border border-line bg-white/90 px-4 py-6 text-center text-[14px] text-slate">
+              {search ? `Nothing found for “${search}”.` : tab?.empty ?? 'Nothing here.'}
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-3">
+              {rows.map(r => (
+                <QueueItem key={r.id} row={r} now={now} selected={r.id === openId} onOpen={() => open(r.id)} />
+              ))}
+            </ul>
+          )}
+          {paging.total > 0 ? (
+            <div className="flex items-center gap-2 px-1">
+              <span className="flex-1 text-[13px] text-slate">
+                Showing {from}–{to} of {num(paging.total)}
+              </span>
+              <Button
+                variant="outline"
+                aria-label="Previous page"
+                disabled={page <= 1}
+                onClick={() => patch({ page: page - 1 > 1 ? String(page - 1) : null, gadget: null })}
+                className="size-9 rounded-[10px] border-line bg-white p-0 text-ink hover:bg-fill disabled:text-faint"
+              >
+                <ChevronLeft className="size-4" aria-hidden />
+              </Button>
+              <Button
+                variant="outline"
+                aria-label="Next page"
+                disabled={page >= paging.totalPages}
+                onClick={() => patch({ page: String(page + 1), gadget: null })}
+                className="size-9 rounded-[10px] border-line bg-white p-0 text-ink hover:bg-fill disabled:text-faint"
+              >
+                <ChevronRight className="size-4" aria-hidden />
+              </Button>
+            </div>
+          ) : null}
+        </div>
+
+        <div ref={panelRef} className="min-w-0 scroll-mt-4">
+          {openId ? (
+            <ReviewPanel
+              key={openId}
+              id={openId}
+              onDecided={() => {
+                patch({ gadget: null }, true);
+                load();
+              }}
+            />
+          ) : rows && rows.length === 0 ? null : (
+            <Skeleton className="h-[520px] rounded-[24px]" />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- The listing on the right ---------------- */
+
+function ReviewPanel({ id, onDecided }: { id: string; onDecided: () => void }) {
+  const [item, setItem] = useState<ReviewListing | null>(null);
+  const [failed, setFailed] = useState<unknown>(null);
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [reasons, setReasons] = useState<string[]>([]);
+  const decisions = useReviewDecisions(onDecided);
+  const canDecide = useAccess().can('listings', 'manage');
+
+  const load = useCallback(() => {
+    setFailed(null);
+    listingReviewApi
+      .get(id)
+      .then(r => setItem(r.data))
+      .catch(setFailed);
+  }, [id]);
+  useEffect(load, [load]);
+
+  if (!item) {
+    return failed ? (
+      <section className="gb-elev flex flex-col items-start gap-3 rounded-[24px] border border-white/80 bg-white/90 p-6" role="alert">
+        <p className="text-[14px] text-ink">
+          We couldn’t load this listing. <span className="text-slate">{errorText(failed)}</span>
+        </p>
+        <Button variant="outline" className={secondary} onClick={load}>
+          Try again
+        </Button>
+      </section>
+    ) : (
+      <Skeleton className="h-[520px] rounded-[24px]" />
+    );
+  }
+
+  const status = listingStatus(item.status, item.rejection_final);
+  const waiting = item.status === 'pending';
+  const h = item.seller_history;
+  const allTicked = REVIEW_CHECKLIST.every(c => ticked.includes(c.key));
+  const toggle = (list: string[], key: string) => (list.includes(key) ? list.filter(k => k !== key) : [...list, key]);
+  const byline = [
+    h?.name ?? item.seller?.full_name,
+    h?.kyb_status === 'approved' ? 'KYB approved' : h ? 'KYB not approved' : null,
+    h ? (h.other_listings === 0 ? 'first listing' : `${num(h.other_listings)} other listings`) : null,
+  ].filter(Boolean);
+
+  return (
+    <section
+      aria-labelledby={`review-${item.id}`}
+      className="gb-elev flex flex-col gap-8 rounded-[24px] border border-white/80 bg-white/90 p-6"
+    >
+      <header className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 id={`review-${item.id}`} className="text-[24px] font-medium leading-tight tracking-[-0.02em] text-ink">
+            <Link
+              to={`/gadgets/${item.id}`}
+              className="rounded hover:underline focus-visible:outline-2 focus-visible:outline-blue-brand"
+              title="Open the full page"
+            >
+              {item.title}
+            </Link>
+          </h2>
+          <p className="mt-1 text-[14px] text-slate">
+            by{' '}
+            {byline.map((b, i) => (
+              <span key={b} className={cn(i === 0 && 'text-ink', b === 'KYB approved' && 'text-[#2E9E5E]')}>
+                {i ? ' · ' : ''}
+                {b}
+              </span>
+            ))}
+          </p>
+        </div>
+        <Chip tone={status.tone}>{status.text}</Chip>
+      </header>
+
+      {item.duplicate ? (
+        <Note tone="danger" title="This IMEI or serial is on another seller’s listing or a recent sale">
+          Check it’s really theirs before approving. The full page lists where else it appears.
+        </Note>
+      ) : null}
+      <DecisionNote item={item} />
+
+      <PhotoGrid item={item} />
+
+      <div className="flex flex-col gap-4">
+        <SectionTitle icon={<Columns2 className="size-5" aria-hidden />} title="Seller says vs. our checks" />
+        <CompareTable rows={item.compare} />
+      </div>
+
+      {waiting && !canDecide ? (
+        <Note tone="info" title="Your role can see listings but not decide on them">
+          Ask a Super admin if you need to approve or send back listings.
+        </Note>
+      ) : waiting ? (
+        <>
+          <fieldset className="flex flex-col gap-4">
+            <legend className="mb-4">
+              <SectionTitle icon={<ListChecks className="size-5" aria-hidden />} title="Reviewer checklist" />
+            </legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {REVIEW_CHECKLIST.map(c => {
+                const on = ticked.includes(c.key);
+                const cid = `${item.id}-${c.key}`;
+                return (
+                  <label
+                    key={c.key}
+                    htmlFor={cid}
+                    className={cn(
+                      'flex min-h-[52px] cursor-pointer items-center gap-3 rounded-[14px] border px-4 py-3 text-[14px] text-ink transition-colors duration-150',
+                      on ? 'border-blue-brand bg-blue-tint' : 'border-line bg-white hover:bg-fill'
+                    )}
+                  >
+                    <Checkbox
+                      id={cid}
+                      checked={on}
+                      onCheckedChange={() => setTicked(t => toggle(t, c.key))}
+                      className="size-5 rounded-[6px] border-line bg-white data-checked:border-blue-brand data-checked:bg-blue-brand"
+                    />
+                    {c.label}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+
+          <div className="flex flex-col gap-3">
+            <p className="text-[14px] font-medium text-ink">If requesting changes, tell the seller why</p>
+            <ReasonPicker selected={reasons} onToggle={k => setReasons(r => toggle(r, k))} disabled={decisions.busy} />
+          </div>
+
+          <footer className="flex flex-col gap-2 border-t border-line pt-5">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button variant="outline" className={redOutline} disabled={decisions.busy} onClick={() => decisions.turnDown(item)}>
+                Reject listing
+              </Button>
+              <Button
+                variant="outline"
+                className={secondary}
+                disabled={decisions.busy}
+                onClick={() => decisions.requestChanges(item, reasons)}
+              >
+                Request changes{reasons.length ? ` (${reasons.length})` : ''}
+              </Button>
+              <Button
+                className={primary}
+                disabled={decisions.busy || !allTicked}
+                onClick={() => decisions.approve(item, ticked, false)}
+              >
+                {decisions.busy ? 'Saving…' : 'Approve & go live'}
+              </Button>
+            </div>
+            {!allTicked ? (
+              <p className="text-right text-[13px] text-slate">
+                Tick all {REVIEW_CHECKLIST.length} checks to approve ({ticked.length} of {REVIEW_CHECKLIST.length} done).
+              </p>
+            ) : null}
+          </footer>
+        </>
+      ) : item.auction ? (
+        <div>
+          <Link
+            to={`/auctions/${item.auction.id}`}
+            className="inline-flex h-10 items-center rounded-[10px] border border-line bg-white px-4 text-[14px] font-medium text-ink hover:bg-fill focus-visible:outline-2 focus-visible:outline-blue-brand"
+          >
+            Open the auction
+          </Link>
+        </div>
+      ) : null}
+    </section>
   );
 }

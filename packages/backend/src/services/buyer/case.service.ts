@@ -86,7 +86,8 @@ const loadCase = (disputeId: string) =>
     where: { id: disputeId },
     include: {
       order: { include: { auction: { include: { gadget: true } } } },
-      messages: { orderBy: { createdAt: 'asc' } },
+      // The author's name is only ever shown on our team's view (staff names never reach buyers).
+      messages: { orderBy: { createdAt: 'asc' }, include: { author: { select: { fullName: true } } } },
       return: true,
       charges: { where: { reason: RETURN_DELIVERY_REASON } },
     },
@@ -271,14 +272,24 @@ const format = async (d: LoadedCase, viewer: Viewer, viewerId?: string) => {
           }
         : null,
     },
-    messages: d.messages.map(m => ({
-      id: m.id,
-      role: m.authorRole,
-      author: nameFor(m.authorRole),
-      mine: viewer !== 'team' && m.authorId === viewerId,
-      body: m.body,
-      at: m.createdAt.toISOString(),
-    })),
+    // A team message sent to one side only is shown to that side (and to our team).
+    messages: d.messages
+      .filter(m => viewer === 'team' || !m.audience || m.audience === viewer)
+      .map(m => ({
+        id: m.id,
+        role: m.authorRole,
+        author: nameFor(m.authorRole),
+        mine: viewer !== 'team' && m.authorId === viewerId,
+        body: m.body,
+        at: m.createdAt.toISOString(),
+        // Our team's view only: who it went to, and which team member wrote it.
+        ...(viewer === 'team'
+          ? {
+              audience: (m.audience as 'buyer' | 'seller' | null) ?? null,
+              team_member: m.authorRole === 'team' ? (m.author?.fullName ?? null) : null,
+            }
+          : {}),
+      })),
     return: r
       ? {
           method: r.method,
@@ -515,20 +526,30 @@ export const getCaseForTeam = async (disputeId: string) => {
   return format(d, 'team');
 };
 
-export const postTeamMessage = async (adminId: string, disputeId: string, raw: string) => {
+/**
+ * Our team's message. `to` sends it to the buyer only or the seller only (only they and our team see
+ * it); left out, both see it as before.
+ */
+export const postTeamMessage = async (adminId: string, disputeId: string, raw: string, to?: unknown) => {
   const body = raw.trim();
   if (!body) throw new Error('Write a message first.');
+  if (body.length > 2000) throw new Error('Keep it under 2,000 characters.');
+  if (to !== undefined && to !== null && to !== 'both' && to !== 'buyer' && to !== 'seller') {
+    throw new Error('Send it to the buyer, the seller or both.');
+  }
+  const audience = to === 'buyer' || to === 'seller' ? to : null;
   const d = await loadCase(disputeId);
   if (!d?.order) throw new Error('Case not found');
   await prisma.$transaction([
-    prisma.disputeMessage.create({ data: { disputeId, authorId: adminId, authorRole: 'team', body } }),
+    prisma.disputeMessage.create({ data: { disputeId, authorId: adminId, authorRole: 'team', body, audience } }),
     // Our first reply means the team is on it.
     prisma.dispute.update({
       where: { id: disputeId },
       data: { status: d.status === 'open' ? 'investigating' : d.status, updatedAt: new Date() },
     }),
   ]);
-  for (const uid of [d.order.buyerId, d.order.sellerId].filter(Boolean) as string[]) {
+  const recipients = [audience !== 'seller' ? d.order.buyerId : null, audience !== 'buyer' ? d.order.sellerId : null];
+  for (const uid of recipients.filter(Boolean) as string[]) {
     notificationService
       .createNotification(
         uid,
