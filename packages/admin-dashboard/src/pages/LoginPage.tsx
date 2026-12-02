@@ -74,7 +74,7 @@ export function LoginPage() {
   /** Signing in with a backup code (abcd-efgh-jk) instead of the app. */
   const [backup, setBackup] = useState(false);
 
-  if (existing?.role === 'admin' && localStorage.getItem('gb_admin_token')) {
+  if (existing?.role === 'admin') {
     return <Navigate to="/" replace />;
   }
 

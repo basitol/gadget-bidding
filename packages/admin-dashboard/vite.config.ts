@@ -3,6 +3,8 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
+const PROXY_TARGET = process.env.VITE_PROXY_TARGET || 'http://localhost:3000';
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -44,19 +46,21 @@ export default defineConfig({
       },
     },
   },
+  // Locally the API, uploads and the socket go through this proxy, so the session cookies are
+  // first-party (same origin). VITE_PROXY_TARGET points it at another local backend.
   server: {
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: PROXY_TARGET,
         changeOrigin: true,
       },
       '/uploads': {
-        target: 'http://localhost:3000',
+        target: PROXY_TARGET,
         changeOrigin: true,
       },
       '/socket.io': {
-        target: 'http://localhost:3000',
+        target: PROXY_TARGET,
         ws: true,
         changeOrigin: true,
       },

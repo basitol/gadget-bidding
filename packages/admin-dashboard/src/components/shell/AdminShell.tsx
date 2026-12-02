@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, ChevronDown, ChevronRight, LogOut, Menu, Search, SearchX, Settings, Users } from 'lucide-react';
-import { clearSession, getStoredUser } from '@/api';
+import { getStoredUser, logOut } from '@/api';
 import { useQueues } from '@/hooks/useQueues';
 import type { AdminArea } from '@gadget-bidding/shared';
 import { useAccess } from '@/lib/access';
@@ -33,9 +33,11 @@ const initials = (name?: string) =>
     .map(p => p[0]?.toUpperCase() ?? '')
     .join('');
 
+/** Ends this session on the API (it clears the httpOnly cookies), then back to sign in. */
 const signOut = () => {
-  clearSession();
-  window.location.href = '/login';
+  void logOut().finally(() => {
+    window.location.href = '/login';
+  });
 };
 
 const countLabel = (n?: number | null) => (n == null ? null : n > 999 ? '999+' : String(n));
