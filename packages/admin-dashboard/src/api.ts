@@ -1204,6 +1204,15 @@ export const peopleApi = {
     request<{ data: { declined: true } }>(`/admin/restrictions/${restrictionId}/decline`, { method: 'POST' }),
   passwordReset: (id: string) =>
     request<{ data: { sent_to: string } }>(`/admin/people/${id}/password-reset`, { method: 'POST' }),
+  /**
+   * Super admin only, after "Confirm it's you": a buyer or seller who asked us (by email) to delete
+   * their account. Same checks as Delete my account in the app; we email the old address.
+   */
+  deleteAccount: (id: string, body: { reason: string; reauth_token: string }) =>
+    request<{ data: { deleted: true; emailed: boolean } }>(`/admin/people/${id}/delete-account`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };
 
 export const adminApi = {

@@ -43,3 +43,18 @@ describe('Payouts & escrow routes (/admin/money)', () => {
     expect(checkAdminRequest(refunds, { method: 'GET', originalUrl: `${base}/money/refunds?tab=done` })).toBeNull();
   });
 });
+
+describe('Deleting an account for someone who asked (/admin/people/:id/delete-account)', () => {
+  const url = `${base}/people/8b0f7f0e-1c1d-4c55-9d8e-1f2a3b4c5d6e/delete-account`;
+
+  it('is Super admin only, even for a role that manages Users', () => {
+    expect(areasForRequest('POST', url)).toBeNull();
+    const users = access({ permissions: { users: 'manage' } });
+    expect(checkAdminRequest(users, { method: 'POST', originalUrl: url })?.code).toBe('PERMISSION_DENIED');
+    expect(checkAdminRequest(access({ is_super: true }), { method: 'POST', originalUrl: url })).toBeNull();
+  });
+
+  it('leaves the rest of a person’s page in Users', () => {
+    expect(areasForRequest('POST', `${base}/people/8b0f7f0e-1c1d-4c55-9d8e-1f2a3b4c5d6e/password-reset`)).toEqual(['users']);
+  });
+});

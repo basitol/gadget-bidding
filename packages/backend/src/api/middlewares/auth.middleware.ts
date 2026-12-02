@@ -179,6 +179,14 @@ const resolveRequest = async (req: Request, token: string, viaCookie: boolean): 
     return { ok: false, status: 403, body: { success: false, error: 'This account is suspended. Please contact support.' } };
   }
   const role = normalizeUserRole(user.role);
+  // A deleted account (its own choice, our team, or its store's owner): signed out, not "suspended".
+  if (user.deleted) {
+    const error =
+      role === 'staff'
+        ? 'This store’s account was deleted, so your staff account was deleted too.'
+        : 'This account was deleted.';
+    return { ok: false, status: 401, body: { success: false, error, code: 'ACCOUNT_DELETED' } };
+  }
   if (user.isActive === false) {
     // A team member paused mid-session: the dashboard signs them out and shows why.
     const { pauseDetailsFor } = await import('../../services/auth/auth.service');

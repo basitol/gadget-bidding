@@ -7,6 +7,7 @@ import { sendError, sendSuccess } from '../../utils/response';
 import logger from '../../utils/logger';
 import * as people from '../../services/admin/people.service';
 import { resetSellerTwoStep } from '../../services/admin/sellerTwoStep.service';
+import { adminDeleteAccount } from '../../services/admin/accountDeletion.service';
 import { liftAutomaticPause, ListingPauseError } from '../../services/seller/listingPause.service';
 import { recordAuditEventSafe } from '../../services/audit/audit.service';
 import { Page, Paged, pageFrom, sendPage } from '../../services/admin/paging';
@@ -26,6 +27,7 @@ import { Page, Paged, pageFrom, sendPage } from '../../services/admin/paging';
  *   POST /people/:id/password-reset
  *   POST /people/sellers/:id/reset-two-step { reauth_token } (Super admin only)
  *   POST /people/sellers/:id/lift-listing-pause (the automatic pause after failed sales)
+ *   POST /people/:id/delete-account { reason, reauth_token } (Super admin only; buyers and sellers)
  *   POST /restrictions/:id/approve · POST /restrictions/:id/decline (a second admin)
  */
 const router: Router = Router();
@@ -149,6 +151,14 @@ router.post(
   run(req => people.pauseSellerListings(admin(req), req.params.id as string, req.body ?? {}))
 );
 router.post('/people/:id/restore', adminMutationRateLimiter, [id], handleValidationErrors, run(req => people.restorePerson(admin(req), req.params.id as string, req.body ?? {}), 'Restored'));
+/** Super admin only (permissions.ts): their emailed request. Body: { reason, reauth_token }. */
+router.post(
+  '/people/:id/delete-account',
+  adminMutationRateLimiter,
+  [id],
+  handleValidationErrors,
+  run(req => adminDeleteAccount(req, req.params.id as string), 'Account deleted')
+);
 router.post('/people/:id/password-reset', adminMutationRateLimiter, [id], handleValidationErrors, run(req => people.sendPasswordReset(req.params.id as string), 'Reset code sent'));
 
 router.post(

@@ -225,6 +225,23 @@ export const sendTwoStepResetEmail = async (to: string, i: { firstName: string; 
   });
 };
 
+/** Our team deleted the account after the person asked (by email). Sent to the old address. */
+export const sendAccountDeletedEmail = async (to: string, i: { firstName: string }): Promise<boolean> => {
+  const body = `
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0 0 16px;">Hi ${escapeHtml(i.firstName)}, we've deleted your Gadgets Bidding account, as you asked. Your name, contact details, addresses, saved cards and sign-in details are gone, and you've been signed out everywhere.</p>
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0 0 16px;">We keep records of past orders, payments and cases without your name on them, for as long as the law and our payment providers require.</p>
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0;"><b>Didn't ask for this?</b> Reply to this email straight away.</p>`;
+  return sendEmail({
+    to,
+    subject: 'Your Gadgets Bidding account is deleted',
+    html: emailShell(
+      'Your account is deleted',
+      body,
+      "You're getting this because our team deleted the Gadgets Bidding account for this email."
+    ),
+  });
+};
+
 /* ---------------- Store staff invite ---------------- */
 
 export interface StaffInvite {

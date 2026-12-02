@@ -140,11 +140,12 @@ api.interceptors.response.use(
       });
     }
 
-    // Store staff taken off the team: sign out now and say why ("You were removed from TechSwap
-    // Lagos. Ask the owner if this is a mistake."), instead of trying a refresh that can only fail.
+    // Store staff taken off the team, or an account deleted (by our team, or a store owner's deletion
+    // for their staff): sign out now and say why ("You were removed from TechSwap Lagos. Ask the owner
+    // if this is a mistake."), instead of trying a refresh that can only fail.
     if (
       error.response?.status === 401 &&
-      gate?.code === 'NOT_ON_TEAM' &&
+      (gate?.code === 'NOT_ON_TEAM' || gate?.code === 'ACCOUNT_DELETED') &&
       !isPublicAuthRequest(originalRequest?.url)
     ) {
       const reason =
