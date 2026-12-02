@@ -20,6 +20,11 @@ const pool = new Pool({
   // connect") instead of queueing forever behind a busy pool.
   connectionTimeoutMillis: config.database.poolAcquireTimeoutMs,
   idleTimeoutMillis: 30_000,
+  // Columns are UTC wall-clock TIMESTAMPs (Prisma reads and writes them as UTC). Pin the session
+  // to UTC so raw SQL (NOW(), Date parameters) writes the same thing everywhere: production
+  // Postgres already runs in GMT, but a local Postgres may follow the Mac's zone (Africa/Lagos),
+  // which put raw-SQL times an hour off (e.g. an approved auction ended an hour late locally).
+  options: '-c TimeZone=UTC',
 });
 
 pool.on('connect', () => {

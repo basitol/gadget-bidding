@@ -85,7 +85,7 @@ export const AuctionCard: React.FC<AuctionCardProps> = ({
                 </Text>
               </View>
               <View style={styles.bidCountContainer}>
-                <Text style={styles.bidCount}>{auction.bid_count} bids</Text>
+                <Text style={styles.bidCount}>{auction.bid_count} bid{auction.bid_count === 1 ? '' : 's'}</Text>
               </View>
             </View>
           </View>
@@ -128,7 +128,7 @@ export const AuctionCard: React.FC<AuctionCardProps> = ({
                 </Text>
               </View>
             )}
-            <Text style={styles.listBids}>{auction.bid_count} bids</Text>
+            <Text style={styles.listBids}>{auction.bid_count} bid{auction.bid_count === 1 ? '' : 's'}</Text>
           </View>
           <View style={styles.listPriceRow}>
             <Text style={styles.listPrice}>
@@ -178,7 +178,7 @@ export const AuctionCard: React.FC<AuctionCardProps> = ({
         <Text style={styles.gridPrice}>
           {formatCurrency(auction.current_price)}
         </Text>
-        <Text style={styles.gridBids}>{auction.bid_count} bids</Text>
+        <Text style={styles.gridBids}>{auction.bid_count} bid{auction.bid_count === 1 ? '' : 's'}</Text>
       </View>
     </TouchableOpacity>
   );

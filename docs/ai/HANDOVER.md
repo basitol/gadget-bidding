@@ -35,6 +35,12 @@ Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.
 - Mobile: `components/auth/ConfirmItsYou.tsx` (`useConfirmItsYou`: BottomSheet + PasswordField + CodeBoxes + AuthButton, same as Log in's code sheet) used by Personal details and Privacy › Delete my account, Password & security (2-step toggle), Change email or phone, seller 2-step set-up. Admin: `useConfirmItsYou` dialog in `pages/settings/shared.tsx` before set-up / move / new backup codes (My account) and member 2-step reset; invite page confirms with the password just chosen.
 - Checked: jest (each endpoint: old app, wrong password, password without code, password + code, other session/expired; social-only path), runtime on the throwaway backend (old-app refusals, wrong password, token flows, DELETE with JSON body, 5 wrong reauth codes), `pnpm -r type-check`, backend lint, payment E2E 27/27, migrations on a clean DB. Not checked: the app on a device or simulator, the admin pages in a browser.
 
+## Walked on screen: sale to payout (2026-12-02, local backend + admin + iPhone 17 Pro simulator)
+
+- Seller (QA) listed an iPhone 13 (8-step wizard, 6 photos) → admin approved → buyer bid → auction ended → order (₦250,100 + ₦3,500 delivery = ₦253,600; seller ₦235,094 after 6%) → paid with Paystack test card 4081 → seller "Send to hub" (drop-off QR) → admin Inspection hub: check in, 7/7 checks, ship (tracking), mark delivered → buyer "Yes, it's all good" → payout `ready`, in Payouts › Order escrow for the 6 pm run (run itself covered by the payment harness). Also seen working: missed-payment fee gate before bidding, declined saved card ("No money was taken").
+- Fixed (uncommitted): photo picker error was raw ("Failed to read picked image…") → plain message; "1 bids" → "1 bid" (order page, auction cards); "Bidding is back on" showed a red lock → green tick; DB pool pinned to `TimeZone=UTC` (a Mac's local Postgres in Africa/Lagos put raw-SQL times an hour off, e.g. approved auctions ended an hour late locally; production is already GMT).
+- Not walked: seller listing manage (edit/end/pause), failed hub check path, seller payout account + 2-step set-up, the 6 pm run in the app.
+
 ## Just finished: ready for more than one server (2026-12-02, ROADMAP #14)
 
 - One job runner across instances (Postgres advisory lock, standby takes over), per-auction auto-bid lock, Socket.io Redis adapter with `user:<id>` rooms, shared rate-limit store. `REDIS_URL` stays optional. See DECISIONS › Platform.

@@ -111,11 +111,17 @@ const prepare = async (asset: ImagePicker.ImagePickerAsset): Promise<PickedPhoto
 
 /** One photo from the library (the system picker only shares what's chosen). */
 export const pickListingPhoto = async (): Promise<PickedPhoto | null> => {
-  const res = await ImagePicker.launchImageLibraryAsync({
-    mediaTypes: ['images'],
-    quality: 0.9,
-    preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
-  });
+  let res: ImagePicker.ImagePickerResult;
+  try {
+    res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.9,
+      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+    });
+  } catch {
+    // e.g. an iCloud photo that isn't on the phone yet: the picker can't hand it over.
+    throw new Error("We couldn't open that photo. Try another one, or take a new photo.");
+  }
   if (res.canceled || !res.assets?.length) return null;
   return prepare(res.assets[0]);
 };
