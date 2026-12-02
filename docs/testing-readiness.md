@@ -27,39 +27,49 @@ If this is a brand-new database, also run the empty DB validation from `docs/db-
 
 ## 2. Seed known test accounts
 
-The staging seed is idempotent. It creates or updates one admin, one seller, one buyer, core gadget categories, a default buyer address, and one active low-price demo auction.
+The staging seed is idempotent. It creates or updates one admin (Super admin), one approved seller, one buyer, core gadget categories, a default buyer address, and one active low-price demo auction.
+
+This repo is public, so the seed has **no default passwords**. Pick your own, at least 10 characters with upper case, lower case and a number, and keep them in a password manager, not in the repo:
 
 ```bash
 cd packages/backend
-STAGING_SEED_CONFIRM=seed-gadgetbid-staging pnpm seed:staging
-```
-
-Default credentials:
-
-| Role   | Phone            | Password         | Purpose                                        |
-| ------ | ---------------- | ---------------- | ---------------------------------------------- |
-| Admin  | `+2348010000001` | `AdminTest123!`  | Admin dashboard, approvals, orders, audit logs |
-| Seller | `+2348020000002` | `SellerTest123!` | Seller app listing and auction tests           |
-| Buyer  | `+2348030000003` | `BuyerTest123!`  | Buyer app bidding, wallet, payment tests       |
-
-Override credentials with environment variables before running the seed:
-
-```bash
 STAGING_SEED_CONFIRM=seed-gadgetbid-staging \
-STAGING_SEED_ADMIN_PHONE="+234..." \
 STAGING_SEED_ADMIN_PASSWORD="..." \
-STAGING_SEED_SELLER_PHONE="+234..." \
 STAGING_SEED_SELLER_PASSWORD="..." \
-STAGING_SEED_BUYER_PHONE="+234..." \
 STAGING_SEED_BUYER_PASSWORD="..." \
 pnpm seed:staging
 ```
 
+It refuses to run if a password is missing or weak, and it never prints passwords.
+
+Default accounts:
+
+| Role   | Email                   | Phone           | Purpose                                        |
+| ------ | ----------------------- | --------------- | ---------------------------------------------- |
+| Admin  | `admin@gadgetbid.test`  | `+999000000001` | Admin dashboard, approvals, orders, audit logs |
+| Seller | `seller@gadgetbid.test` | `+999000000002` | Seller app listing and auction tests           |
+| Buyer  | `buyer@gadgetbid.test`  | `+999000000003` | Buyer app bidding, wallet, payment tests       |
+
+Phones must be `+999` numbers (no country uses that code, so a live SMS key can't text a stranger) and emails must end in `@example.com` or `@gadgetbid.test`. The seed refuses anything else.
+
+**Testing emailed codes (password reset, email 2-step):** `@gadgetbid.test` addresses receive nothing. Add `STAGING_SEED_OWN_INBOX` with one inbox you own and the accounts use tagged copies of it:
+
+```bash
+STAGING_SEED_OWN_INBOX="you@gmail.com" \
+STAGING_SEED_CONFIRM=seed-gadgetbid-staging \
+STAGING_SEED_ADMIN_PASSWORD="..." STAGING_SEED_SELLER_PASSWORD="..." STAGING_SEED_BUYER_PASSWORD="..." \
+pnpm seed:staging
+```
+
+This makes `you+admin@gmail.com`, `you+seller@gmail.com` and `you+buyer@gmail.com`. Gmail (also Outlook, iCloud, Fastmail) delivers anything sent to `you+something@` into `you@`, so all three accounts' emails land in your one inbox. Any other real address is refused. Running the seed again without the variable switches the accounts back to the `@gadgetbid.test` addresses (accounts are matched by email or phone, so nothing is duplicated).
+
 Optional seed knobs:
 
-- `STAGING_SEED_BUYER_WALLET=10000` sets the buyer wallet balance.
+- `STAGING_SEED_{ADMIN,SELLER,BUYER}_PHONE`, `_EMAIL`, `_NAME` override the defaults above (same rules).
+- `STAGING_SEED_BUYER_WALLET=10000` sets the buyer wallet balance (default 10000; admin and seller 0).
 - `STAGING_SEED_CREATE_AUCTION=false` skips the demo auction.
-- `STAGING_SEED_ADMIN_EMAIL`, `STAGING_SEED_SELLER_EMAIL`, and `STAGING_SEED_BUYER_EMAIL` override emails.
+
+The admin starts with 2-step sign-in off: turn it on in Settings › My account before opening money pages.
 
 ## 3. Point clients to staging
 
@@ -96,8 +106,8 @@ Run this once after every staging deploy:
 ```bash
 cd packages/backend
 ADMIN_SMOKE_API_URL="https://staging-api.example.com/api/v1" \
-ADMIN_SMOKE_PHONE="+2348010000001" \
-ADMIN_SMOKE_PASSWORD="AdminTest123!" \
+ADMIN_SMOKE_PHONE="+999000000001" \
+ADMIN_SMOKE_PASSWORD="<the STAGING_SEED_ADMIN_PASSWORD you chose>" \
 pnpm smoke:admin
 ```
 
@@ -109,7 +119,7 @@ Controlled testing can start only when:
 
 - `pnpm db:migrate` passes on staging.
 - `pnpm env:audit` passes for staging configuration.
-- `pnpm seed:staging` completes and printed credentials work.
+- `pnpm seed:staging` completes and the seeded accounts sign in with the passwords you chose.
 - Admin dashboard smoke passes.
 - One buyer/seller/admin manual smoke flow completes without direct database edits.
 - Paystack sandbox wallet funding and order payment both verify correctly.
