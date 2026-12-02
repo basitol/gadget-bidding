@@ -22,6 +22,7 @@ import {
   normalizeIdentifier,
   saveDraft,
   stepDone,
+  stepMissing,
 } from './draft';
 import { ScannerModal, scannerAvailable } from './ScannerModal';
 import { ItemStep } from './steps/ItemStep';
@@ -171,7 +172,10 @@ export const ListGadgetScreen: React.FC<{ navigation: any; route: any }> = ({ na
   };
 
   const next = () => {
-    if (stepDone(d, step, config)) proceed(d);
+    if (stepDone(d, step, config)) return proceed(d);
+    // Say what's missing instead of a button that silently does nothing.
+    const why = stepMissing(d, step, config);
+    if (why) toast(why, 'info');
   };
 
   const back = () => {
@@ -330,7 +334,7 @@ export const ListGadgetScreen: React.FC<{ navigation: any; route: any }> = ({ na
     if (step === STEPS) {
       return <AuthButton label="Submit for review" onPress={submit} disabled={!attest} busy={busy} />;
     }
-    return <AuthButton label="Continue" onPress={next} disabled={!done || (step === 6 && Object.keys(uploading).length > 0)} />;
+    return <AuthButton label="Continue" onPress={next} disabled={step === 6 && Object.keys(uploading).length > 0} />;
   })();
 
   const eyebrow = `Step ${step} of ${STEPS} · ${STEP_NAMES[step - 1]}`;

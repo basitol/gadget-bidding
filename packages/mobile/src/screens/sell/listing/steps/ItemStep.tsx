@@ -44,7 +44,7 @@ export const ItemStep: React.FC<StepProps & { eyebrow: string; onScan: () => voi
     const t = setTimeout(async () => {
       try {
         const r = await listingService.models(term, d.category_key);
-        if (alive) setResults(r.slice(0, 6));
+        if (alive) setResults(r.slice(0, 8));
       } catch {
         if (alive) setResults([]);
       } finally {

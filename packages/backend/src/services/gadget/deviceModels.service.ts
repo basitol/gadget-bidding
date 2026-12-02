@@ -14,6 +14,81 @@ const escapeLike = (s: string) => s.replace(/[\\%_]/g, m => `\\${m}`);
 
 const tidy = (q: string) => q.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 60);
 
+/* ---------- typo-tolerant fallback and "newest first" ---------- */
+
+/** Among equally good, equally ranked matches, newer first: the year in "(M4, 2025)", else the first number ("iPhone 17 Pro" → 17). */
+export const generationOf = (name: string): number => {
+  const year = /\b(20\d\d)\)/.exec(name);
+  if (year) return Number(year[1]);
+  const n = /\d+/.exec(name);
+  return n ? Number(n[0]) : 0;
+};
+
+const tokensOf = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[(),/+-]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+/** Edit distance (insert, delete, substitute) for short words. */
+export const editDistance = (a: string, b: string): number => {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length];
+};
+
+export type FuzzyModel = DeviceModelItem & { aliases: string[]; sort_rank: number };
+
+/**
+ * When the exact search finds nothing: every typed word must be close to a word of the model
+ * (start of a word, or one typo; two for long words). "iphne 15 pro", "samsong s24", "macbok air".
+ * Words with digits must match exactly, so "15" never finds a 16.
+ */
+export const fuzzyRank = (models: FuzzyModel[], q: string, limit: number): DeviceModelItem[] => {
+  const words = tokensOf(q).slice(0, 6);
+  if (!words.length) return [];
+  const scored: { m: FuzzyModel; cost: number }[] = [];
+  for (const m of models) {
+    const hay = new Set(tokensOf(`${m.brand} ${m.name} ${m.aliases.join(' ')}`));
+    let cost = 0;
+    let ok = true;
+    for (const w of words) {
+      let best = Infinity;
+      const allowed = /\d/.test(w) ? 0 : w.length >= 7 ? 2 : w.length >= 4 ? 1 : 0;
+      for (const t of hay) {
+        if (t.startsWith(w)) {
+          best = 0;
+          break;
+        }
+        if (!allowed) continue;
+        const d = Math.min(editDistance(w, t), t.length > w.length ? editDistance(w, t.slice(0, w.length)) : Infinity);
+        if (d <= allowed && d < best) best = d;
+      }
+      if (best === Infinity) {
+        ok = false;
+        break;
+      }
+      cost += best;
+    }
+    if (ok) scored.push({ m, cost });
+  }
+  scored.sort(
+    (a, b) => a.cost - b.cost || a.m.sort_rank - b.m.sort_rank || generationOf(b.m.name) - generationOf(a.m.name)
+  );
+  return scored
+    .slice(0, limit)
+    .map(({ m }) => ({ id: m.id, name: m.name, brand: m.brand, profile: m.profile, category: m.category }));
+};
+
 /**
  * Case-insensitive search over name, brand and aliases, best matches first (max 12).
  * Empty q: the popular ones (seeded order, nudged by what's been listed in the last 180 days).
@@ -81,11 +156,23 @@ export const searchModels = async (q: string, category?: ListingCategoryKey, lim
          ELSE 5
        END,
        m.sort_rank ASC,
+       -- Then newer first: the year in "(M4, 2025)", else the first number in the name.
+       COALESCE(substring(m.name from '(20[0-9][0-9])[)]')::int, substring(m.name from '[0-9]+')::int, 0) DESC,
        length(m.name) ASC,
        m.name ASC
      LIMIT $${params.length}`,
     params
-  );
+  ).then(async rows => {
+    if (rows.length) return rows;
+    // Nothing matched exactly: try again allowing small typos.
+    const all = await query<FuzzyModel>(
+      `SELECT m.id, m.name, m.brand, m.profile_key AS profile, m.category_key AS category, m.aliases, m.sort_rank
+       FROM device_models m
+       WHERE m.is_active${category ? ' AND m.category_key = $1' : ''}`,
+      category ? [category] : []
+    );
+    return fuzzyRank(all, term, limit);
+  });
 };
 
 type ModelRow = { id: string; name: string; brand: string; profile_key: string; category_key: string; is_active: boolean };

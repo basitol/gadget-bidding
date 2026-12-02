@@ -41,6 +41,8 @@ export type Draft = {
   locks: string[];
   condition: string | null;
   battery_health: string;
+  /** Charge cycles (iPhone 15 and newer show it); optional. */
+  battery_cycles: string;
   all_works: boolean;
   faults: string[];
   included: string[];
@@ -81,6 +83,7 @@ export const EMPTY_DRAFT: Draft = {
   locks: [],
   condition: null,
   battery_health: '',
+  battery_cycles: '',
   all_works: false,
   faults: [],
   included: [],
@@ -162,6 +165,11 @@ export const batteryProblem = (p: DeviceProfile, v: string): string | null => {
   return null;
 };
 
+export const cyclesProblem = (p: DeviceProfile, v: string): string | null => {
+  if (!p.batteryCycles || !v.trim()) return null;
+  return /^\d{1,4}$/.test(v.trim()) ? null : 'Use a whole number, like 312.';
+};
+
 export const hasDamage = (d: Draft) => !d.no_damage && d.damage.length > 0;
 
 export const startAmount = (d: Draft) => Number(d.start_price || 0);
@@ -183,7 +191,12 @@ export const stepDone = (d: Draft, step: number, config: ListingConfig): boolean
     case 3:
       return p.specs.every(f => !specProblem(f, d.specs[f.key])) && p.locks.every(l => d.locks.includes(l));
     case 4:
-      return !!d.condition && !batteryProblem(p, d.battery_health) && (d.all_works || d.faults.length > 0);
+      return (
+        !!d.condition &&
+        !batteryProblem(p, d.battery_health) &&
+        !cyclesProblem(p, d.battery_cycles) &&
+        (d.all_works || d.faults.length > 0)
+      );
     case 5: {
       if (!d.opened) return false;
       if (d.opened === 'yes') {
@@ -204,6 +217,57 @@ export const stepDone = (d: Draft, step: number, config: ListingConfig): boolean
     }
     default:
       return true;
+  }
+};
+
+/** Why Continue can't move on yet, in the seller's words (null when the step is done). */
+export const stepMissing = (d: Draft, step: number, config: ListingConfig): string | null => {
+  if (stepDone(d, step, config)) return null;
+  const p = profileByKey(d.profile);
+  if (step === 1) {
+    if (!d.category_key) return 'Pick a category first.';
+    if (d.model.trim().length < 2) return 'Type the model, or pick it from the list.';
+    return 'Pick what kind of gadget it is.';
+  }
+  if (!p) return 'Go back to step 1 and pick the model.';
+  switch (step) {
+    case 2:
+      return `Add the ${p.identifier === 'imei' ? 'IMEI' : 'serial number'} and check it.`;
+    case 3: {
+      const field = p.specs.find(f => specProblem(f, d.specs[f.key]));
+      if (field) return specProblem(field, d.specs[field.key]) === 'required' ? `Fill in ${field.label.toLowerCase()}.` : `Check ${field.label.toLowerCase()}.`;
+      return 'Tick every statement at the bottom.';
+    }
+    case 4: {
+      if (!d.condition) return 'Pick the grade that fits best.';
+      const battery = batteryProblem(p, d.battery_health);
+      if (battery) return battery === 'required' ? 'Add the battery health percentage.' : battery;
+      const cycles = cyclesProblem(p, d.battery_cycles);
+      if (cycles) return cycles;
+      return 'Answer "Anything not working?". Tap "Everything works" if nothing is wrong.';
+    }
+    case 5: {
+      if (!d.opened) return 'Say whether it has ever been opened or repaired.';
+      if (d.opened === 'yes') {
+        const ticked = Object.keys(d.parts);
+        if (!ticked.length) return 'Pick which parts were changed.';
+        if (ticked.some(k => !d.parts[k])) return 'Say what kind of part each one was.';
+      }
+      if (p.partsHistory && !d.parts_history) return 'Answer the "Parts and Service History" question.';
+      return 'Answer "Any damage?". Tap "None" if there is none.';
+    }
+    case 6: {
+      const first = missingPhotos(p, d.photos, hasDamage(d))[0];
+      return first ? `Add the photo: ${first.label}.` : 'Wait for the photos to finish uploading.';
+    }
+    case 7: {
+      const start = startAmount(d);
+      if (!start || start < config.min_start_price) return `Set a starting price of at least ₦${config.min_start_price.toLocaleString('en-NG')}.`;
+      if (d.reserve_on && (!reserveAmount(d) || reserveAmount(d)! < start)) return 'Set a reserve at or above the starting price, or turn it off.';
+      return 'Pick how long the auction runs.';
+    }
+    default:
+      return null;
   }
 };
 
@@ -315,6 +379,7 @@ export const buildPayload = (d: Draft): ListingPayload => {
       from_serial: d.from_serial.filter(k => k in answers),
       locks_confirmed: true,
       ...(p.batteryHealth && d.battery_health.trim() ? { battery_health: Number(d.battery_health) } : {}),
+      ...(p.batteryCycles && d.battery_cycles.trim() ? { battery_cycles: Number(d.battery_cycles) } : {}),
       faults: extra.faults,
       included: d.included,
       repairs: extra.repairs,
@@ -408,6 +473,7 @@ export const draftFromGadget = (g: Gadget & Record<string, any>): Draft => {
     locks: s.locks_confirmed ? [...p.locks] : [],
     condition,
     battery_health: Number(s.battery_health) > 0 ? String(s.battery_health) : '',
+    battery_cycles: typeof s.battery_cycles === 'number' ? String(s.battery_cycles) : '',
     all_works: Array.isArray(s.faults) && faults.length === 0,
     faults,
     included: strList(s.included),

@@ -291,6 +291,7 @@ export const AuctionScreen: React.FC<{ navigation: any; route: any }> = ({
       ? [
           ...profile.specs.map(f => [f.label, specText(specs[f.key])]),
           ['Battery health', specs.battery_health ? `${specs.battery_health}%` : ''],
+          ['Battery cycle count', typeof specs.battery_cycles === 'number' ? String(specs.battery_cycles) : ''],
           [
             'In the box',
             (Array.isArray(specs.included) ? specs.included : [])

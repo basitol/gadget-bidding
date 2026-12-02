@@ -6,7 +6,7 @@ import { G } from '../../../../components/glass';
 import { fonts } from '../../../../constants';
 import { Eyebrow } from '../../onboarding/kit';
 import { ChipGroup, Help, Question, RadioCard, listingStyles as ls } from '../kit';
-import { batteryProblem, batteryRequired } from '../draft';
+import { batteryProblem, batteryRequired, cyclesProblem } from '../draft';
 import { StepProps } from './types';
 
 const WORKS = '__works';
@@ -14,9 +14,11 @@ const WORKS = '__works';
 /** Step 4 · Condition: grade, battery health, faults, what's in the box, a note. */
 export const ConditionStep: React.FC<StepProps & { eyebrow: string }> = ({ d, set, profile, eyebrow }) => {
   const [batteryLeft, setBatteryLeft] = useState(false);
+  const [cyclesLeft, setCyclesLeft] = useState(false);
   if (!profile) return null;
 
   const battery = batteryLeft ? batteryProblem(profile, d.battery_health) : null;
+  const cycles = cyclesLeft ? cyclesProblem(profile, d.battery_cycles) : null;
 
   const pickFault = (key: string) =>
     set(prev => {
@@ -65,8 +67,32 @@ export const ConditionStep: React.FC<StepProps & { eyebrow: string }> = ({ d, se
         </View>
       ) : null}
 
+      {profile.batteryCycles ? (
+        <View style={ls.gap}>
+          <Question right={<Text style={s.optional}>Optional</Text>}>Cycle count</Question>
+          <TextField
+            value={d.battery_cycles}
+            onChangeText={t => set({ battery_cycles: t.replace(/\D/g, '').slice(0, 4) })}
+            onBlur={() => setCyclesLeft(true)}
+            placeholder="e.g. 312"
+            keyboardType="number-pad"
+            maxLength={4}
+            invalid={!!cycles}
+            style={s.percentInput}
+            accessibilityLabel="Battery cycle count"
+          />
+          {cycles ? (
+            <Text style={ls.error} accessibilityRole="alert">
+              {cycles}
+            </Text>
+          ) : null}
+          <Help style={s.help}>{profile.batteryCycles.help} Buyers trust a low count.</Help>
+        </View>
+      ) : null}
+
       <View style={ls.gap}>
         <Question>Anything not working?</Question>
+        <Help style={s.ask}>Pick one. Tap "Everything works" if nothing is wrong.</Help>
         <ChipGroup
           options={[{ key: WORKS, label: 'Everything works' }, ...profile.faults]}
           values={d.all_works ? [WORKS] : d.faults}
@@ -101,5 +127,6 @@ const s = StyleSheet.create({
   percentInput: { width: 120 },
   percent: { color: G.ink, fontSize: 16, fontFamily: fonts.medium },
   help: { marginTop: 8 },
+  ask: { marginTop: -4, marginBottom: 10 },
   note: { height: 110, paddingTop: 14, paddingBottom: 14, textAlignVertical: 'top' },
 });

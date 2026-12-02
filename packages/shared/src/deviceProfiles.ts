@@ -88,6 +88,8 @@ export type DeviceProfile = {
   inBox: Option[];
   /** The condition step asks for battery health (%). */
   batteryHealth?: { help: string };
+  /** The condition step also asks for the charge cycle count (optional): iPhone 15 and newer show it. */
+  batteryCycles?: { help: string };
   photos: PhotoSlot[];
 };
 
@@ -231,6 +233,7 @@ export const DEVICE_PROFILES: DeviceProfile[] = [
     key: 'iphone_new',
     label: 'iPhone 15 and newer',
     ...APPLE_PHONE,
+    batteryCycles: { help: 'Settings → General → About → Cycle Count.' },
     specs: IPHONE_SPECS(['128 GB', '256 GB', '512 GB', '1 TB', '2 TB'], ['Physical SIM + eSIM', 'eSIM only', 'Dual physical SIM']),
   },
   {
