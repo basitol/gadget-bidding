@@ -76,19 +76,16 @@ export const claimKey = async (input: {
   for (let attempt = 0; attempt < 2; attempt++) {
     const now = new Date();
     const id = randomUUID();
-    const { count } = await prisma.idempotencyKey.createMany({
-      data: [
-        {
-          id,
-          userId,
-          key,
-          scope,
-          requestHash: input.requestHash,
-          expiresAt: new Date(now.getTime() + IDEMPOTENCY_TTL_MS),
-        },
-      ],
-      skipDuplicates: true,
-    });
+    // One statement, committed on its own (no BEGIN/COMMIT round trips around it). Times are
+    // written as UTC wall-clock whatever the session's zone, like Prisma writes them.
+    const count = await prisma.$executeRaw`
+      INSERT INTO idempotency_keys (id, user_id, key, scope, request_hash, status, created_at, expires_at)
+      VALUES (
+        ${id}::uuid, ${userId}::uuid, ${key}, ${scope}, ${input.requestHash}, 'in_progress',
+        (${now.toISOString()}::timestamptz AT TIME ZONE 'UTC'),
+        (${new Date(now.getTime() + IDEMPOTENCY_TTL_MS).toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      )
+      ON CONFLICT (user_id, key) DO NOTHING`;
     if (count === 1) return { kind: 'claimed', id };
 
     const seen = await prisma.idempotencyKey.findUnique({ where: { userId_key: { userId, key } } });
@@ -109,10 +106,11 @@ export const claimKey = async (input: {
 
 /** Store the answer the first request gave (any status), so retries get exactly the same. */
 export const completeKey = async (id: string, status: number, body: string): Promise<void> => {
-  await prisma.idempotencyKey.updateMany({
-    where: { id, status: 'in_progress' },
-    data: { status: 'completed', responseStatus: status, responseBody: body, completedAt: new Date() },
-  });
+  await prisma.$executeRaw`
+    UPDATE idempotency_keys
+    SET status = 'completed', response_status = ${status}, response_body = ${body},
+        completed_at = (${new Date().toISOString()}::timestamptz AT TIME ZONE 'UTC')
+    WHERE id = ${id}::uuid AND status = 'in_progress'`;
 };
 
 /** Delete keys past their 24 h (job tick). Returns how many went. */

@@ -20,7 +20,7 @@ import { meService, SavedCard } from '../../services/me.service';
 import { dropoffByLabel } from '../../services/order.service';
 import { useToastStore } from '../../store/toastStore';
 import { UserAddress } from '../../types';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, thumbUrl } from '../../utils';
 
 /* ---------------- Shared ---------------- */
 
@@ -74,7 +74,7 @@ const ProductMini: React.FC<{ order: any }> = ({ order }) => (
   <GlassCard style={styles.mini}>
     <View style={styles.miniImage}>
       {order?.gadget?.images?.[0] ? (
-        <Image source={{ uri: mediaUrl(order.gadget.images[0]) }} style={styles.miniImg} resizeMode="contain" />
+        <Image source={{ uri: thumbUrl(order.gadget.images[0], 52) }} style={styles.miniImg} resizeMode="contain" />
       ) : null}
     </View>
     <View style={styles.flex}>

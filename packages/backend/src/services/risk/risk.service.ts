@@ -6,7 +6,11 @@ type RiskFlagType =
   | 'repeated_failed_otp'
   | 'repeated_payment_failures'
   | 'missed_bid_payment'
-  | 'frequent_disputes';
+  | 'frequent_disputes'
+  // Accounts that look like one person (accountLinks.ts): flagged, never blocked.
+  | 'shared_device'
+  | 'shared_card'
+  | 'shared_phone';
 
 type RiskSeverity = 'medium' | 'high' | 'critical';
 
@@ -25,6 +29,9 @@ const FLAG_LABELS: Record<RiskFlagType, string> = {
   repeated_payment_failures: 'Repeated payment failures',
   missed_bid_payment: 'Missed bid payment',
   frequent_disputes: 'Frequent disputes',
+  shared_device: 'Same phone as other accounts',
+  shared_card: 'Same card as other accounts',
+  shared_phone: 'Same phone number as other accounts',
 };
 
 const recordRiskSignal = async (
@@ -43,7 +50,7 @@ const recordRiskSignal = async (
   });
 };
 
-const upsertFlag = async (
+export const upsertRiskFlag = async (
   userId: string,
   flagType: RiskFlagType,
   severity: RiskSeverity,
@@ -120,7 +127,7 @@ export const recordFailedOtp = async (verificationId?: string) => {
     );
 
     if (signalCount >= 5) {
-      await upsertFlag(
+      await upsertRiskFlag(
         verification.userId,
         'repeated_failed_otp',
         signalCount >= 10 ? 'high' : 'medium',
@@ -153,7 +160,7 @@ export const recordPaymentFailure = async (
     );
 
     if (signalCount >= 3) {
-      await upsertFlag(
+      await upsertRiskFlag(
         userId,
         'repeated_payment_failures',
         signalCount >= 6 ? 'high' : 'medium',
@@ -179,7 +186,7 @@ export const recordMissedBidPayment = async (
       orderNumber,
     });
 
-    await upsertFlag(
+    await upsertRiskFlag(
       userId,
       'missed_bid_payment',
       'critical',
@@ -205,7 +212,7 @@ export const recordDisputeOpened = async (
     );
 
     if (signalCount >= 3) {
-      await upsertFlag(
+      await upsertRiskFlag(
         userId,
         'frequent_disputes',
         signalCount >= 5 ? 'high' : 'medium',

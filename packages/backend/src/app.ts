@@ -13,6 +13,8 @@ import {
   globalRateLimiter,
   pollingRateLimiter,
 } from './api/middlewares/security.middleware';
+import { compressResponses } from './api/middlewares/compression.middleware';
+import { rememberDevice } from './api/middlewares/device.middleware';
 
 // Import routes
 import authRoutes from './api/routes/auth.routes';
@@ -132,6 +134,9 @@ app.use(
   webhookRoutes
 );
 
+// gzip / Brotli for whole API answers (after the webhooks above, which stay untouched).
+app.use(compressResponses);
+
 // JSON body parser for all other routes
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
@@ -139,6 +144,9 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // Global rate limit
 app.use(pollingRateLimiter);
 app.use(globalRateLimiter);
+
+// Which phone each signed-in account uses (X-Device-Id), for the fraud checks.
+app.use(rememberDevice);
 
 // Logging (never log Authorization headers)
 if (config.nodeEnv === 'development') {

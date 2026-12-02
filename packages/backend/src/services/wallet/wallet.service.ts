@@ -629,6 +629,43 @@ export const releaseHold = async (bidId: string, outerTx?: Prisma.TransactionCli
 };
 
 /**
+ * Release every ₦1,000 hold still held on an auction's bids (all but `keepBidId`'s), inside the
+ * caller's transaction, in one statement: each released hold gets its own 'bid_release' ledger
+ * row, exactly as releaseHold writes one (balance unchanged). endAuction and buyNow use this
+ * instead of releasing holds one by one. Returns how many were released.
+ */
+export const releaseAuctionHolds = async (
+  tx: Prisma.TransactionClient,
+  auctionId: string,
+  opts: { keepBidId?: string } = {}
+): Promise<number> => {
+  // UTC wall-clock, whatever the session's time zone (CONSTRAINTS › Time).
+  const at = new Date().toISOString();
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    WITH released AS (
+      UPDATE bid_holds h
+      SET status = 'released', released_at = (${at}::timestamptz AT TIME ZONE 'UTC')
+      FROM bids b
+      WHERE b.id = h.bid_id
+        AND b.auction_id = ${auctionId}::uuid
+        AND h.status = 'held'
+        AND (${opts.keepBidId ?? null}::uuid IS NULL OR b.id <> ${opts.keepBidId ?? null}::uuid)
+      RETURNING h.id, h.wallet_id, h.amount, h.bid_id
+    )
+    INSERT INTO wallet_transactions
+      (wallet_id, transaction_type, amount, balance_before, balance_after, description, metadata, status, created_at)
+    SELECT r.wallet_id, 'bid_release', r.amount, COALESCE(w.balance, 0), COALESCE(w.balance, 0),
+           'Released hold for bid',
+           jsonb_build_object('bid_id', r.bid_id, 'hold_id', r.id, 'auction_id', ${auctionId}::text),
+           'completed', (${at}::timestamptz AT TIME ZONE 'UTC')
+    FROM released r
+    LEFT JOIN wallets w ON w.id = r.wallet_id
+    RETURNING id`;
+  if (rows.length) logger.info(`Released ${rows.length} hold(s) on auction ${auctionId}`);
+  return rows.length;
+};
+
+/**
  * Charge held amount (when bid wins)
  */
 export const chargeHold = async (bidId: string): Promise<void> => {

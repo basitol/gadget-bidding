@@ -42,7 +42,7 @@ import { meService } from '../../services/me.service';
 import { useAuctionStore, useAuthStore } from '../../store';
 import { useWatchStore } from '../../store/watchStore';
 import { useToastStore } from '../../store/toastStore';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, mediaUrl, thumbUrl } from '../../utils';
 import { AuctionNotFound } from '../../components/states';
 
 /* ---------------- Shared ---------------- */
@@ -166,7 +166,7 @@ const ProductMini: React.FC<{
     <View style={styles.miniImage}>
       {auction?.gadget?.images?.[0] ? (
         <Image
-          source={{ uri: mediaUrl(auction.gadget.images[0]) }}
+          source={{ uri: thumbUrl(auction.gadget.images[0], 48) }}
           style={styles.miniImg}
           resizeMode="contain"
         />

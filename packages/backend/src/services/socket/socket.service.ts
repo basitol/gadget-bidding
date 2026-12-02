@@ -11,6 +11,7 @@ import * as auctionService from '../auction/auction.service';
 import * as supportService from '../support/support.service';
 import type { JwtPayload } from '../../utils/jwt';
 import { attachRedisAdapter } from './socketAdapter';
+import { DEVICE_ID_HEADER, deviceHashFromHeader } from '../risk/accountLinks';
 
 let io: Server;
 const ADMINS_ROOM = 'admins';
@@ -80,6 +81,10 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       // Optional, like the X-App-Version header: only clients that send it can be gated by it.
       const version = socket.handshake.auth.appVersion ?? socket.handshake.headers[APP_VERSION_HEADER];
       socket.data.appVersion = typeof version === 'string' ? version : undefined;
+      // The phone, like X-Device-Id on REST: bids from the seller's own phone are refused.
+      socket.data.deviceHash = deviceHashFromHeader(
+        socket.handshake.auth.deviceId ?? socket.handshake.headers[DEVICE_ID_HEADER]
+      );
       next();
     } catch (error) {
       logger.error('Socket authentication error:', error);
@@ -177,13 +182,11 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
           // Same minimum-version gate as POST /bids (maintenance is re-checked inside placeBid).
           await checkAppVersion(socket.data.appVersion);
 
-          const { bid, previousHighBidderId } = await biddingService.placeBid(
+          const { bid, previousHighBidderId, auction } = await biddingService.placeBid(
             userId,
-            { auction_id: data.auctionId, amount: data.amount }
+            { auction_id: data.auctionId, amount: data.amount },
+            { deviceHash: socket.data.deviceHash }
           );
-
-          // Get updated auction
-          const auction = await auctionService.getAuctionById(data.auctionId);
 
           // Emit bid placed to all users in the auction room
           io.to(`auction:${data.auctionId}`).emit('bid:placed', {
@@ -194,8 +197,9 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             },
             amount: data.amount,
             timestamp: new Date(),
-            totalBids: auction?.total_bids || 0,
-            currentPrice: auction?.current_price || data.amount,
+            totalBids: auction.total_bids,
+            currentPrice: auction.current_price,
+            endTime: auction.end_time,
           });
 
           // Notify previous high bidder they've been outbid

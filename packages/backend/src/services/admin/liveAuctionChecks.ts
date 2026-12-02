@@ -27,7 +27,7 @@ export const reserveState = (reserve: number | null, highest: number, bids: numb
 };
 
 export type FairCheck = {
-  key: 'same_device' | 'new_accounts' | 'repeat_bidders' | 'clock_extensions';
+  key: 'same_device' | 'same_card' | 'linked_bidders' | 'new_accounts' | 'repeat_bidders' | 'clock_extensions';
   label: string;
   tone: CheckTone;
   result: string;
@@ -40,13 +40,19 @@ export type FairInput = {
     id: string;
     name: string;
     created_at: Date | null;
-    /** Signed in with a phone the seller also saved for 2-step sign-in. */
+    /** Used the app on a phone the seller (or their store staff) also uses, or saved for 2-step. */
     shares_seller_device: boolean;
+    /** Has a saved card the seller also saved (same card signature). Optional for older callers. */
+    shares_seller_card?: boolean;
+    /** Other bidders on this auction sharing a phone, card or phone number with this one. */
+    linked_bidders?: number;
     /** How many of this seller's other auctions they bid on in the last 90 days. */
     other_seller_auctions: number;
   }[];
-  /** The seller has a saved phone to compare with. */
+  /** The seller has a phone on record to compare with. */
   seller_has_device: boolean;
+  /** The seller has a saved card to compare with. */
+  seller_has_card?: boolean;
   now?: number;
 };
 
@@ -62,6 +68,8 @@ export const fairBiddingChecks = (input: FairInput): FairCheck[] => {
     input.bidders.filter(b => b.created_at && now - b.created_at.getTime() < NEW_ACCOUNT_DAYS * 86_400_000)
   );
   const repeat = pick(input.bidders.filter(b => b.other_seller_auctions >= REPEAT_AUCTIONS));
+  const sameCard = pick(input.bidders.filter(b => b.shares_seller_card));
+  const linked = pick(input.bidders.filter(b => (b.linked_bidders ?? 0) > 0));
 
   return [
     !input.seller_has_device
@@ -69,6 +77,20 @@ export const fairBiddingChecks = (input: FairInput): FairCheck[] => {
       : shared.length
         ? { key: 'same_device', label: 'Bidder on the seller’s device', tone: 'problem', result: `${shared.length} · ${names(shared)}`, people: shared }
         : { key: 'same_device', label: 'Bidder on the seller’s device', tone: 'ok', result: 'None found', people: [] },
+    !input.seller_has_card
+      ? { key: 'same_card', label: 'Bidder using the seller’s card', tone: 'not_run', result: 'Seller has no saved card', people: [] }
+      : sameCard.length
+        ? { key: 'same_card', label: 'Bidder using the seller’s card', tone: 'problem', result: `${sameCard.length} · ${names(sameCard)}`, people: sameCard }
+        : { key: 'same_card', label: 'Bidder using the seller’s card', tone: 'ok', result: 'None found', people: [] },
+    linked.length
+      ? {
+          key: 'linked_bidders',
+          label: 'Bidders sharing a phone, card or number',
+          tone: 'look',
+          result: `${linked.length} · ${names(linked)}`,
+          people: linked,
+        }
+      : { key: 'linked_bidders', label: 'Bidders sharing a phone, card or number', tone: 'ok', result: 'None found', people: [] },
     fresh.length
       ? { key: 'new_accounts', label: 'New accounts bidding', tone: 'look', result: `${fresh.length} · ${names(fresh)}`, people: fresh }
       : { key: 'new_accounts', label: 'New accounts bidding', tone: 'ok', result: 'None', people: [] },

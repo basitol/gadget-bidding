@@ -34,7 +34,7 @@ import { meService } from '../../services/me.service';
 import { caseService, pickCaseVideo, clipLength, CASE_VIDEO_MAX_SECONDS, CaseVideo } from '../../services/case.service';
 import { getAlertPrefs, getPushPermission, registerForPush, saveAlertPrefs } from '../../services/pushNotifications';
 import { useToastStore } from '../../store/toastStore';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, thumbUrl } from '../../utils';
 
 const toast = (m: string, t: 'success' | 'error' = 'error') => useToastStore.getState().show(m, t);
 const errText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
@@ -224,7 +224,7 @@ export const MissedPaymentScreen: React.FC<{ navigation: any; route: any }> = ({
 const ItemImage: React.FC<{ uri?: string | null }> = ({ uri }) => (
   <View style={styles.itemThumb}>
     {uri ? (
-      <Image source={{ uri: mediaUrl(uri) }} style={styles.itemImg} resizeMode="contain" />
+      <Image source={{ uri: thumbUrl(uri, 48) }} style={styles.itemImg} resizeMode="contain" />
     ) : (
       <Ionicons name="phone-portrait-outline" size={22} color={G.faint} />
     )}

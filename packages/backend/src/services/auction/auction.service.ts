@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma';
+import { Prisma } from '../../generated/prisma';
 import {
   Auction,
   CreateAuctionRequest,
@@ -632,33 +633,42 @@ export const relistAuction = async (
  * category (for the brand chips on a category page).
  */
 export const getLiveFacets = async (categorySlug?: string) => {
-  const live = await prisma.auction.findMany({
-    where: { status: 'active', endTime: { gt: new Date() } },
-    select: { gadget: { select: { brand: true, category: { select: { slug: true, name: true } } } } },
-  });
-  const categories = new Map<string, { slug: string; name: string; count: number }>();
-  const brands = new Map<string, { brand: string; count: number }>();
-  let total = 0;
-  for (const a of live) {
-    const c = a.gadget?.category;
-    if (c?.slug) {
-      const row = categories.get(c.slug) ?? { slug: c.slug, name: c.name, count: 0 };
-      row.count += 1;
-      categories.set(c.slug, row);
-    }
-    if (categorySlug && c?.slug === categorySlug) {
-      total += 1;
-      const b = a.gadget?.brand?.trim();
-      if (b) {
-        const key = b.toLowerCase();
-        const row = brands.get(key) ?? { brand: b, count: 0 };
-        row.count += 1;
-        brands.set(key, row);
-      }
-    }
-  }
+  // Counted in Postgres (GROUP BY), not by loading every live auction. "Live" = active and not
+  // past its end ("now" as UTC wall-clock, like the column, whatever the session's time zone).
+  const now = new Date().toISOString();
+  const live = Prisma.sql`a.status = 'active' AND a.end_time > (${now}::timestamptz AT TIME ZONE 'UTC')`;
+  const [categoryRows, brandRows] = await Promise.all([
+    prisma.$queryRaw<{ slug: string; name: string; count: number }[]>`
+      SELECT c.slug, c.name, count(*)::int AS count
+      FROM auctions a
+      JOIN gadgets g ON g.id = a.gadget_id
+      JOIN gadget_categories c ON c.id = g.category_id
+      WHERE ${live} AND c.slug IS NOT NULL AND c.slug <> ''
+      GROUP BY c.slug, c.name
+      ORDER BY count DESC, c.slug`,
+    categorySlug
+      ? prisma.$queryRaw<{ brand: string | null; count: number }[]>`
+          SELECT mode() WITHIN GROUP (ORDER BY btrim(g.brand)) AS brand, count(*)::int AS count
+          FROM auctions a
+          JOIN gadgets g ON g.id = a.gadget_id
+          JOIN gadget_categories c ON c.id = g.category_id
+          WHERE ${live} AND c.slug = ${categorySlug}
+          GROUP BY lower(btrim(COALESCE(g.brand, '')))
+          ORDER BY count DESC`
+      : Promise.resolve([]),
+  ]);
+  // Brand chips: one per brand ignoring case and spaces; live = every live auction in the category.
+  const total = brandRows.reduce((sum, r) => sum + r.count, 0);
   return {
-    categories: [...categories.values()].sort((x, y) => y.count - x.count),
-    category: categorySlug ? { slug: categorySlug, live: total, brands: [...brands.values()].sort((x, y) => y.count - x.count) } : null,
+    categories: categoryRows.map(r => ({ slug: r.slug, name: r.name, count: r.count })),
+    category: categorySlug
+      ? {
+          slug: categorySlug,
+          live: total,
+          brands: brandRows
+            .filter(r => r.brand)
+            .map(r => ({ brand: r.brand as string, count: r.count })),
+        }
+      : null,
   };
 };

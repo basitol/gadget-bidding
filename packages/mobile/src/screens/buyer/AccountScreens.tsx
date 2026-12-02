@@ -43,7 +43,7 @@ import {
 } from '../../services/pushNotifications';
 import { useAuthStore, useWalletStore } from '../../store';
 import { useToastStore } from '../../store/toastStore';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, thumbUrl } from '../../utils';
 import { CATEGORY_CHIPS } from './categories';
 
 const toast = (msg: string, type: 'success' | 'error' = 'success') => useToastStore.getState().show(msg, type);
@@ -617,7 +617,7 @@ export const PersonalDetailsScreen: React.FC<{ navigation: any }> = ({ navigatio
           <View style={styles.avatarBlock}>
             <View style={styles.avatar}>
               {profile.avatar_url ? (
-                <Image source={{ uri: mediaUrl(profile.avatar_url) }} style={styles.avatarImg} accessibilityLabel="Your photo" />
+                <Image source={{ uri: thumbUrl(profile.avatar_url, 96) }} style={styles.avatarImg} accessibilityLabel="Your photo" />
               ) : (
                 <Text style={styles.avatarText}>{initials(first, last, profile.username)}</Text>
               )}

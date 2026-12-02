@@ -11,7 +11,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { label, money, when } from '@/lib/format';
-import { mediaUrl } from '@/lib/media';
+import { mediaUrl, thumbUrl } from '@/lib/media';
 import { toast } from 'sonner';
 
 /** Case fields this sheet reads beyond the shared admin types: the buyer's video(s). */
@@ -122,7 +122,7 @@ export function CaseSheet({
                 <div className="flex flex-wrap gap-2">
                   {c.photos.map((p: string) => (
                     <a key={p} href={mediaUrl(p)} target="_blank" rel="noreferrer">
-                      <img src={mediaUrl(p)} alt="Buyer's photo" className="size-20 rounded-lg object-cover" />
+                      <img src={thumbUrl(p, 80)} alt="Buyer's photo" className="size-20 rounded-lg object-cover" />
                     </a>
                   ))}
                 </div>
@@ -180,7 +180,7 @@ export function CaseSheet({
                         .filter(f => f.kind === 'photo')
                         .map(f => (
                           <a key={f.url} href={mediaUrl(f.url)} target="_blank" rel="noreferrer" title={f.name}>
-                            <img src={mediaUrl(f.url)} alt={`Seller's photo: ${f.name}`} className="size-20 rounded-lg object-cover" />
+                            <img src={thumbUrl(f.url, 80)} alt={`Seller's photo: ${f.name}`} className="size-20 rounded-lg object-cover" />
                           </a>
                         ))}
                     </div>

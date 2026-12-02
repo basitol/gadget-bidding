@@ -15,7 +15,7 @@ import { refreshQueues } from '@/hooks/useQueues';
 import { useAccess } from '@/lib/access';
 import { ago, dueLabel, money } from '@/lib/format';
 import { caseApi, type CaseDesk, type MessageTo } from '@/lib/caseApi';
-import { mediaUrl } from '@/lib/media';
+import { mediaUrl, thumbUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 import { Card, ToneChip, dayOnly, errText, shortWhen, useLoad } from '@/pages/hub/shared';
 import { DetailSkeleton, LinkButton, primary } from '@/pages/people/shared';
@@ -178,7 +178,7 @@ export function EvidenceTiles({ tiles, size = 'lg' }: { tiles: EvidenceTile[]; s
               <Play className="size-7 text-white" aria-hidden />
             </span>
           ) : (
-            <img src={mediaUrl(t.url)} alt="" loading="lazy" className="size-full object-cover" />
+            <img src={thumbUrl(t.url, 200)} alt="" loading="lazy" className="size-full object-cover" />
           )}
           <span className="absolute bottom-2 left-2 rounded-[8px] bg-white px-2 py-0.5 text-[12px] font-medium text-ink">{t.label}</span>
         </a>

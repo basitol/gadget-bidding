@@ -1,8 +1,8 @@
 import axios from 'axios';
 import * as ImagePicker from 'expo-image-picker';
-import * as ImageManipulator from 'expo-image-manipulator';
 import { PLATFORM_FEE_PERCENTAGE, PLATFORM_FEE_TIERS, type ListingCategoryKey } from '@gadget-bidding/shared';
 import api, { getErrorMessage } from './api';
+import { prepareUploadPhoto } from '../utils/images';
 import type { Gadget } from '../types';
 
 /** "List a gadget": the calls behind the 8 steps. */
@@ -100,14 +100,8 @@ const toRange = (r: any): PriceRange | null =>
     : null;
 
 /** Big phone photos go up faster (and stay under the server's size limit) at 2,000 px wide. */
-const prepare = async (asset: ImagePicker.ImagePickerAsset): Promise<PickedPhoto> => {
-  const actions = asset.width && asset.width > 2000 ? [{ resize: { width: 2000 } }] : [];
-  const out = await ImageManipulator.manipulateAsync(asset.uri, actions, {
-    compress: 0.82,
-    format: ImageManipulator.SaveFormat.JPEG,
-  });
-  return { uri: out.uri };
-};
+const prepare = async (asset: ImagePicker.ImagePickerAsset): Promise<PickedPhoto> =>
+  prepareUploadPhoto({ uri: asset.uri, width: asset.width });
 
 /** One photo from the library (the system picker only shares what's chosen). */
 export const pickListingPhoto = async (): Promise<PickedPhoto | null> => {

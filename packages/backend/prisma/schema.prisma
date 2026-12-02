@@ -143,6 +143,7 @@ model User {
   sellerCharges SellerCharge[]
   idempotencyKeys IdempotencyKey[]
   listingReviews ListingReview[] @relation("ListingReviewer")
+  devices        UserDevice[]
 
   @@index([phoneNumber], map: "idx_users_phone")
   @@index([role], map: "idx_users_role")
@@ -324,6 +325,8 @@ model Bid {
   bidTime   DateTime? @default(now()) @map("bid_time") @db.Timestamp(6)
   isWinning Boolean?  @default(false) @map("is_winning")
   isAutoBid Boolean?  @default(false) @map("is_auto_bid")
+  /// Placed by buy-now (not bidding): a buyer who doesn't pay has nobody after them, so it goes back to the seller.
+  isBuyNow  Boolean   @default(false) @map("is_buy_now")
   status    String?   @default("active") @db.VarChar(20)
 
   // Relations
@@ -1067,6 +1070,21 @@ model TrustedDevice {
 
   @@unique([userId, deviceHash])
   @@map("trusted_devices")
+}
+
+/// Phones (a hash of the app's install id, sent as X-Device-Id) each account used the app on.
+/// Bids from the seller's own phone are refused; accounts sharing one are flagged for admins.
+model UserDevice {
+  userId      String   @map("user_id") @db.Uuid
+  deviceHash  String   @map("device_hash") @db.VarChar(64)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at") @db.Timestamp(6)
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at") @db.Timestamp(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, deviceHash])
+  @@index([deviceHash], map: "idx_user_devices_hash")
+  @@map("user_devices")
 }
 
 /// One day's payout to a seller's bank (the orders ready at 6 pm Lagos, sent as one transfer).

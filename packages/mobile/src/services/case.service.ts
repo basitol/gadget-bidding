@@ -1,6 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import api, { getErrorMessage } from './api';
+import { prepareUploadPhoto } from '../utils/images';
 
 /** A problem report ("case") as the buyer sees it. */
 export interface CaseMessage {
@@ -153,11 +154,11 @@ export const SELLER_CASE_FILE_MAX_MB = 10;
 
 const tooBig = (size: number | null | undefined, mb: number) => !!size && size > mb * 1024 * 1024;
 
-const photoFrom = (a: ImagePicker.ImagePickerAsset, i: number): PickedCaseFile => {
-  if (tooBig(a.fileSize, SELLER_CASE_FILE_MAX_MB)) throw new Error(`That photo is over ${SELLER_CASE_FILE_MAX_MB} MB. Try a smaller one.`);
-  const mimeType = a.mimeType || 'image/jpeg';
-  const ext = mimeType === 'image/png' ? 'png' : mimeType.includes('heic') ? 'heic' : 'jpg';
-  return { uri: a.uri, kind: 'photo', name: a.fileName || `photo-${Date.now()}-${i}.${ext}`, mimeType };
+/** Resized to 2,000 px wide and JPEG before upload, like every photo (utils/images), so no size check is needed. */
+const photoFrom = async (a: ImagePicker.ImagePickerAsset, i: number): Promise<PickedCaseFile> => {
+  const { uri } = await prepareUploadPhoto({ uri: a.uri, width: a.width });
+  const base = (a.fileName || `photo-${Date.now()}-${i}`).replace(/\.[^.]+$/, '');
+  return { uri, kind: 'photo', name: `${base}.jpg`, mimeType: 'image/jpeg' };
 };
 
 /** Photos from the library (several at once). */
@@ -170,7 +171,7 @@ export const pickCasePhotos = async (limit: number): Promise<PickedCaseFile[]> =
     preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
   });
   if (res.canceled || !res.assets?.length) return [];
-  return res.assets.slice(0, limit).map(photoFrom);
+  return Promise.all(res.assets.slice(0, limit).map(photoFrom));
 };
 
 /** A photo from the camera. */
@@ -179,7 +180,7 @@ export const takeCasePhoto = async (): Promise<PickedCaseFile[]> => {
   if (!perm.granted) throw new Error('Allow camera access in Settings to take a photo.');
   const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 });
   if (res.canceled || !res.assets?.length) return [];
-  return [photoFrom(res.assets[0], 0)];
+  return [await photoFrom(res.assets[0], 0)];
 };
 
 /** One video, up to 60 seconds (same checks as the buyer's). */

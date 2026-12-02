@@ -427,7 +427,7 @@ function AuctionView({ id }: { id: string }) {
           <SectionCard
             icon={<ShieldCheck className="size-5 text-[#DB7A2E]" aria-hidden />}
             title="Fair bidding checks"
-            description="We look for sellers bidding up their own items. Devices are the phones people saved for 2-step sign-in."
+            description="We look for sellers bidding up their own items. Devices are the phones people use the app on or saved for 2-step sign-in. Bids from the seller’s own phone or card are refused."
           >
             <dl>
               {a.fair_checks.map(c => (
