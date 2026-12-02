@@ -321,17 +321,27 @@ type Row = {
   created_at: Date;
 };
 
-export const listSellerNotifications = async (sellerId: string, filter: FeedFilter) => {
+/** Payouts and the payout account: the store owner's alone (staff never see them). */
+export const isMoneyAlert = (type: string, data: Record<string, any>) =>
+  type.startsWith('payout') || CATEGORY[kindOf(type, data)] === 'money';
+
+export const listSellerNotifications = async (
+  sellerId: string,
+  filter: FeedFilter,
+  opts: { hideMoney?: boolean } = {}
+) => {
   const rows: Row[] = await query(
     `SELECT id, notification_type, title, message, data, is_read, created_at
      FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100`,
     [sellerId]
   );
-  const parsed = rows.map(r => {
-    const data = (typeof r.data === 'string' ? JSON.parse(r.data || '{}') : r.data ?? {}) as Record<string, any>;
-    const kind = kindOf(r.notification_type, data);
-    return { r, data, kind, category: CATEGORY[kind] ?? ('other' as Category) };
-  });
+  const parsed = rows
+    .map(r => {
+      const data = (typeof r.data === 'string' ? JSON.parse(r.data || '{}') : r.data ?? {}) as Record<string, any>;
+      const kind = kindOf(r.notification_type, data);
+      return { r, data, kind, category: CATEGORY[kind] ?? ('other' as Category) };
+    })
+    .filter(p => !opts.hideMoney || !isMoneyAlert(p.r.notification_type, p.data));
   const unread = parsed.filter(p => !p.r.is_read).length;
   const shown = parsed.filter(p => filter === 'all' || p.category === filter);
 

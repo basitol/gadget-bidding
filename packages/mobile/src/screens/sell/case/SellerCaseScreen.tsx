@@ -46,6 +46,7 @@ import {
   cs,
 } from './shared';
 import { CaseClosedView } from './CaseClosedScreen';
+import { useIsStoreStaff } from '../../../hooks';
 
 /**
  * Case D-115 on one of the seller's sales. Waiting for their reply: the deadline, what the buyer
@@ -76,6 +77,8 @@ const AwaitingReply: React.FC<{
 }> = ({ c, setC, reload, navigation, onBack }) => {
   const [refreshing, setRefreshing] = useState(false);
   const [accepting, setAccepting] = useState(false);
+  // Accepting a return gives the sale's money back: the store owner's call.
+  const staff = useIsStoreStaff();
   const thing = thingOf(c);
 
   const accept = () =>
@@ -138,7 +141,9 @@ const AwaitingReply: React.FC<{
           label="Reply with evidence"
           onPress={() => navigation.navigate('CaseReply', { disputeId: c.id })}
         />
-        {c.seller?.can_accept ? (
+        {c.seller?.can_accept && staff ? (
+          <Text style={styles.ownerOnly}>Only the store owner can accept a return and refund.</Text>
+        ) : c.seller?.can_accept ? (
           accepting ? (
             <ActivityIndicator color={G.slate} style={styles.busy} />
           ) : (
@@ -351,6 +356,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   pressed: { opacity: 0.75 },
   busy: { minHeight: 44, marginTop: 6 },
+  ownerOnly: { color: G.slate, fontSize: 13, lineHeight: 18, fontFamily: fonts.regular, textAlign: 'center', marginTop: 12 },
   deadline: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -215,7 +215,7 @@ export const sendStaffInviteEmail = async (to: string, i: StaffInvite): Promise<
     </tr>`;
   const body = `
     <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0 0 20px;">
-      Hi ${first}, ${who} added you as store staff. You'll drop off and collect gadgets at our Computer Village hub for the store, and see what's waiting in the app.
+      Hi ${first}, ${who} added you as store staff. In the app you can list gadgets, manage listings and orders, send sales to our Computer Village hub, keep the store's details up to date and reply to cases.
     </p>
     <p style="color:${INK};font-size:15px;font-weight:600;margin:0 0 4px;">Set up your sign-in</p>
     <table role="presentation" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin:0 0 20px;">
@@ -227,7 +227,7 @@ export const sendStaffInviteEmail = async (to: string, i: StaffInvite): Promise<
     <div style="background:#F5F6F9;border-radius:12px;padding:16px;text-align:center;margin:0 0 16px;">
       <span style="font-size:32px;font-weight:600;letter-spacing:8px;color:${INK};">${escapeHtml(i.pickupCode)}</span>
     </div>
-    <p style="color:${SLATE};font-size:14px;line-height:1.6;margin:0;">Store staff can't see the store's payouts or change its settings.</p>`;
+    <p style="color:${SLATE};font-size:14px;line-height:1.6;margin:0;">Money stays with the store owner: store staff can't see payouts or the wallet, change the payout account, accept refunds, change the team or close the store.</p>`;
   return sendEmail({
     to,
     subject: `${i.business} added you to their team on Gadgets Bidding`,

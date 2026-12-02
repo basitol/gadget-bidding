@@ -18,6 +18,7 @@ import { api, getErrorMessage, auctionService, notificationService } from '../..
 import { useToastStore } from '../../../store/toastStore';
 import { formatCurrency } from '../../../utils';
 import { sellerTabsService, byWhen, hoursLeft } from '../../../services/sellerTabs.service';
+import { useIsStoreStaff } from '../../../hooks';
 
 type Filter = 'all' | 'sales' | 'listings' | 'money';
 
@@ -99,6 +100,8 @@ export const SellerNotificationsScreen: React.FC<{ navigation: any }> = ({ navig
   const now = useNow(30_000);
   const [items, setItems] = useState<FeedItem[] | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  // Store staff: payout alerts and the alert switches are the owner's.
+  const staff = useIsStoreStaff();
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -247,7 +250,9 @@ export const SellerNotificationsScreen: React.FC<{ navigation: any }> = ({ navig
                 ['listings', 'Listings'],
                 ['money', 'Money'],
               ] as [Filter, string][]
-            ).map(([key, label]) => (
+            )
+              .filter(([key]) => !staff || key !== 'money')
+              .map(([key, label]) => (
               <Chip
                 key={key}
                 label={label}
@@ -342,19 +347,23 @@ export const SellerNotificationsScreen: React.FC<{ navigation: any }> = ({ navig
                   ? 'Payouts to your bank show up here.'
                   : filter === 'listings'
                     ? 'New bids and listing reviews show up here.'
-                    : 'Sales, bids and payouts show up here.'}
+                    : staff
+                      ? 'Sales, bids and cases show up here.'
+                      : 'Sales, bids and payouts show up here.'}
               </Text>
             </GlassCard>
           )
         }
         ListFooterComponent={
-          <Pressable
-            onPress={() => navigation.navigate('SellerNotificationSettings')}
-            style={styles.footer}
-            accessibilityRole="link"
-          >
-            <Text style={styles.footerText}>Notification settings</Text>
-          </Pressable>
+          staff ? null : (
+            <Pressable
+              onPress={() => navigation.navigate('SellerNotificationSettings')}
+              style={styles.footer}
+              accessibilityRole="link"
+            >
+              <Text style={styles.footerText}>Notification settings</Text>
+            </Pressable>
+          )
         }
       />
     </GlassScreen>

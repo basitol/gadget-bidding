@@ -3,6 +3,7 @@ import prisma from '../../config/prisma';
 import { caseLabel } from '../buyer/case.service';
 import { dropoffDueOf, dropoffDueAt } from '../order/order.service';
 import { hubFlags } from './hub.service';
+import { countUnread } from '../notification/notification.service';
 
 /**
  * What the seller app's Home, My listings and Orders tabs show. Read-only views over
@@ -310,7 +311,7 @@ export const getSellerListings = async (sellerId: string, tab: ListingTab) => {
 /* Home tab                                                            */
 /* ------------------------------------------------------------------ */
 
-export const getSellerHome = async (sellerId: string) => {
+export const getSellerHome = async (sellerId: string, opts: { forStaff?: boolean } = {}) => {
   const since30 = new Date(Date.now() - 30 * 24 * HOUR);
   const [user, app, unread, orders, rejected, live, sold30, ratings] = await Promise.all([
     prisma.user.findUnique({
@@ -321,7 +322,8 @@ export const getSellerHome = async (sellerId: string) => {
       where: { userId: sellerId },
       select: { businessName: true, shopNumber: true, plaza: true, area: true },
     }),
-    prisma.notification.count({ where: { userId: sellerId, isRead: false } }),
+    // Store staff don't see payout alerts, so they don't count them either.
+    opts.forStaff ? countUnread(sellerId, { skipMoney: true }) : prisma.notification.count({ where: { userId: sellerId, isRead: false } }),
     loadSellerOrders(sellerId),
     prisma.gadget.findMany({
       where: { sellerId, status: 'rejected', rejectionFinal: false },

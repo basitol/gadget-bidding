@@ -60,7 +60,7 @@ Changing any of these needs the user's sign-off and an entry in [DECISIONS.md](D
 - Staff names never reach buyers (hub inspection exposes `{passed,total,at}` only).
 
 ### Auth
-- Staff tokens are limited to `STAFF_PATHS`; `placeBid` refuses staff.
+- Store staff requests go through `services/seller/staffPermissions.ts` (unmapped = refused, like admin routes). Money (payout account, payouts, wallet, earnings, accepting a refund), 2-step/email/password, closing the store, the team and business documents stay `owner`. Every new seller route must be mapped there. `placeBid` refuses staff.
 - Password reset and account-existence responses never reveal whether an account exists.
 - `TWO_FACTOR_KEY` / `JWT_SECRET`: don't rotate `JWT_SECRET` while `TWO_FACTOR_KEY` is unset (saved 2-step secrets become unreadable).
 - Admin restrictions on sellers with live auctions or escrow need a second admin.

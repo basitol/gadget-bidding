@@ -5,6 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { G, GlassScreen, GlassHeader, GlassCard, SectionLabel, MenuRow } from '../../../components/glass';
 import { fonts } from '../../../constants';
 import { useAuthStore } from '../../../store';
+import { useIsStoreStaff, OWNER_ONLY } from '../../../hooks';
 import { useReloadOnReconnect } from '../../../store/networkStore';
 import { useToastStore } from '../../../store/toastStore';
 import { sellerStoreService, SellerStore, monthYear } from '../../../services/sellerStore.service';
@@ -28,7 +29,8 @@ const Stat: React.FC<{ value: string; label: string }> = ({ value, label }) => (
 
 /** Seller tab: the store card, the store's settings, and the account. */
 export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
-  const { logout } = useAuthStore();
+  const { logout, user } = useAuthStore();
+  const staff = useIsStoreStaff();
   const [s, setS] = useState<SellerStore | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const loaded = useRef(false);
@@ -51,7 +53,7 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
   useReloadOnReconnect(load);
 
   const confirmLogout = () =>
-    Alert.alert('Log out?', "You'll need your business email and password to log back in.", [
+    Alert.alert('Log out?', `You'll need your ${staff ? '' : 'business '}email and password to log back in.`, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Log out', style: 'destructive', onPress: () => logout() },
     ]);
@@ -144,48 +146,65 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
             icon="card-outline"
             title="Payout account"
             subtitle={
-              s
-                ? s.payout_account
-                  ? `${s.payout_account.bank_name} ending ${s.payout_account.account_number_last4}`
-                  : 'Add your payout account'
-                : null
+              staff
+                ? OWNER_ONLY
+                : s
+                  ? s.payout_account
+                    ? `${s.payout_account.bank_name} ending ${s.payout_account.account_number_last4}`
+                    : 'Add your payout account'
+                  : null
             }
             onPress={() => navigation.navigate('PayoutAccount')}
+            disabled={staff}
           />
           <MenuRow
             icon="people-outline"
             title="Store staff"
             subtitle={
-              s
-                ? s.staff_count
-                  ? `${s.staff_count} ${s.staff_count === 1 ? 'person can' : 'people can'} drop off and collect`
-                  : 'Add who can drop off and collect'
-                : null
+              staff
+                ? OWNER_ONLY
+                : s
+                  ? s.staff_count
+                    ? `${s.staff_count} ${s.staff_count === 1 ? 'person helps' : 'people help'} run your store`
+                    : 'Add people who help run your store'
+                  : null
             }
             onPress={() => navigation.navigate('StoreStaff')}
+            disabled={staff}
           />
           <MenuRow
             icon="stats-chart-outline"
             title="Sales insights"
-            subtitle="Views, bids and earnings"
+            subtitle={staff ? OWNER_ONLY : 'Views, bids and earnings'}
             onPress={() => navigation.navigate('SalesInsights')}
+            disabled={staff}
           />
           <MenuRow
             icon="document-text-outline"
             title="Business documents"
-            subtitle={docsSub}
+            subtitle={staff ? OWNER_ONLY : docsSub}
             onPress={() => navigation.navigate('BusinessDocuments')}
+            disabled={staff}
             last
           />
         </GlassCard>
 
         <SectionLabel plain>Account</SectionLabel>
         <GlassCard style={styles.group}>
+          {staff ? (
+            <MenuRow
+              icon="id-card-outline"
+              title="Your hub pass"
+              subtitle="Your hub code, drop-offs and collections"
+              onPress={() => navigation.navigate('StaffHubPass')}
+            />
+          ) : null}
           <MenuRow
             icon="notifications-outline"
             title="Notifications"
-            subtitle="Sales, bids, payouts"
+            subtitle={staff ? OWNER_ONLY : 'Sales, bids, payouts'}
             onPress={() => navigation.navigate('SellerNotificationSettings')}
+            disabled={staff}
           />
           <MenuRow
             icon="help-circle-outline"
@@ -200,15 +219,18 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
           />
           <MenuRow
             icon="close-circle-outline"
-            title="Close my store"
-            subtitle="Stop selling on Gadgets Bidding"
+            title={staff ? 'Close the store' : 'Close my store'}
+            subtitle={staff ? OWNER_ONLY : 'Stop selling on Gadgets Bidding'}
             onPress={() => navigation.navigate('CloseStore')}
+            disabled={staff}
           />
           <MenuRow icon="log-out-outline" title="Log out" danger onPress={confirmLogout} last />
         </GlassCard>
 
         <Text style={styles.footnote}>
-          Seller accounts can't bid or buy. To shop, sign up for a separate buyer account.
+          {staff
+            ? `You're signed in as store staff${user?.full_name ? ` (${user.full_name})` : ''}. You can list, manage orders and the hub, and reply to cases. Money, 2-step, the team and closing the store stay with the owner.`
+            : "Seller accounts can't bid or buy. To shop, sign up for a separate buyer account."}
         </Text>
       </ScrollView>
     </GlassScreen>

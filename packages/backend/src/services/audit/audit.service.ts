@@ -35,7 +35,8 @@ export const recordAuditEvent = async ({
 }) => {
   await prisma.auditLog.create({
     data: {
-      userId: userId || req?.user?.user_id,
+      // Store staff acting for their store: the staff member, not the owner whose store it is.
+      userId: userId || req?.staff?.user_id || req?.user?.user_id,
       action,
       resourceType,
       resourceId: resourceId || undefined,

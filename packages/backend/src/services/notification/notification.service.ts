@@ -396,16 +396,34 @@ export const markAsRead = async (
 /**
  * Mark all notifications as read
  */
-export const markAllAsRead = async (userId: string): Promise<number> => {
+/**
+ * A store's alerts about money (payouts and the payout account). Store staff never see these, and
+ * their "Read all" leaves them unread for the owner.
+ */
+export const MONEY_ALERT_SQL = `(notification_type LIKE 'payout%' OR COALESCE(data->>'kind', '') IN ('payout', 'payout_account'))`;
+
+export const markAllAsRead = async (userId: string, opts: { skipMoney?: boolean } = {}): Promise<number> => {
   const result = await query(
     `UPDATE notifications
      SET is_read = true
-     WHERE user_id = $1 AND is_read = false
+     WHERE user_id = $1 AND is_read = false${opts.skipMoney ? ` AND NOT ${MONEY_ALERT_SQL}` : ''}
      RETURNING id`,
     [userId]
   );
 
   return result.length;
+};
+
+/** Unread alerts, without the money ones when store staff are asking. */
+export const countUnread = async (userId: string, opts: { skipMoney?: boolean } = {}): Promise<number> => {
+  const rows = await query(
+    `SELECT COUNT(*) AS unread FROM notifications
+     WHERE user_id = $1 AND is_read = false AND notification_type != 'bid_placed_admin'${
+       opts.skipMoney ? ` AND NOT ${MONEY_ALERT_SQL}` : ''
+     }`,
+    [userId]
+  );
+  return parseInt(rows[0].unread);
 };
 
 /**

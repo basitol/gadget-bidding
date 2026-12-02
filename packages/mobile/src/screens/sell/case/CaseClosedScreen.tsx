@@ -5,6 +5,7 @@ import { fonts } from '../../../constants';
 import { Case, sellerCaseService } from '../../../services/case.service';
 import { formatCurrency } from '../../../utils';
 import { Hero, Label, Note, TINT } from '../onboarding/kit';
+import { useIsStoreStaff } from '../../../hooks';
 import {
   useSellerCase,
   CaseLoading,
@@ -66,6 +67,8 @@ export const CaseClosedView: React.FC<{ c: Case; setC: (c: Case) => void; naviga
 /* ---------------- Decided in your favour ---------------- */
 
 const DecidedForYou: React.FC<{ c: Case; navigation: any }> = ({ c, navigation }) => {
+  // Store staff: the payout account, 2-step and payouts are the owner's.
+  const staff = useIsStoreStaff();
   const thing = thingOf(c);
   const side = c.seller;
   const p = side?.payout;
@@ -98,9 +101,14 @@ const DecidedForYou: React.FC<{ c: Case; navigation: any }> = ({ c, navigation }
           {account ? (
             <Row k="Paid to" v={`Business ${account.bank_name} account ending ${account.account_last4}`} />
           ) : (
-            <Row k="Paid to" v="Add your payout account" vColor={G.blue600} onPress={() => navigation.navigate('PayoutAccount')} />
+            <Row
+              k="Paid to"
+              v={staff ? 'The store owner adds the payout account' : 'Add your payout account'}
+              vColor={staff ? undefined : G.blue600}
+              onPress={staff ? undefined : () => navigation.navigate('PayoutAccount')}
+            />
           )}
-          {p?.blocked === 'TWO_STEP_REQUIRED' && p.status !== 'paid' ? (
+          {p?.blocked === 'TWO_STEP_REQUIRED' && p.status !== 'paid' && !staff ? (
             <Row k="When" v={when} vColor={G.blue600} onPress={() => navigation.navigate('TwoStepSetup')} last />
           ) : (
             <Row k="When" v={when} last />
@@ -115,8 +123,14 @@ const DecidedForYou: React.FC<{ c: Case; navigation: any }> = ({ c, navigation }
         <Text style={cs.centerCaption}>This case doesn't affect your seller rating.</Text>
       </ScrollView>
       <FooterBar>
-        <PrimaryButton label="See payouts" onPress={() => navigation.navigate('MainTabs', { screen: 'Payouts' })} />
-        <TextButton label="Back to seller home" onPress={() => goHome(navigation)} />
+        {staff ? (
+          <PrimaryButton label="Back to seller home" onPress={() => goHome(navigation)} />
+        ) : (
+          <>
+            <PrimaryButton label="See payouts" onPress={() => navigation.navigate('MainTabs', { screen: 'Payouts' })} />
+            <TextButton label="Back to seller home" onPress={() => goHome(navigation)} />
+          </>
+        )}
       </FooterBar>
     </GlassScreen>
   );
