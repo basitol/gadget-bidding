@@ -422,7 +422,7 @@ export const getPendingGadgets = async (req: Request, res: Response) => {
 export const approveGadget = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const gadget = await gadgetService.approveGadget(id);
+    const gadget = await gadgetService.approveGadget(id, { reviewerId: req.user!.user_id });
     await audit(req, 'gadget_approve', 'gadget', id, {
       title: (gadget as any).title,
     });
@@ -437,7 +437,7 @@ export const rejectGadget = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const reason = (req.body?.reason as string) || 'Does not meet guidelines';
-    const gadget = await gadgetService.rejectGadget(id, reason);
+    const gadget = await gadgetService.rejectGadget(id, reason, { reviewerId: req.user!.user_id, note: reason });
     await audit(req, 'gadget_reject', 'gadget', id, { reason });
     sendSuccess(res, gadget, 'Gadget rejected');
   } catch (error: any) {
@@ -2008,7 +2008,8 @@ export const getDisputeCase = caseAction(async req => {
 export const postDisputeMessage = caseAction(
   async req => {
     const { postTeamMessage } = await import('../../services/buyer/case.service');
-    return postTeamMessage(req.user!.user_id, req.params.id, String(req.body?.body ?? ''));
+    // { body, to?: 'buyer' | 'seller' | 'both' }: one side only, or both (left out: both, as before).
+    return postTeamMessage(req.user!.user_id, req.params.id, String(req.body?.body ?? ''), req.body?.to);
   },
   'dispute_message',
   'Message sent'

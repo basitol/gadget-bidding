@@ -1,642 +1,363 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Landmark, Search, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
-import { adminApi, sellerPayoutsApi, type SellerPayoutFilter, type SellerPayoutRow } from '@/api';
+import { adminApi, sellerPayoutsApi } from '@/api';
 import { SectionCard } from '@/components/attention';
-import { PageLoadError, usePageStatus } from '@/components/states';
 import { useConfirmDialog } from '@/components/ConfirmDialogProvider';
-import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
-import {
-  Badge,
-  Empty,
-  ErrorAlert,
-  PageHeader,
-  Pagination,
-  Panel,
-  SearchButton,
-  SearchInput,
-  SelectField,
-  Toolbar,
-  statusTone,
-} from '@/components/shared';
+import { Seo } from '@/components/Seo';
+import { secondary } from '@/components/SellerApplicationPanel';
+import { usePagedRows } from '@/components/TablePager';
+import { PageLoadError, StatCardSkeleton } from '@/components/states';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Input } from '@/components/ui/input';
 import { refreshQueues } from '@/hooks/useQueues';
-import { dueLabel, friendlyTime, label, money } from '@/lib/format';
+import { useAccess } from '@/lib/access';
+import { compactMoney, money } from '@/lib/format';
+import { moneyApi, type PayoutRow, type PayoutTab, type PayoutsSummary } from '@/lib/moneyApi';
 import { cn } from '@/lib/utils';
+import { LinkButton, LoadingStatus, PagedRowsState, SegmentedTabs, StatCard, plural, rowPrimary, rowSecondary } from '@/pages/people/shared';
+import { IconTile, MoneyChip, NeedsDecision, minus, num, runWhen, td, th, useLoad, type ChipTone } from './money/shared';
 
 /**
- * Payouts: the 6 pm seller payouts (one transfer per seller for the orders ready by then) and,
- * under "Order escrow", the per-order view for holding or releasing an order before the run.
+ * Payouts & escrow › Payouts. Sellers are paid once a day at 6:00 pm Lagos: one payout per seller for
+ * the orders that were ready by then. While automatic payouts are off (SELLER_PAYOUTS_LIVE), our team
+ * sends each one by hand and marks it paid or failed; "Pay now" is that same step.
  */
 
-type Tab = 'sending' | 'paid' | 'failed' | 'escrow';
-
-const TABS: { key: Tab; label: string }[] = [
-  { key: 'sending', label: 'To send' },
+const TABS: { key: PayoutTab; label: string }[] = [
+  { key: 'due', label: 'Due' },
+  { key: 'held', label: 'Held' },
   { key: 'paid', label: 'Paid' },
-  { key: 'failed', label: "Didn't go through" },
-  { key: 'escrow', label: 'Order escrow' },
+  { key: 'failed', label: 'Failed' },
+  { key: 'refunds', label: 'Refunds' },
 ];
 
-/** Status chips: tint + dark text. */
-const STATUS_CHIP: Record<SellerPayoutRow['status'], { label: string; className: string }> = {
-  sending: { label: 'Sending', className: 'bg-[#F1F5FF] text-[#3E6AF0]' },
-  paid: { label: 'Paid', className: 'bg-[#EEF9F2] text-[#2E9E5E]' },
-  failed: { label: "Didn't go through", className: 'bg-[#FDF0F2] text-[#D9536A]' },
+const DESCRIPTION: Record<PayoutTab, string> = {
+  due: 'Money is released after the buyer confirms delivery, or 48 hours after delivery if they don’t reply.',
+  held: 'Kept out of the 6 pm run: an open case, our team holding it, or the seller has something to fix.',
+  paid: 'Payouts that reached the seller’s bank, newest first.',
+  failed: 'Payouts the bank turned down. Their orders go in the next 6 pm run by themselves.',
+  refunds: 'The buyer got their money back, so the seller isn’t paid for these orders.',
 };
 
-/** "Today, 6:00 pm" / "Tomorrow, 6:00 pm" / "Nov 29, 6:00 pm" */
-function runLabel(iso: string) {
-  const d = dueLabel(iso);
-  const time = new Date(iso)
-    .toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'Africa/Lagos' })
-    .toLowerCase();
-  if (d.text === 'Today' || d.text === 'Tomorrow') return `${d.text}, ${time}`;
-  return friendlyTime(iso).replace(' · ', ', ');
-}
+const EMPTY: Record<PayoutTab, string> = {
+  due: 'Nothing due. Orders show here once the buyer confirms delivery.',
+  held: 'Nothing held back.',
+  paid: 'No payouts paid yet.',
+  failed: 'No payouts failed.',
+  refunds: 'No refunded orders.',
+};
+
+const STATUS: Record<PayoutRow['status'], { text: string; tone: ChipTone }> = {
+  due: { text: 'Due', tone: 'warn' },
+  held: { text: 'Held', tone: 'warn' },
+  paid: { text: 'Paid', tone: 'ok' },
+  failed: { text: 'Failed', tone: 'danger' },
+  refunded: { text: 'Refunded', tone: 'violet' },
+};
 
 export function PayoutsPage() {
-  const [tab, setTab] = useState<Tab>('sending');
-  const [counts, setCounts] = useState<Record<'sending' | 'paid' | 'failed', number> | null>(null);
-  const [meta, setMeta] = useState<{ sending_amount: number; automatic: boolean; next_run_at: string } | null>(null);
-  /** The first load failed: nothing to show yet, so the whole page becomes the error. */
-  const [failure, setFailure] = useState<unknown>(null);
-  const [attempt, setAttempt] = useState(0);
-  usePageStatus(!counts && !failure && tab !== 'escrow' ? 'Loading' : null);
+  const [params] = useSearchParams();
+  const tab = TABS.find(t => t.key === params.get('tab'))?.key ?? 'due';
+  const [refresh, setRefresh] = useState(0);
+  const [search, setSearch] = useState('');
+  const [applied, setApplied] = useState('');
+  const summary = useLoad(() => moneyApi.payoutsSummary(), `summary:${refresh}`);
+  const rows = usePagedRows(page => moneyApi.payouts(tab, page, applied), `${tab}|${applied}`, String(refresh));
+  const reload = () => {
+    setRefresh(n => n + 1);
+    refreshQueues();
+  };
 
-  if (failure && !counts) {
+  if (summary.error && !summary.data) {
     return (
       <div className="pb-16 pt-1">
         <PageLoadError
           area="PAY"
           title="We couldn’t load payouts"
           reassurance="No money has moved — nothing was paid twice."
-          error={failure}
-          onRetry={() => {
-            setFailure(null);
-            setAttempt(a => a + 1);
-          }}
+          error={summary.error}
+          onRetry={summary.retry}
         />
       </div>
     );
   }
 
+  const s = summary.data;
   return (
-    <div className="pb-16">
-      <PageHeader
-        title="Payouts"
-        description="Sellers are paid at 6:00 pm each day: one transfer per seller for the orders that were ready by then. The platform fee is already taken off."
-        path="/payouts"
+    <div className="flex flex-col gap-6 pb-16">
+      <Seo title="Payouts" description="Seller payouts from Gadgets Bidding escrow." path="/payouts" />
+      <h1 className="sr-only">Payouts</h1>
+      {!s ? <LoadingStatus /> : null}
+
+      <Stats s={s} />
+
+      <SegmentedTabs
+        label="Payouts"
+        active={tab}
+        items={TABS.map(t => ({ ...t, to: t.key === 'due' ? '/payouts' : `/payouts?tab=${t.key}`, count: s ? s.counts[t.key] : null }))}
       />
 
-      <div className="mb-6 grid gap-3 md:grid-cols-3">
-        <Stat
-          icon="wallet"
-          label={meta?.automatic ? 'Sending now' : 'To send by hand'}
-          value={meta ? money(meta.sending_amount) : '—'}
-          caption={
-            counts
-              ? `${counts.sending} payout${counts.sending === 1 ? '' : 's'} ${meta?.automatic ? 'with Paystack' : 'waiting for our team'}`
-              : 'Loading…'
-          }
-        />
-        <Stat
-          icon="bell"
-          label="Next run"
-          value={meta ? runLabel(meta.next_run_at) : '—'}
-          caption={meta?.automatic ? 'Paystack sends each payout by itself' : 'Payouts aren’t automatic yet: send each one, then mark it paid'}
-        />
-        <Stat
-          icon="shield"
-          label="Didn't go through"
-          value={counts ? String(counts.failed) : '—'}
-          caption="Their orders go in the next 6 pm payout"
-        />
-      </div>
-
-      <div role="tablist" aria-label="Payouts" className="mb-4 flex flex-wrap gap-2">
-        {TABS.map(t => {
-          const n = t.key !== 'escrow' && counts ? counts[t.key] : null;
-          return (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.key}
-              onClick={() => setTab(t.key)}
-              className={cn(
-                'h-9 rounded-full px-4 text-[14px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-                tab === t.key ? 'bg-ink text-white' : 'bg-white text-slate ring-1 ring-line hover:text-ink'
-              )}
-            >
-              {t.label}
-              {n ? <span className={cn('ml-1.5 tabular-nums', tab === t.key ? 'text-white/70' : 'text-hint')}>{n}</span> : null}
-            </button>
-          );
-        })}
-      </div>
-
-      {tab === 'escrow' ? (
-        <OrderEscrow />
-      ) : (
-        <SellerPayouts
-          key={`${tab}:${attempt}`}
-          status={tab}
-          onMeta={(c, m) => {
-            setCounts(c);
-            setMeta(m);
+      <SectionCard
+        icon={<IconTile icon={Wallet} tint="green" />}
+        title="Payouts"
+        description={DESCRIPTION[tab]}
+          right={tab === 'due' && s ? <PayAllDue s={s} /> : undefined}
+      >
+        <form
+          role="search"
+          className="flex flex-wrap items-center gap-2 border-b border-line px-6 py-3"
+          onSubmit={e => {
+            e.preventDefault();
+            setApplied(search.trim());
           }}
-          onFailure={setFailure}
-        />
-      )}
-    </div>
-  );
-}
-
-function Stat({ icon, label: title, value, caption }: { icon: Icon3dName; label: string; value: string; caption: string }) {
-  return (
-    <div className="gb-elev flex flex-col rounded-[20px] border border-white/80 bg-white p-4">
-      <div className="flex items-center gap-2.5">
-        <span className="grid size-10 place-items-center rounded-[12px] bg-fill">
-          <Icon3d name={icon} size={26} />
-        </span>
-        <span className="text-[14px] font-medium text-slate">{title}</span>
-      </div>
-      <div className="mt-4 text-[26px] font-medium leading-none tracking-[-0.02em] text-ink tabular-nums">{value}</div>
-      <div className="mt-2 text-[13px] text-slate">{caption}</div>
-    </div>
-  );
-}
-
-/* ---------------- Seller payouts (batches) ---------------- */
-
-function SellerPayouts({
-  status,
-  onMeta,
-  onFailure,
-}: {
-  status: SellerPayoutFilter;
-  /** The first load failed (later refreshes that fail keep what's on screen and show a note). */
-  onFailure?: (error: unknown) => void;
-  onMeta: (
-    counts: Record<'sending' | 'paid' | 'failed', number>,
-    meta: { sending_amount: number; automatic: boolean; next_run_at: string }
-  ) => void;
-}) {
-  const [rows, setRows] = useState<SellerPayoutRow[] | null>(null);
-  const [error, setError] = useState('');
-  const [search, setSearch] = useState('');
-  const [applied, setApplied] = useState('');
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const limit = 20;
-  const loaded = useRef(false);
-
-  const load = useCallback(() => {
-    setError('');
-    sellerPayoutsApi
-      .list({ status, search: applied, page, limit })
-      .then(r => {
-        loaded.current = true;
-        setRows(r.data);
-        setTotal(r.pagination.total);
-        setTotalPages(r.pagination.totalPages || 1);
-        onMeta(r.counts, { sending_amount: r.sending_amount, automatic: r.automatic, next_run_at: r.next_run_at });
-      })
-      .catch(err => {
-        if (!loaded.current && onFailure) return onFailure(err);
-        setRows(prev => prev ?? []);
-        setError(err.message || "Couldn't load payouts");
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, applied, page]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const title = status === 'sending' ? 'To send' : status === 'paid' ? 'Paid' : "Didn't go through";
-
-  return (
-    <>
-      <ErrorAlert>{error}</ErrorAlert>
-      <Toolbar>
-        <SearchInput
-          placeholder="PO-…, order GV-…, seller or account name"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter') {
-              setApplied(search);
-              setPage(1);
-            }
-          }}
-        />
-        <SearchButton
-          onClick={() => {
-            setApplied(search);
-            setPage(1);
-          }}
-        />
-        <Button variant="secondary" onClick={load}>
-          Refresh
-        </Button>
-      </Toolbar>
-      <SectionCard icon={<Icon3d name="wallet" size={24} />} title={title} meta={rows ? `${total}` : undefined}>
-        {rows === null ? (
-          <Skeleton className="m-6 h-40" />
-        ) : rows.length === 0 ? (
-          <p className="px-6 py-8 text-[15px] text-slate">
-            {status === 'sending'
-              ? 'Nothing to send. The next payouts are made at 6:00 pm.'
-              : status === 'failed'
-                ? 'No payouts failed.'
-                : 'No payouts yet.'}
-          </p>
-        ) : (
-          <ul className="divide-y divide-line">
-            {rows.map(r => (
-              <PayoutItem
-                key={r.id}
-                p={r}
-                onDone={() => {
-                  load();
-                  refreshQueues();
-                }}
-              />
-            ))}
-          </ul>
-        )}
-        {rows && total > limit ? (
-          <div className="px-6 pb-4">
-            <Pagination page={page} totalPages={totalPages} total={total} limit={limit} onChange={setPage} />
-          </div>
-        ) : null}
+        >
+          <label className="relative min-w-[220px] flex-1 sm:max-w-sm">
+            <span className="sr-only">Search payouts</span>
+            <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate" />
+            <Input
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Order GV-…, PO-…, seller"
+              className="h-10 rounded-[12px] bg-white pl-9 text-[14px] placeholder:text-faint"
+            />
+          </label>
+          <Button type="submit" variant="outline" className={cn(secondary, 'px-4')}>
+            Search
+          </Button>
+        </form>
+        <PagedRowsState state={rows} what="payouts" empty={applied ? `Nothing matches “${applied}”.` : EMPTY[tab]}>
+          {list => <PayoutTable rows={list} onDone={reload} />}
+        </PagedRowsState>
       </SectionCard>
-    </>
+
+      {s ? <PaystackCard s={s} /> : null}
+    </div>
   );
 }
 
-function PayoutItem({ p, onDone }: { p: SellerPayoutRow; onDone: () => void }) {
-  const { prompt } = useConfirmDialog();
-  const [busy, setBusy] = useState<'paid' | 'failed' | null>(null);
-  const chip = STATUS_CHIP[p.status];
-  const account = [p.bank_name, p.account_last4 ? `••••${p.account_last4}` : null].filter(Boolean).join(' ');
-  const cases = p.orders.filter(o => o.open_case).length;
-  const withPaystack = p.status === 'sending' && (p.transfer_state === 'starting' || p.transfer_state === 'sent');
+function Stats({ s }: { s: PayoutsSummary | null }) {
+  if (!s) {
+    return (
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {Array.from({ length: 4 }, (_, i) => (
+          <StatCardSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+  const st = s.stats;
+  const due = [
+    st.due_to_sellers.payouts ? plural(st.due_to_sellers.payouts, 'payout to send', 'payouts to send') : null,
+    st.due_to_sellers.orders ? plural(st.due_to_sellers.orders, 'order for the next run', 'orders for the next run') : null,
+  ].filter(Boolean);
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <StatCard
+        icon="shield"
+        label="Held in escrow"
+        value={compactMoney(st.held_in_escrow.amount)}
+        caption="Waiting for delivery or inspection"
+      />
+      <StatCard icon="wallet" label="Due to sellers" value={money(st.due_to_sellers.amount)} caption={due.length ? due.join(' · ') : 'Nothing due'} />
+      <StatCard icon="tag" label="Paid this week" value={compactMoney(st.paid_this_week.amount)} caption={plural(st.paid_this_week.payouts, 'payout', 'payouts')} />
+      <StatCard
+        icon="bell"
+        label="Refunded this week"
+        value={compactMoney(st.refunded_this_week.amount)}
+        caption={plural(st.refunded_this_week.orders, 'order', 'orders')}
+      />
+    </div>
+  );
+}
 
-  const markPaid = async () => {
+/** Paying every due payout at once isn't something we do today: each one is sent by hand, or by Paystack at 6 pm. */
+function PayAllDue({ s }: { s: PayoutsSummary }) {
+  const n = s.counts.due;
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+      <NeedsDecision>{s.automatic ? 'Paystack sends them at 6:00 pm' : 'Each one goes by hand · Needs a decision'}</NeedsDecision>
+      <Button disabled className="h-10 rounded-[10px] px-4 text-[14px]">
+        Pay all due ({n})
+      </Button>
+    </div>
+  );
+}
+
+function PayoutTable({ rows, onDone }: { rows: PayoutRow[]; onDone: () => void }) {
+  return (
+    <div className="relative overflow-x-auto">
+      <table className="w-full min-w-[860px] border-collapse text-left">
+        <thead>
+          <tr className="border-b border-line">
+            <th scope="col" className={cn(th, 'pl-6')}>Order</th>
+            <th scope="col" className={th}>Seller</th>
+            <th scope="col" className={cn(th, 'text-right')}>Sale</th>
+            <th scope="col" className={cn(th, 'text-right')}>Platform fee</th>
+            <th scope="col" className={cn(th, 'text-right')}>Payout</th>
+            <th scope="col" className={th}>Status</th>
+            <th scope="col" className={cn(th, 'pr-6 text-right')}>
+              <span className="sr-only">Action</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(r => (
+            <Row key={r.key} r={r} onDone={onDone} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Row({ r, onDone }: { r: PayoutRow; onDone: () => void }) {
+  const { can } = useAccess();
+  const manage = can('payouts', 'manage');
+  const { prompt, confirm } = useConfirmDialog();
+  const [busy, setBusy] = useState(false);
+  const chip = STATUS[r.status];
+  const link = r.payout_id ? `/payouts/${r.payout_id}` : r.order_number ? `/orders?search=${encodeURIComponent(r.order_number)}` : null;
+  const orderText = r.order_number ?? r.reference ?? 'Payout';
+
+  const payNow = async () => {
+    const a = r.account;
+    const to = [a?.bank, a?.last4 ? `••••${a.last4}` : null].filter(Boolean).join(' ') || 'their saved account';
     const ref = await prompt('Bank reference', '', {
-      title: `Mark ${p.reference} paid?`,
-      description: `Send ${money(p.amount)} to ${account} (${p.account_name ?? 'no name'}) first. Then enter the bank's reference for that transfer. The seller is told it's paid.`,
+      title: `Mark ${r.reference} paid?`,
+      description: `Send ${money(r.payout)} to ${to}${a?.name ? ` (${a.name})` : ''} from our bank first${
+        r.more_orders ? `. It covers ${r.more_orders + 1} orders` : ''
+      }. Then enter the bank’s reference for that transfer. The seller is told it’s paid.`,
       placeholder: 'e.g. 000013251127180512345678',
       confirmLabel: 'Mark paid',
       required: true,
     });
-    if (!ref?.trim()) return;
-    setBusy('paid');
+    if (!ref?.trim() || !r.payout_id) return;
+    setBusy(true);
     try {
-      await sellerPayoutsApi.markPaid(p.id, ref);
-      toast.success(`${p.reference} marked paid`);
+      await sellerPayoutsApi.markPaid(r.payout_id, ref);
+      toast.success(`${r.reference} marked paid`, { description: 'The seller is told it’s on its way.' });
       onDone();
     } catch (err: any) {
-      toast.error(err.message || "Couldn't mark it paid");
+      toast.error(err.message || 'Couldn’t mark it paid. Try again.');
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  const markFailed = async () => {
-    const reason = await prompt('What happened', '', {
-      title: `Mark ${p.reference} as not gone through?`,
-      description: 'Its orders go back to ready and go out in the next 6 pm payout. The seller is told it didn’t go through.',
-      placeholder: 'e.g. The bank turned the account down',
-      confirmLabel: 'Mark failed',
-      required: true,
-    });
-    if (!reason?.trim()) return;
-    setBusy('failed');
-    try {
-      await sellerPayoutsApi.markFailed(p.id, reason);
-      toast.success(`${p.reference} marked as not gone through`);
-      onDone();
-    } catch (err: any) {
-      toast.error(err.message || "Couldn't mark it failed");
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return (
-    <li className="flex flex-col gap-4 px-6 py-5 md:flex-row md:items-start md:gap-6">
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={cn('rounded-[8px] px-2 py-0.5 text-[13px] font-medium', chip.className)}>{chip.label}</span>
-          <span className="text-[14px] font-medium text-ink tabular-nums">{p.reference}</span>
-          <span className="text-[13px] text-hint">
-            {p.status === 'paid' && p.paid_at ? `Paid ${friendlyTime(p.paid_at)}` : `6 pm run · ${friendlyTime(p.scheduled_for)}`}
-          </span>
-          {cases ? (
-            <span className="rounded-[8px] bg-[#FDF0F2] px-2 py-0.5 text-[13px] font-medium text-[#D9536A]">
-              {cases === 1 ? 'An order has an open case' : `${cases} orders have open cases`}
-            </span>
-          ) : null}
-        </div>
-        <p className="mt-1.5 text-[15px] font-medium text-ink">
-          {p.seller.business_name || p.seller.name} <span className="font-normal text-slate">· {p.seller.code}</span>
-        </p>
-        <dl className="mt-2 grid gap-x-6 gap-y-1 text-[14px] sm:grid-cols-[auto_1fr]">
-          <dt className="text-slate">Pay to</dt>
-          <dd className="text-ink">
-            {account || '—'}
-            {p.account_name ? <span className="text-slate"> · {p.account_name}</span> : null}
-          </dd>
-          {p.seller.email || p.seller.phone ? (
-            <>
-              <dt className="text-slate">Seller</dt>
-              <dd className="text-ink">{[p.seller.email, p.seller.phone].filter(Boolean).join(' · ')}</dd>
-            </>
-          ) : null}
-          {p.status === 'paid' ? (
-            <>
-              <dt className="text-slate">{p.bank_reference ? 'Bank reference' : 'Paystack'}</dt>
-              <dd className="text-ink">
-                {p.bank_reference || p.transfer_code || '—'}
-                {p.marked_by ? <span className="text-slate"> · marked by {p.marked_by.name}</span> : null}
-              </dd>
-            </>
-          ) : null}
-          {p.status === 'failed' ? (
-            <>
-              <dt className="text-slate">Why</dt>
-              <dd className="text-[#D9536A]">
-                {p.failure_reason || '—'}
-                {p.marked_by ? <span className="text-slate"> · marked by {p.marked_by.name}</span> : null}
-              </dd>
-            </>
-          ) : null}
-        </dl>
-        {p.orders.length ? (
-          <ul className="mt-3 flex flex-wrap gap-2" aria-label="Orders in this payout">
-            {p.orders.map(o => (
-              <li
-                key={o.id}
-                className={cn(
-                  'rounded-[8px] px-2 py-1 text-[13px]',
-                  o.open_case ? 'bg-[#FDF0F2] text-[#D9536A]' : 'bg-fill text-ink'
-                )}
-                title={o.title ?? undefined}
-              >
-                <span className="font-medium">{o.order_number}</span> · {money(o.amount)}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-3 text-[13px] text-slate">
-            {p.order_count} order{p.order_count === 1 ? '' : 's'} · back to ready for the next 6 pm payout
-          </p>
-        )}
-      </div>
-
-      <div className="flex shrink-0 flex-col items-start gap-3 md:items-end">
-        <div className="text-right">
-          <div className="text-[26px] font-medium leading-none tracking-[-0.02em] text-ink tabular-nums">{money(p.amount)}</div>
-          <div className="mt-1 text-[13px] text-slate">
-            {p.order_count} order{p.order_count === 1 ? '' : 's'}
-          </div>
-        </div>
-        {p.status === 'sending' ? (
-          withPaystack ? (
-            <p className="max-w-[240px] text-[13px] text-slate md:text-right">
-              Paystack is sending this. It updates by itself when the bank answers.
-            </p>
-          ) : (
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                className="border-[#D9536A] text-[#D9536A] hover:bg-[#FDF0F2] hover:text-[#D9536A]"
-                disabled={!!busy}
-                onClick={markFailed}
-              >
-                {busy === 'failed' ? 'Saving…' : 'Mark failed'}
-              </Button>
-              <Button disabled={!!busy} onClick={markPaid}>
-                {busy === 'paid' ? 'Saving…' : 'Mark paid'}
-              </Button>
-            </div>
-          )
-        ) : null}
-      </div>
-    </li>
-  );
-}
-
-/* ---------------- Order escrow (per order) ---------------- */
-
-const ESCROW_FILTERS = [
-  { value: 'ready', label: 'Ready for the 6 pm run' },
-  { value: 'held', label: 'Held' },
-  { value: 'sending', label: 'In a payout' },
-  { value: 'paid', label: 'Paid out' },
-];
-
-/** Paid, delivered orders by payout state. Hold one to keep it out of the next run. */
-function OrderEscrow() {
-  const { confirm } = useConfirmDialog();
-  const [status, setStatus] = useState('ready');
-  const [search, setSearch] = useState('');
-  const [appliedSearch, setAppliedSearch] = useState('');
-  const [page, setPage] = useState(1);
-  const [limit, setLimit] = useState(20);
-  const [items, setItems] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  const query = useMemo(
-    () => ({
-      payment_status: 'paid',
-      fulfillment_status: 'delivered',
-      payout_status: status,
-      search: appliedSearch,
-      page,
-      limit,
-    }),
-    [status, appliedSearch, page, limit]
-  );
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await adminApi.orders(query);
-      setItems(res.data || []);
-      setTotal(res.pagination?.total || 0);
-      setTotalPages(res.pagination?.totalPages || res.pagination?.total_pages || 1);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [query]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const setPayout = async (order: any, next: 'ready' | 'held') => {
+  const setPayout = async (next: 'held' | 'ready') => {
+    if (!r.order_id) return;
     if (
       next === 'held' &&
       !(await confirm({
-        title: `Hold the payout for ${order.order_number}?`,
-        description: 'It stays out of the 6 pm payouts until you release it.',
+        title: `Hold the payout for ${r.order_number}?`,
+        description: 'It stays out of the 6 pm runs until you release it. The seller isn’t told.',
         confirmLabel: 'Hold payout',
         danger: true,
       }))
     ) {
       return;
     }
-    setBusyId(order.id);
+    setBusy(true);
     try {
-      await adminApi.updateOrder(order.id, { payout_status: next });
-      await load();
-      refreshQueues();
-      toast.success(next === 'held' ? 'Payout held' : 'Released for the next 6 pm payout');
+      await adminApi.updateOrder(r.order_id, { payout_status: next });
+      toast.success(next === 'held' ? 'Payout held' : 'Released for the next 6 pm run');
+      onDone();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to update payout');
+      toast.error(err.message || 'Couldn’t change the payout. Try again.');
     } finally {
-      setBusyId(null);
+      setBusy(false);
     }
   };
 
-  const amount = items.reduce((sum, o) => sum + Number(o.seller_payout || 0), 0);
-
   return (
-    <>
-      <ErrorAlert>{error}</ErrorAlert>
-      <Toolbar>
-        <SelectField
-          value={status}
-          onValueChange={value => {
-            setStatus(value);
-            setPage(1);
-          }}
-          options={ESCROW_FILTERS}
-        />
-        <SearchInput
-          placeholder="Order #, seller, buyer, gadget…"
-          value={search}
-          onChange={event => setSearch(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter') {
-              setAppliedSearch(search);
-              setPage(1);
-            }
-          }}
-        />
-        <SearchButton
-          disabled={loading}
-          onClick={() => {
-            setAppliedSearch(search);
-            setPage(1);
-          }}
-        />
-        <Button variant="secondary" onClick={load} disabled={loading}>
-          Refresh
-        </Button>
-        <span className="ml-auto text-[14px] text-slate">
-          {items.length} shown · <span className="font-medium text-ink tabular-nums">{money(amount)}</span>
-        </span>
-      </Toolbar>
-
-      <Panel>
-        {loading ? (
-          <Empty>Loading orders…</Empty>
-        ) : items.length === 0 ? (
-          <Empty>No orders here.</Empty>
+    <tr className="border-b border-line last:border-0">
+      <td className={cn(td, 'pl-6')}>
+        {link ? (
+          <Link
+            to={link}
+            className="rounded text-[14px] font-medium text-blue-press hover:underline focus-visible:outline-2 focus-visible:outline-blue-brand"
+          >
+            {orderText}
+          </Link>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Order</TableHead>
-                <TableHead>Seller</TableHead>
-                <TableHead>Payout</TableHead>
-                <TableHead>State</TableHead>
-                <TableHead>When</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map(order => (
-                <TableRow key={order.id}>
-                  <TableCell>
-                    <div className="font-medium text-primary">{order.order_number}</div>
-                    <div className="text-sm text-muted-foreground">{order.gadget_title || 'Gadget'}</div>
-                  </TableCell>
-                  <TableCell>
-                    <div>{order.seller?.full_name || '—'}</div>
-                    <div className="text-sm text-muted-foreground">{order.seller?.phone_number}</div>
-                  </TableCell>
-                  <TableCell>
-                    <div className="text-lg font-semibold tabular-nums">{money(order.seller_payout)}</div>
-                    <div className="text-sm text-muted-foreground">
-                      Fee {money(order.platform_fee)} · Total {money(order.total_amount)}
-                    </div>
-                    {order.payout_reference ? (
-                      <div className="mt-1 text-xs text-muted-foreground">{order.payout_reference}</div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      <Badge tone={order.payout_status === 'sending' ? 'info' : statusTone(order.payout_status)}>
-                        {order.payout_status === 'sending' ? 'In a payout' : label(order.payout_status)}
-                      </Badge>
-                      {order.open_dispute ? <Badge tone="danger">Open case</Badge> : <Badge tone="ok">Clear</Badge>}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {order.payout_paid_at ? `Paid ${friendlyTime(order.payout_paid_at)}` : friendlyTime(order.updated_at || order.created_at)}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap justify-end gap-2">
-                      {order.payout_status === 'ready' ? (
-                        <Button size="sm" variant="outline" disabled={busyId === order.id} onClick={() => setPayout(order, 'held')}>
-                          Hold
-                        </Button>
-                      ) : order.payout_status === 'held' ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busyId === order.id || order.open_dispute}
-                          title={order.open_dispute ? 'Close the case first' : undefined}
-                          onClick={() => setPayout(order, 'ready')}
-                        >
-                          Release
-                        </Button>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <span className="text-[14px] font-medium text-ink">{orderText}</span>
         )}
-        <Pagination
-          page={page}
-          totalPages={totalPages}
-          total={total}
-          limit={limit}
-          onChange={setPage}
-          onLimitChange={value => {
-            setLimit(value);
-            setPage(1);
-          }}
-        />
-      </Panel>
-    </>
+        <div className="max-w-[220px] truncate text-[13px] text-slate">
+          {[r.title, r.more_orders ? `+${r.more_orders} more` : null].filter(Boolean).join(' · ') || '—'}
+          {r.reference && r.order_number ? <span className="text-slate"> · {r.reference}</span> : null}
+        </div>
+      </td>
+      <td className={td}>
+        <div className="text-[14px] text-ink">{r.seller?.name ?? '—'}</div>
+        {r.seller ? <div className="text-[13px] text-slate">{r.seller.code}</div> : null}
+      </td>
+      <td className={cn(td, num, 'text-[14px] text-ink')}>{r.sale == null ? '—' : money(r.sale)}</td>
+      <td className={cn(td, num, 'text-[14px] text-slate')}>{r.platform_fee == null ? '—' : minus(money(r.platform_fee))}</td>
+      <td className={cn(td, num, 'text-[15px] font-medium text-ink')}>{money(r.payout)}</td>
+      <td className={td}>
+        <MoneyChip tone={chip.tone}>{chip.text}</MoneyChip>
+        <div className="mt-1 max-w-[260px] text-[13px] text-slate">{r.why}</div>
+      </td>
+      <td className={cn(td, 'pr-6 text-right')}>
+        {r.can_pay_now && manage ? (
+          <Button className={rowPrimary} disabled={busy} onClick={payNow}>
+            {busy ? 'Saving…' : 'Pay now'}
+          </Button>
+        ) : r.can_hold && manage ? (
+          <Button variant="outline" className={rowSecondary} disabled={busy} onClick={() => setPayout('held')}>
+            Hold
+          </Button>
+        ) : r.can_release && manage ? (
+          <Button variant="outline" className={rowSecondary} disabled={busy} onClick={() => setPayout('ready')}>
+            Release
+          </Button>
+        ) : r.payout_id ? (
+          <LinkButton to={`/payouts/${r.payout_id}`} label={`Open payout ${r.reference}`}>
+            Open
+          </LinkButton>
+        ) : null}
+      </td>
+    </tr>
+  );
+}
+
+function PaystackCard({ s }: { s: PayoutsSummary }) {
+  const mode = s.paystack.mode;
+  return (
+    <SectionCard
+      icon={<IconTile icon={Landmark} tint="green" />}
+      title="Paystack transfers"
+      description="Payouts go to each seller’s saved business account."
+      right={
+        <div className="flex flex-wrap justify-end gap-2">
+          <MoneyChip tone={mode === 'live' ? 'ok' : mode === 'test' ? 'info' : 'danger'}>
+            {mode === 'live' ? 'Live mode' : mode === 'test' ? 'Test mode' : 'Not set up'}
+          </MoneyChip>
+          <MoneyChip tone={s.automatic ? 'ok' : 'warn'}>{s.automatic ? 'Automatic' : 'Sent by hand'}</MoneyChip>
+        </div>
+      }
+    >
+      <dl className="grid gap-5 px-6 py-5 sm:grid-cols-3">
+        <div className="min-w-0 sm:border-r sm:border-line sm:pr-5">
+          <dt className="text-[14px] text-slate">Paystack balance</dt>
+          <dd className="mt-2 text-[16px] font-medium text-ink">Not connected yet</dd>
+          <dd className="mt-1 text-[13px] text-slate">We don’t read the balance from Paystack yet</dd>
+        </div>
+        <div className="min-w-0 sm:border-r sm:border-line sm:pr-5">
+          <dt className="text-[14px] text-slate">Next run</dt>
+          <dd className="mt-2 text-[19px] font-medium tracking-[-0.01em] text-ink">{runWhen(s.next_run_at)}</dd>
+          <dd className="mt-1 text-[13px] text-slate">Every day, Lagos time</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-[14px] text-slate">How payouts go</dt>
+          <dd className="mt-2 text-[16px] font-medium text-ink">{s.automatic ? 'Paystack transfer' : 'By hand from our bank'}</dd>
+          <dd className="mt-1 text-[13px] text-slate">
+            {s.automatic ? 'Each payout settles when the bank answers' : 'Send each payout, then mark it paid with the bank reference'}
+          </dd>
+        </div>
+      </dl>
+    </SectionCard>
   );
 }

@@ -173,7 +173,7 @@ function ReportRow({ r, onDone }: { r: ListingReport; onDone: () => void }) {
           <div className="flex gap-2">
             {a ? (
               <Button asChild variant="secondary" size="sm">
-                <Link to={`/auctions?search=${encodeURIComponent(a.title)}`}>Open listing</Link>
+                <Link to={`/auctions/${a.id}`}>Open listing</Link>
               </Button>
             ) : null}
             <Button

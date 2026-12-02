@@ -801,7 +801,7 @@ const LISTING_ORDER: ListingStatus[] = ['live', 'paused', 'scheduled', 'in_revie
 
 /** Where a listing stands, from the gadget and its latest auction run. */
 const listingStatus = (
-  g: { status: string | null },
+  g: { status: string | null; rejectionFinal?: boolean },
   a: { status: string | null; order: unknown } | undefined
 ): ListingStatus => {
   if (a?.status === 'active') return 'live';
@@ -809,7 +809,7 @@ const listingStatus = (
   if (a?.status === 'scheduled') return 'scheduled';
   if (a?.order) return 'sold';
   if (a && (a.status === 'ended' || a.status === 'cancelled')) return 'unsold';
-  if (g.status === 'rejected') return 'changes';
+  if (g.status === 'rejected') return g.rejectionFinal ? 'rejected' : 'changes';
   return 'in_review';
 };
 
@@ -825,6 +825,7 @@ export const sellerListings = async (id: string, p: Page) => {
     select: {
       id: true,
       status: true,
+      rejectionFinal: true,
       auctions: { select: { status: true, order: { select: { id: true } } }, orderBy: { createdAt: 'desc' }, take: 1 },
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -841,6 +842,7 @@ export const sellerListings = async (id: string, p: Page) => {
       title: true,
       images: true,
       status: true,
+      rejectionFinal: true,
       createdAt: true,
       auctions: {
         select: {
@@ -887,6 +889,9 @@ export const sellerListings = async (id: string, p: Page) => {
       case 'changes':
         sub = 'Waiting for the seller';
         break;
+      case 'rejected':
+        sub = 'Can’t be sent again';
+        break;
       default:
         sub = g.status === 'pending' ? `Submitted ${span(now - (g.createdAt?.getTime() ?? now))} ago` : 'Not listed yet';
     }
@@ -901,7 +906,7 @@ export const sellerListings = async (id: string, p: Page) => {
         status,
         status_label: LISTING_LABEL[status],
         sub,
-        path: a ? `/auctions?search=${encodeURIComponent(g.title)}` : `/gadgets?search=${encodeURIComponent(g.title)}`,
+        path: a ? `/auctions/${a.id}` : `/gadgets/${g.id}`,
       },
     ];
   });

@@ -1,5 +1,6 @@
 import { Request, Response, Router } from 'express';
 import * as adminController from '../controllers/admin.controller';
+import * as caseDeskController from '../controllers/caseDesk.controller';
 import { authenticate, adminOnly } from '../middlewares/auth.middleware';
 import { adminMutationRateLimiter } from '../middlewares/security.middleware';
 import * as auditService from '../../services/audit/audit.service';
@@ -88,6 +89,10 @@ router.post('/sellers/:id/kyb/approve', adminController.approveSellerKyb);
 router.post('/sellers/:id/kyb/reject', adminController.rejectSellerKyb);
 
 router.get('/disputes', adminController.getDisputes);
+/** Disputes desk: tabs with counts (before /disputes/:id), the case page's extras, taking a case. */
+router.get('/disputes/queue', caseDeskController.getCaseQueue);
+router.get('/disputes/:id/desk', caseDeskController.getCaseDesk);
+router.post('/disputes/:id/take', caseDeskController.takeCaseForMe);
 router.patch('/disputes/:id', adminController.resolveDispute);
 router.get('/disputes/:id', adminController.getDisputeCase);
 router.post('/disputes/:id/messages', adminController.postDisputeMessage);

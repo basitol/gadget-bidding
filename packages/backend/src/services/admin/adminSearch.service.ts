@@ -97,7 +97,7 @@ export const searchEverything = async (raw: string) => {
       id: g.id,
       title: g.title,
       status: g.status,
-      path: `/gadgets?search=${encodeURIComponent(g.title)}`,
+      path: `/gadgets/${g.id}`,
     })),
   };
 };

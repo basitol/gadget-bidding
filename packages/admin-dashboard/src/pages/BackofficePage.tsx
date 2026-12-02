@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { RefreshCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { adminApi, type InspectionCheck, type OrderInspection } from '@/api';
 import { SectionCard } from '@/components/attention';
-import { Badge, ErrorAlert, PageHeader } from '@/components/shared';
+import { Badge, ErrorAlert } from '@/components/shared';
+import { Seo } from '@/components/Seo';
+import { usePageCrumb } from '@/components/states';
+import { HubNav } from '@/pages/hub/shared';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -109,6 +112,7 @@ const nextMove = (order: any, checks: InspectionCheck[]): Move | null => {
 };
 
 export function BackofficePage() {
+  usePageCrumb('Inspection queue');
   const [ordersByStatus, setOrdersByStatus] = useState<Record<string, any[]>>({});
   const [checks, setChecks] = useState<InspectionCheck[]>([]);
   const [loading, setLoading] = useState(true);
@@ -195,17 +199,18 @@ export function BackofficePage() {
 
   return (
     <div className="pb-16">
-      <PageHeader
-        title="Inspection hub"
-        description="Every item comes through our Computer Village hub. Receive it, check it against the listing, then send it to the buyer or hand it over at pickup."
-        path="/backoffice"
-        actions={
-          <Button variant="secondary" onClick={load} disabled={loading}>
-            <RefreshCcw className="size-4" />
-            Refresh
-          </Button>
-        }
-      />
+      <Seo title="Inspection queue" path="/backoffice/queue" noindex />
+      <HubNav />
+      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="max-w-2xl text-[15px] leading-6 text-slate">
+          Every item comes through our Computer Village hub. Receive it, check it against the listing, then send it to the
+          buyer or hand it over at pickup. Open an order for its full page.
+        </p>
+        <Button variant="secondary" onClick={load} disabled={loading}>
+          <RefreshCcw className="size-4" />
+          Refresh
+        </Button>
+      </div>
 
       <ErrorAlert>{error}</ErrorAlert>
 
@@ -305,7 +310,12 @@ function OrderCard({
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] font-medium text-ink">{order.gadget_title || 'Gadget'}</div>
+          <Link
+            to={`/backoffice/orders/${order.id}`}
+            className="block truncate text-[15px] font-medium text-ink hover:underline focus-visible:outline-2 focus-visible:outline-blue-brand"
+          >
+            {order.gadget_title || 'Gadget'}
+          </Link>
           <div className="truncate text-[13px] text-slate">{order.order_number}</div>
           <div className="text-[13px] text-hint">{friendlyTime(order.updated_at || order.created_at)}</div>
         </div>

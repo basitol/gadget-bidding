@@ -142,6 +142,22 @@ export const notifySellerChangesRequested = (gadgetId: string, reason: string) =
     );
   });
 
+/** Our team turned the listing down for good: it can't be sent again. */
+export const notifySellerListingTurnedDown = (gadgetId: string, reason: string) =>
+  safe('listing turned down', async () => {
+    const g = await prisma.gadget.findUnique({ where: { id: gadgetId }, select: { id: true, sellerId: true, title: true } });
+    if (!g?.sellerId) return;
+    const why = reason.trim().replace(/\s+/g, ' ');
+    await createNotification(
+      g.sellerId,
+      'system',
+      'Listing not accepted',
+      `${g.title} — ${why.charAt(0).toLowerCase() + why.slice(1)}${/[.!?]$/.test(why) ? '' : '.'} It can't be listed again. Contact support if you think this is wrong.`,
+      { kind: 'turned_down', gadgetId: g.id },
+      ['push']
+    );
+  });
+
 /** The listing passed our review and its auction is live (or scheduled). */
 export const notifySellerListingApproved = (gadgetId: string) =>
   safe('listing approved', async () => {
@@ -288,6 +304,7 @@ const CATEGORY: Record<string, Category> = {
   order: 'sales',
   new_bid: 'listings',
   changes: 'listings',
+  turned_down: 'listings',
   approved: 'listings',
   unsold: 'listings',
   payout: 'money',
@@ -334,7 +351,10 @@ export const listSellerNotifications = async (sellerId: string, filter: FeedFilt
       where: { id: { in: ids('new_bid', 'auctionId') }, sellerId },
       select: { id: true, status: true, currentPrice: true, totalBids: true, endTime: true },
     }),
-    prisma.gadget.findMany({ where: { id: { in: ids('changes', 'gadgetId') }, sellerId }, select: { id: true, status: true } }),
+    prisma.gadget.findMany({
+      where: { id: { in: ids('changes', 'gadgetId') }, sellerId },
+      select: { id: true, status: true, rejectionFinal: true },
+    }),
     prisma.dispute.findMany({
       where: { id: { in: ids('case', 'disputeId') }, order: { sellerId } },
       select: {
@@ -380,7 +400,9 @@ export const listSellerNotifications = async (sellerId: string, filter: FeedFilt
         else message = `Ended at ${naira(num(a.currentPrice))} · ${bids} bid${bids === 1 ? '' : 's'}.`;
       }
     } else if (kind === 'changes') {
-      if (gadgets.get(String(data.gadgetId))?.status === 'rejected') {
+      const g = gadgets.get(String(data.gadgetId));
+      // Turned down for good: nothing to fix.
+      if (g?.status === 'rejected' && !g.rejectionFinal) {
         action = { type: 'fix_listing', label: 'Fix listing', primary: true };
       }
     } else if (kind === 'case') {

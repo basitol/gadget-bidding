@@ -224,8 +224,9 @@ export const getSellerListings = async (sellerId: string, tab: ListingTab) => {
       select: { id: true, title: true, images: true, createdAt: true, updatedAt: true, auctionStartingPrice: true },
       orderBy: { updatedAt: 'desc' },
     }),
+    // Sent back to fix (not turned down for good: those can't be sent again).
     prisma.gadget.findMany({
-      where: { sellerId, status: 'rejected' },
+      where: { sellerId, status: 'rejected', rejectionFinal: false },
       select: { id: true, title: true, images: true, rejectionReason: true, updatedAt: true, auctionStartingPrice: true },
       orderBy: { updatedAt: 'desc' },
     }),
@@ -323,7 +324,7 @@ export const getSellerHome = async (sellerId: string) => {
     prisma.notification.count({ where: { userId: sellerId, isRead: false } }),
     loadSellerOrders(sellerId),
     prisma.gadget.findMany({
-      where: { sellerId, status: 'rejected' },
+      where: { sellerId, status: 'rejected', rejectionFinal: false },
       select: { id: true, title: true, rejectionReason: true },
       orderBy: { updatedAt: 'desc' },
       take: 5,

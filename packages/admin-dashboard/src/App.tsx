@@ -62,6 +62,11 @@ const OrdersPage = lazy(() =>
 const BackofficePage = lazy(() =>
   import('./pages/BackofficePage').then(m => ({ default: m.BackofficePage }))
 );
+const HubIndex = lazy(() => import('./pages/hub/CheckInOutPage').then(m => ({ default: m.HubIndex })));
+const HubStockPage = lazy(() => import('./pages/hub/HubStockPage').then(m => ({ default: m.HubStockPage })));
+const RidersPage = lazy(() => import('./pages/hub/RidersPage').then(m => ({ default: m.RidersPage })));
+const HubOrderPage = lazy(() => import('./pages/hub/HubOrderPage').then(m => ({ default: m.HubOrderPage })));
+const DisputeCasePage = lazy(() => import('./pages/DisputeCasePage').then(m => ({ default: m.DisputeCasePage })));
 const PeoplePage = lazy(() =>
   import('./pages/people/PeoplePage').then(m => ({ default: m.PeoplePage }))
 );
@@ -74,6 +79,12 @@ const SellerDetailPage = lazy(() =>
 const AuctionsPage = lazy(() =>
   import('./pages/AuctionsPage').then(m => ({ default: m.AuctionsPage }))
 );
+const AuctionDetailPage = lazy(() =>
+  import('./pages/live-auctions/AuctionDetailPage').then(m => ({ default: m.AuctionDetailPage }))
+);
+const ListingDetailPage = lazy(() =>
+  import('./pages/listing-review/ListingDetailPage').then(m => ({ default: m.ListingDetailPage }))
+);
 const DisputesPage = lazy(() =>
   import('./pages/DisputesPage').then(m => ({ default: m.DisputesPage }))
 );
@@ -82,6 +93,27 @@ const PaymentsPage = lazy(() =>
 );
 const PayoutsPage = lazy(() =>
   import('./pages/PayoutsPage').then(m => ({ default: m.PayoutsPage }))
+);
+const PayoutDetailPage = lazy(() =>
+  import('./pages/money/PayoutDetailPage').then(m => ({ default: m.PayoutDetailPage }))
+);
+const PayoutRunsPage = lazy(() =>
+  import('./pages/money/RunsPage').then(m => ({ default: m.RunsPage }))
+);
+const RefundsPage = lazy(() =>
+  import('./pages/money/RefundsPage').then(m => ({ default: m.RefundsPage }))
+);
+const RefundDetailPage = lazy(() =>
+  import('./pages/money/RefundDetailPage').then(m => ({ default: m.RefundDetailPage }))
+);
+const EscrowLedgerPage = lazy(() =>
+  import('./pages/money/LedgerPage').then(m => ({ default: m.LedgerPage }))
+);
+const ReconciliationPage = lazy(() =>
+  import('./pages/money/ReconciliationPage').then(m => ({ default: m.ReconciliationPage }))
+);
+const PaymentSettingsPage = lazy(() =>
+  import('./pages/money/PaymentSettingsPage').then(m => ({ default: m.PaymentSettingsPage }))
 );
 const AuditPage = lazy(() =>
   import('./pages/AuditPage').then(m => ({ default: m.AuditPage }))
@@ -192,12 +224,26 @@ export function App() {
             {/* Queues: each needs its area in the person's role (Settings › Roles & permissions). */}
             <Route path="/sellers/applications" element={<Guard area="seller_kyb"><SellerApplicationsPage /></Guard>} />
             <Route path="/gadgets" element={<Guard area="listings"><GadgetsPage /></Guard>} />
+            <Route path="/gadgets/:id" element={<Guard area="listings"><ListingDetailPage /></Guard>} />
             <Route path="/reports" element={<Guard area="listings"><ReportsPage /></Guard>} />
-            <Route path="/backoffice" element={<Guard area="inspections"><BackofficePage /></Guard>} />
+            <Route path="/backoffice" element={<Guard area="inspections"><HubIndex /></Guard>} />
+            <Route path="/backoffice/stock" element={<Guard area="inspections"><HubStockPage /></Guard>} />
+            <Route path="/backoffice/riders" element={<Guard area="inspections"><RidersPage /></Guard>} />
+            <Route path="/backoffice/queue" element={<Guard area="inspections"><BackofficePage /></Guard>} />
+            <Route path="/backoffice/orders/:id" element={<Guard area="inspections"><HubOrderPage /></Guard>} />
             <Route path="/disputes" element={<Guard area="disputes"><DisputesPage /></Guard>} />
+            <Route path="/disputes/:id" element={<Guard area="disputes"><DisputeCasePage /></Guard>} />
             <Route path="/support" element={<Guard area="disputes"><SupportPage /></Guard>} />
             <Route path="/auctions" element={<Guard area="auctions"><AuctionsPage /></Guard>} />
+            <Route path="/auctions/:id" element={<Guard area="auctions"><AuctionDetailPage /></Guard>} />
             <Route path="/payouts" element={<Guard area="payouts"><PayoutsPage /></Guard>} />
+            <Route path="/payouts/:id" element={<Guard area="payouts"><PayoutDetailPage /></Guard>} />
+            <Route path="/payout-runs" element={<Guard area="payouts"><PayoutRunsPage /></Guard>} />
+            <Route path="/refunds" element={<Guard area="refunds"><RefundsPage /></Guard>} />
+            <Route path="/refunds/:key" element={<Guard area="refunds"><RefundDetailPage /></Guard>} />
+            <Route path="/escrow-ledger" element={<Guard area="payouts"><EscrowLedgerPage /></Guard>} />
+            <Route path="/reconciliation" element={<Guard area="payouts"><ReconciliationPage /></Guard>} />
+            <Route path="/payment-settings" element={<Guard area="payouts"><PaymentSettingsPage /></Guard>} />
             <Route path="/payments" element={<Guard area="payouts"><PaymentsPage /></Guard>} />
             <Route path="/orders" element={<Guard area={['payouts', 'inspections']}><OrdersPage /></Guard>} />
 

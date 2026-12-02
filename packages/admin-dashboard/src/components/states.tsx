@@ -117,7 +117,7 @@ export function OfflineBanner({ onBack }: { onBack: () => void }) {
 /* ---------------- Error ---------------- */
 
 /** Short area codes for references: GB-PAY-504. */
-export type ErrorArea = 'OVW' | 'PAY' | 'USR' | 'KYB' | 'ORD' | 'LST' | 'TEAM';
+export type ErrorArea = 'OVW' | 'PAY' | 'USR' | 'KYB' | 'ORD' | 'LST' | 'TEAM' | 'AUC';
 
 /**
  * A page whose data didn't load. Says what didn't load and what that means, gives a reference
