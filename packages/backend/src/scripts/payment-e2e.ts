@@ -2393,6 +2393,109 @@ const testAdminAuctionActions = async () => {
   assert(after - before === 3600_000, 'Add 1 hour did not add exactly an hour');
 };
 
+/** Auto-bids answer a rival bid one step above it, up to the maximum, and stop there. */
+const testAutoBids = async () => {
+  const autoBids = await import('../services/buyer/autobid.service');
+  const { auctionId } = await createLiveAuction(1991);
+  const proxy = await createUser('bidder', 19951, 5000);
+  const rival = await createUser('bidder', 19952, 5000);
+
+  // Setting it on an auction nobody has bid on opens at the first step (10,500).
+  await autoBids.setAutoBid(proxy.id, auctionId, 12000);
+  const opened = await prisma.bid.findFirstOrThrow({ where: { auctionId, isWinning: true } });
+  assert(opened.bidderId === proxy.id && toNumber(opened.amount) === 10500, `Auto-bid opened at ${toNumber(opened.amount)}`);
+  await biddingService.placeBid(rival.id, { auction_id: auctionId, amount: 11000 });
+  await autoBids.resolveAutoBids(auctionId); // what the bid route does after every bid
+  const leading = await prisma.bid.findFirstOrThrow({ where: { auctionId, isWinning: true } });
+  assert(leading.bidderId === proxy.id && toNumber(leading.amount) === 11500, `Auto-bid answered with ${toNumber(leading.amount)} by ${leading.bidderId === proxy.id ? 'the proxy' : 'the rival'}`);
+
+  // Above the maximum: the auto-bid can't answer and the rival leads.
+  await biddingService.placeBid(rival.id, { auction_id: auctionId, amount: 12500 });
+  await autoBids.resolveAutoBids(auctionId);
+  const after = await prisma.bid.findFirstOrThrow({ where: { auctionId, isWinning: true } });
+  assert(after.bidderId === rival.id && toNumber(after.amount) === 12500, 'A rival bid above the auto-bid maximum did not lead');
+  const proxyBids = await prisma.bid.findMany({ where: { auctionId, bidderId: proxy.id } });
+  assert(proxyBids.every(b => toNumber(b.amount) <= 12000), 'An auto-bid went above its maximum');
+  const holds = await prisma.bidHold.count({ where: { bid: { auctionId, bidderId: proxy.id }, status: 'held' } });
+  assert(holds === 1, `The auto-bidder holds ${holds} commitments on one auction (expected 1)`);
+};
+
+/** A failed hub check paid by card: the refund goes back to the card through Paystack, once. */
+const testHubRefundToCard = async () => {
+  const seller = await createPayableSeller(19961);
+  const order = await createReadyOrder(seller, 19971, 30000, 'pending');
+  await prisma.order.update({
+    where: { id: order.id },
+    data: {
+      fulfillmentStatus: 'received_by_backoffice',
+      buyerConfirmedAt: null,
+      inspection: { checks: [], total: 7, passed: 5, at: new Date().toISOString() },
+    },
+  });
+  const reference = `HUB-E2E-${Date.now()}`;
+  await prisma.paymentTransaction.create({
+    data: { userId: order.buyerId, paymentGateway: 'paystack', gatewayReference: reference, amount: 35000, status: 'success', metadata: { purpose: 'order_payment', order_id: order.id } },
+  });
+  const hub = await import('../services/seller/hub.service');
+  const before = stubbedRefunds.length;
+  const walletBefore = await walletBalance(order.buyerId);
+  await hub.chooseAfterFailedCheck(seller.id, order.id, { choice: 'collect' });
+  await hub.chooseAfterFailedCheck(seller.id, order.id, { choice: 'collect' });
+  assert(stubbedRefunds.length === before + 1 && stubbedRefunds[before] === reference, 'Hub refund to card was not started exactly once');
+  const row = await orderRow(order.id);
+  assert(row.paymentStatus === 'refunded' && row.payoutStatus === 'held', `Hub refund left ${row.paymentStatus}/${row.payoutStatus}`);
+  assert((await walletBalance(order.buyerId)) === walletBefore, 'A card payer’s hub refund went to the wallet');
+};
+
+/** transfer.reversed after transfer.success: the payout fails, its orders go back, the next run pays once. */
+const testPayoutReversedAfterSuccess = () =>
+  withPayoutsLive(true, async () => {
+    const now = futureRun();
+    const seller = await createPayableSeller(19981);
+    const order = await createReadyOrder(seller, 19991, 40000);
+    const only = { sellerIds: [seller.id] };
+    await payoutsService.runDuePayouts(now, only);
+    const [batch] = await batchesOf(seller.id);
+    const sending = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: batch.id } });
+    const event = { reference: batch.reference.toLowerCase(), amount: 4000000, transfer_code: sending.transferCode, status: 'success' };
+    await postPaystackWebhook('transfer.success', event);
+    assert((await orderRow(order.id)).payoutStatus === 'paid', 'transfer.success did not pay the order');
+
+    await postPaystackWebhook('transfer.reversed', { ...event, status: 'reversed', gateway_response: 'Account closed' });
+    const reversed = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: batch.id } });
+    assert(reversed.status === 'failed' && !reversed.paidAt, `Reversed payout is ${reversed.status}`);
+    const back = await orderRow(order.id);
+    assert(back.payoutStatus === 'ready' && !back.payoutBatchId, `Reversed payout left the order ${back.payoutStatus}`);
+
+    const nextDay = new Date(now.getTime() + 24 * 3600_000);
+    await payoutsService.runDuePayouts(nextDay, only);
+    await payoutsService.runDuePayouts(nextDay, only);
+    const batches = await batchesOf(seller.id);
+    assert(batches.length === 2, `After a reversal the next run made ${batches.length - 1} new payout(s), expected 1`);
+    await assertWalletUntouched(seller);
+  });
+
+/** A saved-card payment of a total with kobo charges Paystack whole kobo. */
+const testSavedCardChargesWholeKobo = async () => {
+  const fixture = await createOrderFixture(1993, { buyerBalance: 1000, totalAmount: 53600.55 });
+  const card = await prisma.savedCard.create({
+    data: {
+      userId: fixture.buyer.id,
+      authorizationCode: 'AUTH_e2e_kobo',
+      signature: 'SIG_e2e_kobo',
+      email: 'kobo-card@example.com',
+      brand: 'visa',
+      last4: '4081',
+      expMonth: '12',
+      expYear: '2030',
+    },
+  });
+  const res = await apiPost(`/me/orders/${fixture.orderId}/pay-with-card`, fixture.buyer, { key: newKey(), body: { card_id: card.id } });
+  assert(res.status === 200, `Saved-card payment failed: ${res.status} ${res.text}`);
+  const charge = paystackCalls.filter(c => c.path === '/transaction/charge_authorization' && c.body.metadata?.order_id === fixture.orderId);
+  assert(charge.length === 1 && charge[0].body.amount === 5360055, `Saved-card charge was ${charge[0]?.body.amount} kobo, expected 5360055`);
+};
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -2426,6 +2529,10 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Admin cancel with bids: second admin approves, holds released, strike applied', testAdminCancelWithBids],
   ['Cases: 48-hour window after delivery; refund after payout becomes one seller charge', testCaseWindowAndClawback],
   ['Admin pause, resume, add 1 hour and end now: locked, second admin with bids', testAdminAuctionActions],
+  ['Auto-bids answer one step above, up to the maximum', testAutoBids],
+  ['Failed hub check paid by card: refunded to the card once', testHubRefundToCard],
+  ['Payout reversed after success: orders go back, next run pays once', testPayoutReversedAfterSuccess],
+  ['Saved-card payment charges whole kobo', testSavedCardChargesWholeKobo],
 ];
 
 const run = async () => {
