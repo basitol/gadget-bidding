@@ -135,7 +135,7 @@ Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone 
 | Paystack (cards, bank transfer, USSD, transfers, refunds, bank resolve) | `services/payment/paystack.service.ts`, `api/controllers/webhook.controller.ts` |
 | Monnify (wallet funding; secondary) | `services/payment/monnify.service.ts` |
 | Cloudinary (images, private docs) | `services/media/cloudinary.service.ts`, `services/seller/privateFiles.service.ts` (local disk fallback) |
-| Resend (email) | `services/notification/email.service.ts` |
+| Resend (email) | `services/notification/email.service.ts` (sending) + `services/notification/emails/` (one layout, every template; `alerts.ts` picks the email for an in-app alert; previews: `pnpm --filter @gadget-bidding/backend email:preview`). Email buttons go to `GET /open/<path>` and bid alerts unsubscribe at `/email/unsubscribe` (`api/controllers/emailLinks.controller.ts`). |
 | Termii (SMS) | `services/notification/sms.service.ts` |
 | Expo push (no FCM direct) | `services/notification/push.service.ts` |
 | Device lookup (off by default) | `services/gadget/deviceLookup.service.ts` |

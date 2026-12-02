@@ -53,7 +53,7 @@ export const startStaffJoin = async (rawEmail: string) => {
   }
   if (invite.userId) throw new StaffError("You've already set up your sign-in. Log in with this email instead.");
   if (invite.seller.storeClosedAt) throw new StaffError('This store is closed, so it can’t add staff.');
-  return { ...(await issueSignupCode(email)), full_name: invite.fullName };
+  return { ...(await issueSignupCode(email, { purpose: 'staff_join' })), full_name: invite.fullName };
 };
 
 /** Step 3 (after the code): choose a password. Makes the staff account and signs them in. */

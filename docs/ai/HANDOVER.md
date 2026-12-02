@@ -2,7 +2,7 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-02 (launch)_
+_Last updated: 2026-12-02 (launch; designed emails on `feat/email-templates`)_
 
 ## Launch status (2026-12-02, owner: "go live and fix all the bugs")
 
@@ -13,6 +13,15 @@ _Last updated: 2026-12-02 (launch)_
 - **Merging #13:** nothing blocks it. Render `FRONTEND_URL` is already `https://admin.gadgetsbidding.com` (checked 2026-12-02: the live API answers that origin with credentials). Keep-awake starts once it's on `main`.
 - **Owner steps left:** `docs/go-live.md` (Paystack live keys + refund/dispute webhooks, email sender, app store builds, live smoke test). `SELLER_PAYOUTS_LIVE` stays off until a live transfer is tested (owner sets it).
 - Open items: `docs/ai/BUGS.md` › Open (no dispose action after 30 days, fraud bid ceiling, a few copy leftovers, lost-chargeback outcomes are automatic now).
+
+## Just finished: designed emails (2026-12-02, branch `feat/email-templates` on top of `feat/buyer-app-revamp` `34142dd`)
+
+- All 33 emails on the owner's email board plus 16 older ones now share one layout: `services/notification/emails/` (`layout.ts`, `buyer.ts`, `seller.ts`, `admin.ts`, `alerts.ts` picks the email for an in-app alert, `generic.ts` for the rest). See DECISIONS › Emails for the rules and the copy changes. Previews: `pnpm --filter @gadget-bidding/backend email:preview` → `packages/backend/email-previews/index.html` (git-ignored; brand images embedded).
+- Wired: codes (sign-up buyer/seller/staff, sign-in, "Confirm it's you", new email), password reset (buyer + admin), account exists, outbid, 1 hour left (not winning only), you won, second chance, pay reminders (12 h, 2 h), receipt (card/transfer/USSD and now wallet payments too), on the way, delivered → confirm, case refund decided, refund sent (case, hub check, card refund on cancel), bidding paused (3rd miss), you're back / suspended (admin), seller sold, payout sent/bounced, KYB approved / needs info / rejected, listing live and listing fixes (both now emailed), case opened (seller), didn't pass inspection, admin invite, role changed, 2-step reset, access suspended, store closed/reopened, staff invite, payout statement, contact changed.
+- Not wired (templates only): daily bids summary, new sign-in (buyer and admin), payout run approval. BUGS › Open.
+- New routes: `GET /open/<path>` (email buttons → app), `GET|POST /email/unsubscribe` (bid alerts). New optional env `EMAIL_REPLY_TO`.
+- **Owner steps:** deploy the landing site so `https://www.gadgetsbidding.com/email/logo@2x.png` exists (until then emails show the alt text "Gadgets Bidding"); set `EMAIL_REPLY_TO` on Render to a monitored inbox.
+- Checked: `pnpm -r type-check`, backend lint, backend jest (new: `emails.test.ts` renders all 49, `alerts.test.ts`, `emailLinks.controller.test.ts`); previews opened in the browser pane. Not checked: a real send through Resend, rendering in Gmail/Outlook/Apple Mail, the routes on a running server.
 
 ## Where things are
 

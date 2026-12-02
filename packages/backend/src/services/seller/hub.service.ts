@@ -834,7 +834,7 @@ export const chooseAfterFailedCheck = async (
       destination === 'card'
         ? `${o.auction?.gadget?.title ?? 'Your item'} didn't pass our hub check, so we didn't send it. ${naira(amount)} is going back to your card; banks usually take 3–5 working days.`
         : `${o.auction?.gadget?.title ?? 'Your item'} didn't pass our hub check, so we didn't send it. ${naira(amount)} is back in your wallet.`,
-      { orderId: o.id, kind: 'hub_refund' },
+      { orderId: o.id, kind: 'hub_refund', amount, destination, reference },
       ['push']
     ).catch(err => logger.error('Hub refund buyer alert failed:', err));
   }

@@ -3,7 +3,8 @@ import config from '../../config';
 import logger from '../../utils/logger';
 import { generateOTP, getOTPExpiry, isOTPExpired } from '../../utils/otp';
 import { sendOTPSMS } from '../notification/sms.service';
-import { sendOTPEmail, sendEmail } from '../notification/email.service';
+import { sendOTPEmail, sendRendered } from '../notification/email.service';
+import { contactChangedEmail } from '../notification/emails/buyer';
 import { recordAuditEventSafe } from '../audit/audit.service';
 import * as notificationService from '../notification/notification.service';
 import { checkRowCode } from '../auth/codeAttempts';
@@ -36,7 +37,7 @@ const mask = (kind: Kind, v: string) => {
 };
 
 const send = (kind: Kind, to: string, code: string) => {
-  const p = kind === 'email' ? sendOTPEmail(to, code) : sendOTPSMS(to, code);
+  const p = kind === 'email' ? sendOTPEmail(to, code, 'new_email') : sendOTPSMS(to, code);
   Promise.resolve(p).catch(err => logger.error(`Failed to send ${kind} change code:`, err));
   if (config.nodeEnv === 'development') logger.info(`[DEV] ${kind} change code for ${to}: ${code}`);
 };
@@ -144,10 +145,6 @@ export const finishContactChange = async (userId: string, verificationId: string
     .catch(() => {});
   // Heads-up to the old address, so a stolen session can't quietly take over the account.
   if (before?.email && before.email.toLowerCase() !== (kind === 'email' ? value : '')) {
-    sendEmail({
-      to: before.email,
-      subject: kind === 'email' ? 'Your Gadgets Bidding email was changed' : 'Your Gadgets Bidding phone number was changed',
-      html: `<p>The ${kind === 'email' ? 'email' : 'phone number'} on your Gadgets Bidding account was just changed.</p><p>If this was you, there's nothing to do. If it wasn't, reply to this email or contact support in the app straight away.</p>`,
-    }).catch(() => {});
+    sendRendered(before.email, contactChangedEmail({ kind })).catch(() => {});
   }
 };

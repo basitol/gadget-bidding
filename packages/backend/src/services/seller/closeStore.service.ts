@@ -4,7 +4,8 @@ import { Prisma } from '../../generated/prisma';
 import { comparePassword } from '../../utils/password';
 import logger from '../../utils/logger';
 import { caseLabel } from '../buyer/case.service';
-import { sendEmail } from '../notification/email.service';
+import { sendRendered } from '../notification/email.service';
+import { storeClosedEmail, storeReopenedEmail } from '../notification/emails/seller';
 import { recordAuditEventSafe } from '../audit/audit.service';
 
 /**
@@ -144,17 +145,6 @@ export const getCloseChecklist = async (sellerId: string) => {
   };
 };
 
-const page = (title: string, body: string[]) => `
-  <div style="background:#F6F7FA;padding:32px 0;">
-    <div style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;max-width:680px;margin:0 auto;background:#FFFFFF;border-radius:18px;padding:32px;">
-      <div style="font-size:17px;font-weight:600;color:#1C1F2A;margin-bottom:24px;">Gadgets Bidding</div>
-      <h1 style="font-size:22px;font-weight:600;color:#1C1F2A;margin:0 0 12px;">${title}</h1>
-      ${body.map(p => `<p style="color:#5C6273;font-size:15px;line-height:1.6;margin:0 0 12px;">${p}</p>`).join('')}
-      <p style="color:#7C8293;font-size:12px;line-height:1.6;margin:28px 0 0;border-top:1px solid #EDEFF4;padding-top:16px;">
-        You're getting this because of a change to your seller account. We'll never ask for your password or PIN by email.
-      </p>
-    </div>
-  </div>`;
 
 /** Close the store: the password confirms it's them; refused while anything is still in progress. */
 export const closeStore = async (sellerId: string, password: string, req?: Request) => {
@@ -216,15 +206,7 @@ export const closeStore = async (sellerId: string, password: string, req?: Reque
   logger.info(`Seller ${sellerId} closed their store`);
 
   if (user.email) {
-    void sendEmail({
-      to: user.email,
-      subject: 'Your store is closed',
-      html: page('Your store is closed', [
-        'Your listings have stopped and you can no longer log in to sell.',
-        'Money you’re owed is still paid to your payout account at the 6 pm payout.',
-        'Want to sell again? Reply to this email or contact us and we’ll reopen it.',
-      ]),
-    }).catch(err => logger.error('Store closed email failed:', err));
+    void sendRendered(user.email, storeClosedEmail()).catch(err => logger.error('Store closed email failed:', err));
   }
   return { closed_at: now.toISOString() };
 };
@@ -251,14 +233,7 @@ export const reopenStore = async (sellerId: string, req?: Request) => {
     changes: { store_closed_at: user.storeClosedAt.toISOString() },
   });
   if (user.email) {
-    void sendEmail({
-      to: user.email,
-      subject: 'Your store is open again',
-      html: page('Your store is open again', [
-        'You can log in to the seller app and list gadgets again.',
-        'Listings that were waiting for our check when you closed are under Needs changes. Send them again to list them.',
-      ]),
-    }).catch(err => logger.error('Store reopened email failed:', err));
+    void sendRendered(user.email, storeReopenedEmail()).catch(err => logger.error('Store reopened email failed:', err));
   }
   return { closed_at: null };
 };

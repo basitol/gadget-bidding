@@ -213,30 +213,27 @@ export const updatePreferences = async (
   return next;
 };
 
-const escapeHtml = (v: string) =>
-  v.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] as string);
-
-/** Plain alert email (design guide: one heading, no glass; footer says why they got it). */
-const sendAlertEmail = async (userId: string, title: string, message: string) => {
+/**
+ * The alert's email: its designed template when it has one (outbid, won, receipt, payout…), else its
+ * title and message in the same layout. Some alerts send no email (emails/alerts.ts says which).
+ */
+const sendAlertEmail = async (
+  userId: string,
+  role: string | undefined,
+  type: string,
+  title: string,
+  message: string,
+  data: Record<string, any> | undefined
+) => {
   const rows = await query('SELECT email FROM users WHERE id = $1 AND deleted_at IS NULL', [userId]);
   const to = rows[0]?.email;
   if (!to) return;
-  const { sendEmail } = await import('./email.service');
-  await sendEmail({
-    to,
-    subject: title,
-    html: `
-      <div style="background:#F6F7FA;padding:32px 0;">
-        <div style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;max-width:680px;margin:0 auto;background:#FFFFFF;border-radius:18px;padding:32px;">
-          <div style="font-size:17px;font-weight:600;color:#1C1F2A;margin-bottom:24px;">Gadgets Bidding</div>
-          <h1 style="font-size:22px;font-weight:600;color:#1C1F2A;margin:0 0 12px;">${escapeHtml(title)}</h1>
-          <p style="color:#5C6273;font-size:15px;line-height:1.6;margin:0;">${escapeHtml(message)}</p>
-          <p style="color:#7C8293;font-size:12px;line-height:1.6;margin:28px 0 0;border-top:1px solid #EDEFF4;padding-top:16px;">
-            You're getting this because email alerts are on. Turn them off in the app under Profile › Notifications. We'll never ask for your password or PIN by email.
-          </p>
-        </div>
-      </div>`,
-  });
+  const [{ buildAlertEmail }, { sendRendered }] = await Promise.all([
+    import('./emails/alerts'),
+    import('./email.service'),
+  ]);
+  const email = await buildAlertEmail({ userId, role, type, title, message, data: data ?? {} });
+  if (email) await sendRendered(to, email);
 };
 
 /**
@@ -313,7 +310,9 @@ export const createNotification = async (
 
         case 'email':
           if (switchedOff || !prefs.channels.email) break;
-          void sendAlertEmail(userId, title, message).catch(e => logger.error('Failed to send email notification:', e));
+          void sendAlertEmail(userId, role, type, title, message, data).catch(e =>
+            logger.error('Failed to send email notification:', e)
+          );
           break;
       }
     } catch (error) {

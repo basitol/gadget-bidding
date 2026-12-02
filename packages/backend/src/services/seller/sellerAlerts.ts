@@ -141,7 +141,8 @@ export const notifySellerChangesRequested = (gadgetId: string, reason: string) =
       'Changes requested on your listing',
       `${g.title} — ${why.charAt(0).toLowerCase() + why.slice(1)}${/[.!?]$/.test(why) ? '' : '.'} Fix it to go live.`,
       { kind: 'changes', gadgetId: g.id },
-      ['push']
+      // Email too: "Two quick fixes needed" (emails/seller.ts).
+      ['push', 'email']
     );
   });
 
@@ -182,7 +183,8 @@ export const notifySellerListingApproved = (gadgetId: string) =>
       'Listing approved',
       later ? `${g.title} goes live at ${lagosWhen(a!.startTime)}.` : `${g.title} is now live.`,
       { kind: 'approved', gadgetId: g.id, auctionId: a?.id },
-      ['push']
+      // Email too: "Your listing is live" (emails/seller.ts).
+      ['push', 'email']
     );
   });
 

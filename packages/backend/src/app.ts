@@ -59,6 +59,7 @@ import storeRoutes from './api/routes/store.routes';
 import caseRoutes from './api/routes/case.routes';
 import { publicRouter as appConfigRoutes } from './api/routes/appConfig.routes';
 import * as walletController from './api/controllers/wallet.controller';
+import * as emailLinks from './api/controllers/emailLinks.controller';
 
 const app: Application = express();
 
@@ -205,6 +206,12 @@ app.get(`/api/${config.apiVersion}`, (req: Request, res: Response) => {
 
 // Payment redirect fallback route for browser Paystack callbacks
 app.get('/wallet/verify', walletController.handlePaymentCallback);
+
+// Email links: buttons open the app through /open/<path> (mail apps drop gadgetbid:// links),
+// and "Unsubscribe from bid alerts" (GET asks, POST does it; POST is also mail apps' one-click).
+app.get(/^\/open(?:\/(.*))?$/, emailLinks.openInApp);
+app.get('/email/unsubscribe', emailLinks.unsubscribePage);
+app.post('/email/unsubscribe', emailLinks.unsubscribe);
 
 // Local gadget image uploads (dev / without Cloudinary)
 app.use(
