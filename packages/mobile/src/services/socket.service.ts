@@ -315,6 +315,11 @@ class SocketService {
       this.emit('support:message', data);
     });
 
+    // A new alert (the seller's own, or for store staff their store's sales, orders, hub and listings)
+    this.socket.on('notification', (data: unknown) => {
+      this.emit('notification', data);
+    });
+
     // Generic error
     this.socket.on('error', (data: { message: string }) => {
       // A gone auction is expected (old or bad link); the screen already shows "We can't find that auction".

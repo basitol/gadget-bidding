@@ -55,6 +55,8 @@ export interface RelistView {
   image: string | null;
   ended_at: string | null;
   ended_by_seller: boolean;
+  /** "Ended by you", "Ended by Ngozi"; null when nobody at the store ended it (missing on older servers). */
+  ended_by_label?: string | null;
   end_reason: string | null;
   bids: number;
   watched: number;

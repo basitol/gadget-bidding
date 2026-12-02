@@ -5,6 +5,7 @@ import { handleValidationErrors } from '../middlewares/validation.middleware';
 import { notificationMutationRateLimiter } from '../middlewares/security.middleware';
 import { sendError, sendSuccess } from '../../utils/response';
 import * as store from '../../services/seller/store.service';
+import { StaffActivityError, staffActivity } from '../../services/seller/staffActivity.service';
 
 /**
  * The seller app's Store tab. Mounted at /api/v1/seller/store.
@@ -19,6 +20,7 @@ import * as store from '../../services/seller/store.service';
  *                          — emails them an invite to set up their staff sign-in (and texts the hub code)
  *   POST   /staff/:id/invite  send the invite email again (once a minute)
  *   DELETE /staff/:id     their sign-in and hub code stop working
+ *   GET    /staff/:id/activity  what they did for the store lately (owner only, like all of /staff)
  *   GET    /insights      views, bids, items sold, earnings (30 days, all time) + per listing
  * Documents use /seller/application (GET, POST /documents/:kind); alerts use /notifications/preferences.
  */
@@ -31,7 +33,12 @@ const run =
     try {
       sendSuccess(res, await fn(req), message);
     } catch (error: any) {
-      const status = error instanceof store.StoreError ? error.status : error?.message === 'Store not found' ? 404 : 400;
+      const status =
+        error instanceof store.StoreError || error instanceof StaffActivityError
+          ? error.status
+          : error?.message === 'Store not found'
+            ? 404
+            : 400;
       sendError(res, error?.message || 'That didn’t work. Try again.', status);
     }
   };
@@ -104,6 +111,13 @@ router.delete(
   [param('id').isUUID()],
   handleValidationErrors,
   run(req => store.removeStaff(uid(req), req.params.id as string), 'Removed')
+);
+
+router.get(
+  '/staff/:id/activity',
+  [param('id').isUUID()],
+  handleValidationErrors,
+  run(req => staffActivity(uid(req), req.params.id as string))
 );
 
 router.get('/insights', run(req => store.insights(uid(req))));

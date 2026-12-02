@@ -13,7 +13,7 @@ import { sellerTabsService, SellerHome, SellerTodo, byWhen, hoursLeft, timeLeftL
 import { listingPauseService, type ListingPause } from '../../../services/listingPause.service';
 import { initialsOf } from '../../buyer/categories';
 import { TINT } from '../onboarding/kit';
-import { useIsStoreStaff } from '../../../hooks';
+import { useIsStoreStaff, useLiveAlerts } from '../../../hooks';
 
 type PayoutSummary = {
   ready: number;
@@ -78,6 +78,8 @@ export const SellerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) 
     }, [load])
   );
   useReloadOnReconnect(load);
+  // A sale, bid or hub update while Home is open (for staff, the store's) shows without pulling down.
+  useLiveAlerts(load);
 
   const openTodo = async (t: SellerTodo) => {
     if (t.kind === 'case') return navigation.navigate('SellerCase', { disputeId: t.id });

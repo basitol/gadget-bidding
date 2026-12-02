@@ -128,6 +128,7 @@ model User {
   sellerPayouts         SellerPayout[]       @relation("SellerPayouts")
   markedPayouts         SellerPayout[]       @relation("PayoutMarkedBy")
   storeStaff            StoreStaff[]         @relation("StoreStaffSeller")
+  auctionsEnded         Auction[]            @relation("AuctionEndedBy")
   /// Set when this is a store staff account (role "staff").
   staffOf               StoreStaff?          @relation("StoreStaffAccount")
   restrictions          AccountRestriction[] @relation("RestrictedUser")
@@ -293,6 +294,8 @@ model Auction {
   autoExtendMinutes Int?      @default(5) @map("auto_extend_minutes")
   /// Why the seller ended it early: sold_elsewhere | change_price | found_fault | other | sold_early | problem.
   endReason         String?   @map("end_reason") @db.VarChar(40)
+  /// Who ended it early: the owner's account or a store staff account ("Ended by Ngozi").
+  endedBy           String?   @map("ended_by") @db.Uuid
   createdAt         DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt         DateTime? @default(now()) @map("updated_at") @db.Timestamp(6)
 
@@ -300,6 +303,7 @@ model Auction {
   gadget   Gadget?   @relation(fields: [gadgetId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   seller   User?     @relation("SellerAuctions", fields: [sellerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   winner   User?     @relation("WonAuctions", fields: [winnerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ender    User?     @relation("AuctionEndedBy", fields: [endedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
   bids     Bid[]
   order    Order?
   watchers Watch[]

@@ -1,5 +1,6 @@
 import { SELLER_POLICY } from '@gadget-bidding/shared';
 import prisma from '../../config/prisma';
+import { endedByLabel, enderNames } from './endedBy';
 import { caseLabel } from '../buyer/case.service';
 import { dropoffDueOf, dropoffDueAt } from '../order/order.service';
 import { hubFlags } from './hub.service';
@@ -210,7 +211,8 @@ export const getDropoffCodes = async (sellerId: string) => {
 
 export type ListingTab = 'live' | 'review' | 'changes' | 'unsold';
 
-export const getSellerListings = async (sellerId: string, tab: ListingTab) => {
+/** `viewerId`: who's looking (the owner, or the staff member), for "Ended by you" / "Ended by Ngozi". */
+export const getSellerListings = async (sellerId: string, tab: ListingTab, viewerId: string = sellerId) => {
   const [liveAuctions, pending, rejected, endedAuctions] = await Promise.all([
     prisma.auction.findMany({
       where: { sellerId, status: { in: ['active', 'scheduled'] } },
@@ -292,6 +294,7 @@ export const getSellerListings = async (sellerId: string, tab: ListingTab) => {
       updated_at: iso(g.updatedAt),
     }));
   } else {
+    const names = await enderNames(unsold);
     items = unsold.map(a => ({
       kind: 'auction',
       id: a.id,
@@ -301,6 +304,8 @@ export const getSellerListings = async (sellerId: string, tab: ListingTab) => {
       price: num(a.startingPrice),
       ended_at: a.endTime.toISOString(),
       ended_by_seller: a.status === 'cancelled',
+      /** "Ended by you", "Ended by Ngozi"; null when nobody at the store ended it. */
+      ended_by_label: endedByLabel(a, viewerId, sellerId, names),
       bids: a.totalBids ?? 0,
     }));
   }

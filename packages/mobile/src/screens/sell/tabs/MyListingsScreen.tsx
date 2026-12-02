@@ -91,7 +91,9 @@ export const MyListingsScreen: React.FC<{ navigation: any; route: any }> = ({ na
         : { label: 'Live', bg: TINT.green.bg, text: TINT.green.text };
     if (tab === 'review') return { label: 'In review', bg: TINT.blue.bg, text: TINT.blue.text };
     if (tab === 'changes') return { label: 'Needs changes', bg: TINT.amber.bg, text: TINT.amber.text };
-    return { label: l.ended_by_seller ? 'Ended by you' : "Didn't sell", bg: TINT.fill, text: G.slate };
+    // Who at the store ended it ("Ended by Ngozi"); older servers only say whether the store did.
+    const ended = l.ended_by_label !== undefined ? l.ended_by_label : l.ended_by_seller ? 'Ended by you' : null;
+    return { label: ended ?? "Didn't sell", bg: TINT.fill, text: G.slate };
   };
 
   const subFor = (l: SellerListing) => {

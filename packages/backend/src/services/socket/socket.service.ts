@@ -26,6 +26,12 @@ const UUID_RE =
 export const userRoom = (userId: string) => `user:${userId}`;
 
 /**
+ * A store's staff sit in its room (the owner's sockets are in their own user room), so the store's
+ * sales, orders, hub and listing alerts reach them live too (notification.service alertStoreStaff).
+ */
+export const storeRoom = (sellerId: string) => `store:${sellerId}`;
+
+/**
  * Initialize Socket.io server
  */
 export const initializeSocket = (httpServer: HttpServer): Server => {
@@ -63,11 +69,11 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
         return next(new Error(error instanceof jwt.TokenExpiredError ? 'Token expired' : 'Invalid token'));
       }
       // Same rule as the HTTP authenticate(): a suspended or deleted account can't connect.
-      let user: { isActive: boolean | null } | null;
+      let user: { isActive: boolean | null; staffOf: { sellerId: string } | null } | null;
       try {
         user = await prisma.user.findUnique({
           where: { id: decoded.user_id },
-          select: { isActive: true },
+          select: { isActive: true, staffOf: { select: { sellerId: true } } },
         });
       } catch (error) {
         logger.error('Socket auth lookup failed:', error);
@@ -76,7 +82,12 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       if (!user || user.isActive === false) {
         return next(new Error('Account suspended'));
       }
+      // Store staff taken off the team can't connect (the app's next API call explains why).
+      if (decoded.role === 'staff' && !user.staffOf) {
+        return next(new Error('Account suspended'));
+      }
       socket.data.user = decoded;
+      socket.data.storeId = decoded.role === 'staff' ? user.staffOf?.sellerId : undefined;
       // Optional, like the X-App-Version header: only clients that send it can be gated by it.
       const version = socket.handshake.auth.appVersion ?? socket.handshake.headers[APP_VERSION_HEADER];
       socket.data.appVersion = typeof version === 'string' ? version : undefined;
@@ -95,6 +106,11 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       // emitToUser reaches every socket in this room, on whichever instance it's connected.
       socket.join(userRoom(userId));
       logger.info(`User connected: ${userId} (socket: ${socket.id})`);
+    }
+
+    // Store staff: their store's alerts, live.
+    if (socket.data.storeId) {
+      socket.join(storeRoom(socket.data.storeId));
     }
 
     // Admins share a room for back-office signals (e.g. 'order:updated' from orderUpdates.ts).
@@ -262,6 +278,21 @@ export const getIO = (): Server => {
 export const emitToUser = (userId: string, event: string, data: any): void => {
   if (!io) return;
   io.to(userRoom(userId)).emit(event, data);
+};
+
+/** Emit to the store's staff (every instance). The owner is reached through their own user room. */
+export const emitToStore = (sellerId: string, event: string, data: any): void => {
+  if (!io) return;
+  io.to(storeRoom(sellerId)).emit(event, data);
+};
+
+/**
+ * Close every socket a user has open, on every instance (e.g. store staff just taken off the team,
+ * so they stop getting the store's alerts at once).
+ */
+export const disconnectUser = (userId: string): void => {
+  if (!io) return;
+  io.in(userRoom(userId)).disconnectSockets(true);
 };
 
 /**
