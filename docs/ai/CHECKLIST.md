@@ -14,7 +14,7 @@ Run from the repo root.
   ```bash
   pnpm --filter @gadget-bidding/backend lint
   ```
-- [ ] **Backend unit tests** (jest; 220 tests in ~12 s; no database, Redis or network):
+- [ ] **Backend unit tests** (jest; 257 tests in ~12 s; no database, Redis or network):
   ```bash
   pnpm --filter @gadget-bidding/backend test
   ```
@@ -22,6 +22,14 @@ Run from the repo root.
 - [ ] **Diff review:** `git diff --stat` touches only files the task needed. No stray edits to generated files, lockfile, `.env`, or someone else's in-progress work.
 - [ ] **No secrets** in the diff (keys, passwords, QA credentials, real phone numbers/emails).
 - [ ] **[CONSTRAINTS.md](CONSTRAINTS.md)** — nothing on the blacklist was touched.
+
+Multi-server proof (ROADMAP #14; two real instances, a throwaway `_multi_e2e` database and a spare Redis DB; run after touching jobs, sockets, locks or rate limits):
+
+```bash
+cd packages/backend
+MULTI_E2E_DATABASE_URL="postgresql://$(whoami)@localhost:5432/gadget_bidding_multi_e2e" \
+MULTI_E2E_REDIS_URL=redis://localhost:6379/7 pnpm test:multi-instance
+```
 
 Automated tests: the database-backed **payment E2E harness** (27 checks: funding, order payment, refunds, payout release, missed payment incl. 3 misses → 30-day pause, simultaneous bids, buy-now, auction end, order notify, idempotency-key replays through the real HTTP API for fund, wallet pay, saved-card pay, withdraw and bid, and the 6 pm payout run: batching and charges, blocked sellers, repeat/overlapping/two-server runs, settling by hand, and live Paystack transfers incl. refused and stuck ones). Paystack is answered in-process and SMS/email/push keys are blanked, so nothing leaves the machine. Run it for any money, bidding, order or payout change (locally the URL needs your Postgres user: `postgresql://$(whoami)@localhost:5432/…`):
 ```bash

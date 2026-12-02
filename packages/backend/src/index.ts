@@ -9,6 +9,8 @@ import logger from './utils/logger';
 import { initializeSocket } from './services/socket/socket.service';
 import { startOrderUpdateListener, stopOrderUpdateListener } from './services/socket/orderUpdates';
 import { startAuctionJob, stopAuctionJob } from './jobs/auction.job';
+import { closeRedisAdapter } from './services/socket/socketAdapter';
+import { lockSession } from './services/locks/advisoryLocks';
 
 // Create HTTP server
 const server = http.createServer(app);
@@ -34,7 +36,8 @@ async function startServer() {
     logger.info('Socket.io initialized');
     startOrderUpdateListener();
 
-    // Start background jobs
+    // Start background jobs. Every instance starts the timer; only the one holding the job lock
+    // (Postgres advisory lock, jobs/jobRunner.ts) runs each tick.
     startAuctionJob();
     logger.info('Auction job started');
 
@@ -87,15 +90,19 @@ async function gracefulShutdown(signal: string) {
     logger.info('HTTP server closed');
 
     try {
-      // Stop background jobs
-      stopAuctionJob();
+      // Stop background jobs (and hand the job lock to another instance)
+      await stopAuctionJob();
       await stopOrderUpdateListener();
       logger.info('Background jobs stopped');
 
-      // Close Redis connection (only if one was made)
+      // Close Redis connections (only if they were made): the socket adapter's two, then ours
+      await closeRedisAdapter();
       if (await disconnectRedis()) {
         logger.info('Redis connection closed');
       }
+
+      // The advisory-lock session (its own connection; ending it frees any lock it still holds)
+      await lockSession.close();
 
       // Close Prisma and the shared pg pool (once)
       await disconnectDatabase();

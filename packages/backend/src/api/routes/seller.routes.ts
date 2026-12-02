@@ -5,6 +5,7 @@ import { authenticate, sellerOnly } from '../middlewares/auth.middleware';
 import * as sellerController from '../controllers/seller.controller';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
 import { authRateLimiter } from '../middlewares/security.middleware';
+import { sharedRateLimitStore } from '../middlewares/rateLimitStore';
 
 const router: Router = Router();
 
@@ -20,6 +21,7 @@ router.get('/payout-account', authenticate, sellerOnly, sellerController.getPayo
 const accountCheckLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,
+  store: sharedRateLimitStore('seller_account_check'),
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: 'Too many account checks. Wait a few minutes and try again.' },

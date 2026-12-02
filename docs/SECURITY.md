@@ -34,7 +34,7 @@ DATABASE_URL=postgresql://abdulbasitquadri@localhost:5432/gadget_bidding
 | `NODE_ENV=production`                                                    | Enables strict validation and hardened runtime behavior               |
 | `APP_ENV=staging` or `APP_ENV=production`                                | Selects staging or live payment-key validation                        |
 
-`REDIS_URL` is optional (nothing uses Redis on one instance; required again for multiple instances, ROADMAP #14). If you set it, use a hosted Redis, not localhost, and keep it off the public internet.
+`REDIS_URL` is optional on one instance and needed for two or more (shared rate limits and socket events, ROADMAP #14; without it each instance counts rate limits separately). If you set it, use a hosted Redis, not localhost, and keep it off the public internet.
 
 Generate strong secrets:
 

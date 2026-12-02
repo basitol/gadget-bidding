@@ -8,6 +8,7 @@ import logger from './utils/logger';
 import { sendError } from './utils/response';
 import { prisma } from './config/prisma';
 import { getRedisStatus } from './config/redis';
+import { runsBackgroundJob } from './jobs/jobRunner';
 import {
   globalRateLimiter,
   pollingRateLimiter,
@@ -91,9 +92,11 @@ const getServiceChecks = async () => {
     logger.warn('Health check database probe failed:', error);
   }
 
-  // Redis is optional and unused on one instance (ROADMAP #27): 'disabled' | 'ok' | 'down',
-  // reported for information only. It never makes the API unhealthy.
+  // Redis is optional (ROADMAP #27; needed only by more than one instance, ROADMAP #14):
+  // 'disabled' | 'ok' | 'down', reported for information only. It never makes the API unhealthy.
   checks.push({ name: 'redis', status: await getRedisStatus(), optional: true });
+  // Which instance runs the 30 s job (holds the job lock): 'running' here, 'standby' elsewhere.
+  checks.push({ name: 'job_runner', status: runsBackgroundJob() ? 'running' : 'standby', optional: true });
 
   return checks;
 };

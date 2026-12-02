@@ -22,17 +22,18 @@ flowchart LR
   subgraph Backend[Backend on Render]
     API[Express /api/v1]
     S[socket.io]
-    J[auction.job.ts<br/>30 s tick]
+    J[auction.job.ts<br/>30 s tick, one instance]
   end
   DB[(PostgreSQL)]
-  R[(Redis<br/>optional, unused)]
+  R[(Redis<br/>optional; 2+ instances)]
   M -- HTTPS + JWT --> API
   A -- HTTPS + JWT --> API
   M <-- websocket --> S
   A <-- websocket --> S
   API --> DB
-  J --> DB
-  API -. health report only .-> R
+  J -- job lock --> DB
+  S -. adapter pub/sub .-> R
+  API -. shared rate limits .-> R
   API --> PS[Paystack]
   PS -- webhooks --> API
   API --> CL[Cloudinary]
@@ -44,18 +45,18 @@ flowchart LR
 ## Backend (`packages/backend/src`)
 
 ### Layout
-- `index.ts` — startup: `validateEnvironment()` → Prisma connect → `connectRedis()` (optional: skipped when `REDIS_URL` is unset; never throws, waits ≤3 s, retries in the background) → `initializeSocket` → `startAuctionJob()` → listen. Graceful shutdown on SIGTERM/SIGINT: socket.io close (drops websockets, then closes the HTTP server) → job + LISTEN stopped → Redis (only if connected) → `disconnectDatabase()` (Prisma, then the pool, once); forced exit after 5 s.
+- `index.ts` — startup: `validateEnvironment()` → Prisma connect → `connectRedis()` (optional: skipped when `REDIS_URL` is unset; never throws, waits ≤3 s, retries in the background) → `initializeSocket` (attaches the Redis adapter when `REDIS_URL` is set) → `startAuctionJob()` → listen. Graceful shutdown on SIGTERM/SIGINT: socket.io close (drops websockets, then closes the HTTP server) → job stopped (waits ≤3 s for a running tick, then releases the job lock so another instance takes over) + LISTEN stopped → the adapter's Redis connections, then the shared one (only if connected) → the lock session → `disconnectDatabase()` (Prisma, then the pool, once); forced exit after 5 s.
 - `app.ts` — middleware and route mounting.
-- `api/routes`, `api/controllers`, `api/middlewares` (auth, appGate, security/rate limits, upload, validation, idempotency), `api/validators` (express-validator).
-- `services/<domain>/` — business logic: address, admin, app, auction, audit, auth, bidding, buyer, gadget, idempotency, media, notification, order, payment, risk, seller, socket, support, wallet.
-- `config/` — `env.ts` (startup checks), `index.ts` (config object, loads `packages/backend/.env`), `prisma.ts` (client + global `omit` + interactive-transaction `maxWait`/`timeout`), `database.ts` (**the one `pg` pool**, shared by Prisma's adapter and the raw-SQL helpers `query`/`transaction`; `DB_POOL_MAX`, acquire timeout, idle errors logged), `redis.ts` (optional client, `getRedisStatus()` → `disabled`/`ok`/`down`; nothing else uses Redis). Connections per instance = pool max + 1 LISTEN (`services/socket/orderUpdates.ts`).
-- `jobs/auction.job.ts` — the only scheduler.
+- `api/routes`, `api/controllers`, `api/middlewares` (auth, appGate, security/rate limits + `rateLimitStore.ts` (shared counts in Redis), upload, validation, idempotency), `api/validators` (express-validator).
+- `services/<domain>/` — business logic: address, admin, app, auction, audit, auth, bidding, buyer, gadget, idempotency, locks (Postgres advisory locks: job runner, auto-bids), media, notification, order, payment, risk, seller, socket, support, wallet.
+- `config/` — `env.ts` (startup checks), `index.ts` (config object, loads `packages/backend/.env`), `prisma.ts` (client + global `omit` + interactive-transaction `maxWait`/`timeout`), `database.ts` (**the one `pg` pool**, shared by Prisma's adapter and the raw-SQL helpers `query`/`transaction`; `DB_POOL_MAX`, acquire timeout, idle errors logged), `redis.ts` (optional client, `getRedisClient()`, `getRedisStatus()` → `disabled`/`ok`/`down`; used by the socket adapter and the rate-limit store). Postgres connections per instance = pool max + 1 LISTEN (`services/socket/orderUpdates.ts`) + 1 advisory-lock session (`services/locks/advisoryLocks.ts`), i.e. 22 by default.
+- `jobs/auction.job.ts` — the only scheduler; `jobs/jobRunner.ts` decides which instance runs it.
 - `utils/` — jwt, otp, password, logger, response, errors, `wallet-balance.ts` (`applyBalanceDelta`), `bidderLabel.ts`.
 - `generated/prisma` — generated client (gitignored; `build` copies it to `dist/`).
 - `database/` — **legacy** `schema.sql` and SQL migrations. Not used for deploys.
 
 ### Middleware order (`app.ts`)
-trust proxy (deployed) → helmet → cors → **`/api/v1/webhooks` with `express.raw`** → `express.json` (10 MB) → polling + global rate limiters → morgan (dev) → health (`/health`, `/healthz`: no checks; `/api/v1/health`: 503 only when Postgres fails, Redis reported for information) → `GET /wallet/verify` (Paystack browser callback) → static `/uploads` → routers → 404 → error handler.
+trust proxy (deployed) → helmet → cors → **`/api/v1/webhooks` with `express.raw`** → `express.json` (10 MB) → polling + global rate limiters → morgan (dev) → health (`/health`, `/healthz`: no checks; `/api/v1/health`: 503 only when Postgres fails; Redis and `job_runner` (`running`/`standby`) reported for information) → `GET /wallet/verify` (Paystack browser callback) → static `/uploads` → routers → 404 → error handler.
 
 ### Routes (all under `/api/v1`)
 | Prefix | Purpose |
@@ -89,13 +90,13 @@ Route files live in `api/routes/*.routes.ts`; mount order in `app.ts` matters (e
 - Admin: same login; one role each (`admin_roles`, Settings › Roles & permissions). `adminOnly` checks the route's area (`services/admin/permissions.ts`), audits every mutation and refusal, and rate-limits. Team, invites, roles, My account: `services/admin/team.service.ts`, routes `adminTeam.routes.ts` (`/admin/me|team|roles|approvals`) and `/auth/team-invite/:token`. `pnpm create-admin` makes a Super admin; everyone else is invited.
 
 ### Realtime (`services/socket/socket.service.ts`)
-One namespace. Handshake verifies the JWT **and** that the account exists and is active; it also reads an optional `appVersion` (auth field or `x-app-version` header). Rooms: `auction:{id}`, `support:{threadId}`, and `admins` (every admin socket). Per-user delivery via an in-memory map. No Redis adapter → user/auction rooms are single-instance.
+One namespace. Handshake verifies the JWT **and** that the account exists and is active; it also reads an optional `appVersion` (auth field or `x-app-version` header). Rooms: `auction:{id}`, `support:{threadId}`, `user:{id}` (every socket of a signed-in user; `emitToUser` targets it), and `admins` (every admin socket). With `REDIS_URL` set, `services/socket/socketAdapter.ts` attaches `@socket.io/redis-adapter` (pub/sub copies of the shared client, channel prefix `gb:<APP_ENV>:socket.io`), so every room emit reaches sockets on every instance; without it (or while Redis is down) emits reach only the instance's own sockets.
 - Client → server: `auction:join|leave`, `bid:place`, `support:join|leave`.
 - Server → client: `auction:state`, `bid:placed`, `bid:outbid`, `bid:confirmed`, `bid:error`, `auction:ended`, `auction:won`, `auction:ending_soon`, `auction:extended` (maintenance give-back only), `notification`, `support:message`, `order:updated` (to `admins`), `error`.
-- `order:updated` comes from Postgres: trigger `orders_notify_update` calls `pg_notify('order_updated', id)` on commit when an order is created or its payment/fulfilment/payout status changes; `services/socket/orderUpdates.ts` keeps one LISTEN connection (auto-reconnect) and forwards to admins. Works across instances.
+- `order:updated` comes from Postgres: trigger `orders_notify_update` calls `pg_notify('order_updated', id)` on commit when an order is created or its payment/fulfilment/payout status changes; `services/socket/orderUpdates.ts` keeps one LISTEN connection (auto-reconnect) and forwards to **this instance's** admins only (`io.local`: every instance listens, so a normal emit would reach each admin once per instance through the adapter).
 
 ### Background work (`jobs/auction.job.ts`)
-One `setInterval`, every 30 s (no Bull, no cron). Each tick, in order:
+One `setInterval`, every 30 s (no Bull, no cron), started on every instance; each tick first calls `jobRunner.check()` (`jobs/jobRunner.ts`) and only the instance holding the job lock runs it: a Postgres session advisory lock (key `(724100, 1)`) on the instance's dedicated lock connection, re-verified every tick via `pg_locks`. The runner dies → its session ends → Postgres frees the lock → another instance takes it on its next tick (≤30 s). SIGTERM releases it at once. Works with or without Redis. Each tick, in order:
 1. end expired auctions → orders + notifications
 2. activate scheduled auctions
 3. expire unpaid orders (missed payment → second-chance offer)
@@ -109,7 +110,9 @@ One `setInterval`, every 30 s (no Bull, no cron). Each tick, in order:
 11. seller payout run (6 pm Lagos)
 12. lift expired account restrictions
 
-Steps 1, 2 and 4 pause during maintenance.
+Steps 1, 2 and 4 pause during maintenance. Step 11 is also safe on its own across instances (`pg_advisory_xact_lock` + `FOR UPDATE`; the `running` flag only stops overlap inside one process).
+
+Auto-bid resolution (`services/buyer/autobid.service.ts`, after every bid; skipped when the auction has no active auto-bid) runs per auction under a short Postgres advisory lock (`(724101, hash(auctionId))`, same lock session, polled with `pg_try_advisory_lock`, gives up after 15 s) plus an in-process queue, so two instances never answer the same bid at once. Every auto-bid still goes through `placeBid` (`lockAuction` first).
 
 ### Data (`prisma/schema.prisma`)
 Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone (UTC wall-clock). Prisma migrations in `prisma/migrations` are canonical (`pnpm db:migrate`, Render `preDeployCommand`).
@@ -163,4 +166,4 @@ Astro static: `src/pages/index.astro`, `privacy/`, `terms/`, `404`. Sections in 
 `types/` (API, socket payloads, constants like `BID_COMMITMENT_AMOUNT`, `BID_PAYMENT_DEADLINE_HOURS`), `roles.ts`, `deviceProfiles.ts` (listing flow contract), `gadgetSpecs.ts`, `mediaUrl.ts`, `sellerPolicy.ts` (fee tiers, `SELLER_POLICY`). Backend and mobile import the built `dist/`; admin maps to `src/` directly.
 
 ## Structural limits to know
-Single backend instance assumed (in-memory socket map, locks, rate limits, job interval). No automated tests. See [BUGS.md](BUGS.md) › Open.
+More than one backend instance needs `REDIS_URL` (socket events and rate limits across instances; ROADMAP #14). The job runner and auto-bid lock use Postgres, so they're single-runner with or without Redis. Still per instance (minor): listing view de-duplication (`recentViews`, 30 min), the payout statement email gap (1/min), the 5 s app-config cache. Each instance uses DB_POOL_MAX + 2 Postgres connections. Two-instance proof: `pnpm --filter @gadget-bidding/backend test:multi-instance` (`src/scripts/multi-instance-proof.ts`). Tests: backend jest + payment E2E harness (see DECISIONS › Platform). See [BUGS.md](BUGS.md) › Open.

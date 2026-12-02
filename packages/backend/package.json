@@ -19,6 +19,7 @@
     "db:backup": "bash scripts/db-backup.sh",
     "db:restore": "bash scripts/db-restore.sh",
     "test:payments:e2e": "bash scripts/payment-e2e.sh",
+    "test:multi-instance": "bash scripts/multi-instance-proof.sh",
     "smoke:admin": "node scripts/admin-smoke.js",
     "env:audit": "pnpm build && node scripts/env-audit.js",
     "webhook:replay:paystack": "node scripts/paystack-webhook-replay.js",

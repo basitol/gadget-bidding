@@ -11,9 +11,11 @@ import { isMaintenanceActive } from '../services/app/appConfig.service';
 import { liftExpiredRestrictions } from '../services/admin/people.service';
 import * as payoutsService from '../services/seller/payouts.service';
 import { deleteExpiredKeys } from '../services/idempotency/idempotency.service';
+import { jobRunner } from './jobRunner';
 
 let auctionJobInterval: NodeJS.Timeout | null = null;
 let tickRunning = false;
+let currentTick: Promise<void> | null = null;
 
 /**
  * Process expired auctions
@@ -330,7 +332,8 @@ const clearExpiredIdempotencyKeys = async (): Promise<void> => {
 
 /**
  * Start auction processing job
- * Runs every 30 seconds
+ * Runs every 30 seconds, on one instance only: each tick first checks the job lock
+ * (jobRunner.ts), so with several backend instances exactly one of them does the work.
  */
 export const startAuctionJob = (): void => {
   if (auctionJobInterval) {
@@ -350,6 +353,12 @@ export const startAuctionJob = (): void => {
     tickRunning = true;
     const started = Date.now();
     try {
+      // Another instance holds the job lock: it runs this tick (ROADMAP #14).
+      if (!(await jobRunner.check())) {
+        logger.debug('Auction job: tick skipped, another instance runs the job');
+        return;
+      }
+      logger.debug('Auction job: tick running on this instance');
       await processExpiredAuctions();
       await activateScheduledAuctions();
       await expirePendingOrders();
@@ -373,22 +382,38 @@ export const startAuctionJob = (): void => {
     }
   };
 
+  const run = () => {
+    // A tick still running keeps its promise (stopAuctionJob waits on it); tick() logs the skip.
+    if (tickRunning) void tick();
+    else currentTick = tick();
+  };
+
   // Run immediately on start, then every 30 seconds
-  void tick();
-  auctionJobInterval = setInterval(() => void tick(), 30000);
+  run();
+  auctionJobInterval = setInterval(run, 30000);
 
   logger.info('Auction processing job started');
 };
 
+/** How long shutdown waits for a running tick before handing the job lock over anyway. */
+const STOP_WAIT_MS = 3_000;
+
 /**
- * Stop auction processing job
+ * Stop auction processing job, then release the job lock so another instance takes over on its
+ * next tick (after this instance's last tick has finished, or STOP_WAIT_MS).
  */
-export const stopAuctionJob = (): void => {
+export const stopAuctionJob = async (): Promise<void> => {
   if (auctionJobInterval) {
     clearInterval(auctionJobInterval);
     auctionJobInterval = null;
     logger.info('Auction processing job stopped');
   }
+  if (tickRunning && currentTick) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([currentTick, new Promise(resolve => (timer = setTimeout(resolve, STOP_WAIT_MS)))]);
+    clearTimeout(timer);
+  }
+  await jobRunner.release().catch(err => logger.warn('Releasing the job lock failed:', err));
 };
 
 /**
