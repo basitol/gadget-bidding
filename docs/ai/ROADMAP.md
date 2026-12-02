@@ -45,7 +45,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | --- | --- | --- | --- |
 | 12 | Settle Paystack transfer webhooks → enable `SELLER_PAYOUTS_LIVE` on staging | needs decision | A staging payout completes end to end without staff marking it. |
 | 13 | Buyer wallet withdrawals (currently 503) | needs decision | Product rules agreed; flow built with 2-step. |
-| 14 | Multi-instance readiness: Redis socket adapter, shared rate-limit store, single job runner (makes `REDIS_URL` required again: see DECISIONS › Platform) | todo | Two backend instances run without double jobs or lost socket events. |
+| 14 | Multi-instance readiness: Redis socket adapter, shared rate-limit store, single job runner | done (2026-12-02: Postgres advisory locks for the job runner and auto-bids; Socket.io Redis adapter + `user:<id>` rooms and the shared rate-limit store switch on only when `REDIS_URL` is set, which stays optional; `pnpm test:multi-instance` 16/16) | Two backend instances run without double jobs or lost socket events. |
 | 15 | Expo SDK upgrade (54 → current) | needs decision | Separate branch; dev build + EAS build pass on both platforms. |
 | 16 | Wire `expo-updates` (OTA) or remove it | needs decision | |
 | 17 | Remove unused deps (`bull`, `crypto` placeholder) and dead `migrate:*` scripts | done | Install + build + type-check pass. |

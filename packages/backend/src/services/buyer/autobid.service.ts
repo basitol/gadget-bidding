@@ -6,6 +6,7 @@ import * as auctionService from '../auction/auction.service';
 import * as socketService from '../socket/socket.service';
 import * as notificationService from '../notification/notification.service';
 import { MaintenanceError, isMaintenanceActive } from '../app/appConfig.service';
+import { autoBidLockKey, lockSession, withAdvisoryLock } from '../locks/advisoryLocks';
 
 /**
  * Auto-bid (proxy bidding). A user sets a maximum; whenever they're outbid the system bids for
@@ -15,8 +16,14 @@ import { MaintenanceError, isMaintenanceActive } from '../app/appConfig.service'
 
 const toNum = (v: unknown) => Number(v ?? 0);
 
-/** One resolution per auction at a time, so two bids can't race each other's auto-bids. */
-const locks = new Map<string, Promise<void>>();
+/**
+ * One resolution per auction at a time, so two bids can't race each other's auto-bids (two
+ * resolutions placing the same step: the loser's placeBid fails and its auto-bid is wrongly
+ * retired). In this process, a queue per auction keeps them in order. Across instances, each run
+ * also holds a Postgres advisory lock on the auction (ROADMAP #14); the queue stays because one
+ * session's advisory lock doesn't exclude that same session.
+ */
+const queues = new Map<string, Promise<void>>();
 
 const announce = async (
   auctionId: string,
@@ -155,16 +162,26 @@ export const resolveAutoBids = (auctionId: string): Promise<void> => {
     try {
       // Bidding is paused for maintenance: nothing to settle until it reopens.
       if (await isMaintenanceActive()) return;
-      // Each pass settles one contest; a handful covers three-way fights.
-      for (let i = 0; i < 6 && (await resolveOnce(auctionId)); i++);
+      // Most auctions have no auto-bid: nothing to settle and no lock to take. One set after
+      // this count runs its own resolution (setAutoBid).
+      if (!(await prisma.autoBid.count({ where: { auctionId, isActive: true } }))) return;
+      await withAdvisoryLock(
+        lockSession,
+        autoBidLockKey(auctionId),
+        async () => {
+          // Each pass settles one contest; a handful covers three-way fights.
+          for (let i = 0; i < 6 && (await resolveOnce(auctionId)); i++);
+        },
+        { what: `Auto-bids for ${auctionId}` }
+      );
     } catch (err) {
       logger.error(`Auto-bid resolution failed for ${auctionId}:`, err);
     }
   };
-  const next = (locks.get(auctionId) ?? Promise.resolve()).then(run);
-  locks.set(auctionId, next);
+  const next = (queues.get(auctionId) ?? Promise.resolve()).then(run);
+  queues.set(auctionId, next);
   next.finally(() => {
-    if (locks.get(auctionId) === next) locks.delete(auctionId);
+    if (queues.get(auctionId) === next) queues.delete(auctionId);
   });
   return next;
 };

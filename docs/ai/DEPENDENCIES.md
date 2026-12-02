@@ -24,7 +24,8 @@ The approved dependency list. If a package is not here, don't add it without ask
 | Network status | `networkStore` (own) | @react-native-community/netinfo |
 | Secure storage | `expo-secure-store` (tokens), AsyncStorage (non-secret) | react-native-keychain |
 | Realtime | `socket.io` / `socket.io-client` | ws, pusher |
-| Jobs | the single 30 s `setInterval` tick in `backend/src/jobs/auction.job.ts` — add a step there | agenda, bree, node-cron, a second scheduler |
+| Jobs | the single 30 s `setInterval` tick in `backend/src/jobs/auction.job.ts` — add a step there (it runs on one instance only, behind the Postgres job lock) | agenda, bree, node-cron, a second scheduler |
+| Multi-instance (backend) | `@socket.io/redis-adapter` on the `redis` client (`services/socket/socketAdapter.ts`); own Redis rate-limit store on `redis` (`api/middlewares/rateLimitStore.ts`); Postgres advisory locks over `pg` (`services/locks/advisoryLocks.ts`) | rate-limit-redis, ioredis, redlock, @socket.io/postgres-adapter |
 | Validation (backend) | `express-validator`, hand-written service checks | zod, joi, yup |
 | ORM / DB | Prisma 7 + `@prisma/adapter-pg` + `pg` for raw SQL | typeorm, knex, sequelize |
 | Logging | `winston` + `morgan` | pino, bunyan |
@@ -43,7 +44,7 @@ The approved dependency list. If a package is not here, don't add it without ask
 Runtime: `@gadget-bidding/shared`, `@prisma/adapter-pg`, `@prisma/client`, `@prisma/client-runtime-utils`, `@socket.io/redis-adapter`, `axios`, `bcrypt`, `cloudinary`, `cors`, `dotenv`, `express`, `express-rate-limit`, `express-validator`, `helmet`, `jsonwebtoken`, `morgan`, `multer`, `pg`, `redis`, `resend`, `socket.io`, `winston`.
 Dev: `prisma`, `jest`, `ts-jest`, `ts-node`, `nodemon`, `typescript`, `@types/*`.
 
-Installed but unused: `@socket.io/redis-adapter` — kept for the multi-instance task (ROADMAP #14); sockets run on one instance today. `redis` is kept: Redis is optional since 2026-11-30 (ROADMAP #27) and only connected (health report) when `REDIS_URL` is set; #14 needs it again. (`bull` and the `crypto` npm placeholder were removed on 2026-11-28.)
+`@socket.io/redis-adapter` is used since ROADMAP #14 (2026-12-01): with `REDIS_URL` set, socket.io rooms span every backend instance. `redis` (v4) is the one Redis client: health report, the adapter's pub/sub copies (`duplicate()`), and the shared rate-limit store (a small Lua-script store, written instead of adding `rate-limit-redis`). Both only connect when `REDIS_URL` is set (Redis is optional on one instance, ROADMAP #27). The two-instance proof script loads `socket.io-client` from the admin dashboard's install (not a backend dependency). (`bull` and the `crypto` npm placeholder were removed on 2026-11-28.)
 
 ### mobile
 Expo SDK `~54.0.33`, `react-native 0.81.5`, `react 19.1.0`.

@@ -35,6 +35,12 @@ Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.
 - Mobile: `components/auth/ConfirmItsYou.tsx` (`useConfirmItsYou`: BottomSheet + PasswordField + CodeBoxes + AuthButton, same as Log in's code sheet) used by Personal details and Privacy › Delete my account, Password & security (2-step toggle), Change email or phone, seller 2-step set-up. Admin: `useConfirmItsYou` dialog in `pages/settings/shared.tsx` before set-up / move / new backup codes (My account) and member 2-step reset; invite page confirms with the password just chosen.
 - Checked: jest (each endpoint: old app, wrong password, password without code, password + code, other session/expired; social-only path), runtime on the throwaway backend (old-app refusals, wrong password, token flows, DELETE with JSON body, 5 wrong reauth codes), `pnpm -r type-check`, backend lint, payment E2E 27/27, migrations on a clean DB. Not checked: the app on a device or simulator, the admin pages in a browser.
 
+## Just finished: ready for more than one server (2026-12-02, ROADMAP #14)
+
+- One job runner across instances (Postgres advisory lock, standby takes over), per-auction auto-bid lock, Socket.io Redis adapter with `user:<id>` rooms, shared rate-limit store. `REDIS_URL` stays optional. See DECISIONS › Platform.
+- Checked on the combined branch (with #21/#22): type-check all packages, backend lint, jest 257, `pnpm test:multi-instance` 16/16.
+- Still one free Render instance in production (owner pays nothing until revenue); this only matters when a second instance is added.
+
 ## Checked on screen: #21 and #22 (2026-12-02, local backend + admin on :5173 + iPhone 17 Pro simulator)
 
 - Admin: authenticator sign-in (5 wrong → "Too many wrong codes. Sign in again.", right code refused after), Settings › My account › Make new backup codes (wrong password refused → password → app code → 8 codes), Team › member › Reset 2-step (password → app code → toast), invite page (password → authenticator set-up → 8 backup codes → dashboard).

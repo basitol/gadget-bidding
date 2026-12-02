@@ -167,8 +167,14 @@ export function validateEnvironment(): void {
     requireProductionValue(errors, 'DATABASE_URL', config.database.url, {
       noLocal: true,
     });
-    // REDIS_URL is optional until a second instance needs it (ROADMAP #14); see config/redis.ts.
-    if (config.redis.url && isLocalUrl(config.redis.url)) {
+    // REDIS_URL is optional: one instance runs without it. More than one needs it (socket events
+    // and rate limits across instances, ROADMAP #14); the job runner and auto-bid lock use
+    // Postgres either way. See config/redis.ts.
+    if (!config.redis.url) {
+      logger.warn(
+        'REDIS_URL is not set: run ONE backend instance only. With more, socket events and rate limits stay inside each instance'
+      );
+    } else if (isLocalUrl(config.redis.url)) {
       logger.warn(
         'REDIS_URL points to localhost or a private LAN address; Redis is optional, so leave it unset or use a hosted Redis'
       );

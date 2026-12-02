@@ -9,8 +9,9 @@ import { emitToAdmins } from './socket.service';
  * Orders change in many places (webhooks, admin, seller, buyer, the job), so instead of emitting
  * from each one, the orders_notify_update trigger (migration 20261128200000_order_update_notify)
  * calls pg_notify('order_updated', <order id>) on commit, and this keeps one dedicated connection
- * LISTENing and forwards each notice to connected admins. Every backend instance listens, so it
- * also works with more than one.
+ * LISTENing and forwards each notice to connected admins. Every backend instance listens and
+ * tells only its own admins (with the Redis adapter a normal emit would reach each admin once per
+ * instance), so it works with more than one.
  */
 const CHANNEL = 'order_updated';
 const RETRY_MS = 10_000;
@@ -38,7 +39,7 @@ const listen = async () => {
   const c = new Client({ connectionString: config.database.url });
   c.on('notification', msg => {
     if (msg.channel === CHANNEL && msg.payload) {
-      emitToAdmins('order:updated', { order_id: msg.payload });
+      emitToAdmins('order:updated', { order_id: msg.payload }, { thisInstanceOnly: true });
     }
   });
   c.on('error', err => {

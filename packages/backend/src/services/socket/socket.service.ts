@@ -10,6 +10,7 @@ import * as biddingService from '../bidding/bidding.service';
 import * as auctionService from '../auction/auction.service';
 import * as supportService from '../support/support.service';
 import type { JwtPayload } from '../../utils/jwt';
+import { attachRedisAdapter } from './socketAdapter';
 
 let io: Server;
 const ADMINS_ROOM = 'admins';
@@ -17,9 +18,12 @@ const ADMINS_ROOM = 'admins';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Track connected users and their rooms
-const connectedUsers = new Map<string, Set<string>>(); // userId -> Set of socketIds
-const auctionRooms = new Map<string, Set<string>>(); // auctionId -> Set of userIds
+/**
+ * Every socket of a signed-in user sits in this room. Per-user events go to the room, not to
+ * socket ids kept in memory, so with the Redis adapter they reach the user's sockets on every
+ * instance (ROADMAP #14).
+ */
+export const userRoom = (userId: string) => `user:${userId}`;
 
 /**
  * Initialize Socket.io server
@@ -36,6 +40,9 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
     pingTimeout: 20000,
     pingInterval: 25000,
   });
+
+  // REDIS_URL set → rooms span every instance (socketAdapter.ts); unset → in memory, one instance.
+  attachRedisAdapter(io);
 
   // Authentication middleware
   io.use(async (socket, next) => {
@@ -85,12 +92,8 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
     const userId = socket.data.user?.user_id;
 
     if (userId) {
-      // Track connected user
-      if (!connectedUsers.has(userId)) {
-        connectedUsers.set(userId, new Set());
-      }
-      connectedUsers.get(userId)!.add(socket.id);
-
+      // emitToUser reaches every socket in this room, on whichever instance it's connected.
+      socket.join(userRoom(userId));
       logger.info(`User connected: ${userId} (socket: ${socket.id})`);
     }
 
@@ -133,14 +136,6 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
         // Join the room
         socket.join(`auction:${auctionId}`);
 
-        // Track user in auction room
-        if (!auctionRooms.has(auctionId)) {
-          auctionRooms.set(auctionId, new Set());
-        }
-        if (userId) {
-          auctionRooms.get(auctionId)!.add(userId);
-        }
-
         // Send current auction state
         const timeRemaining = Math.max(
           0,
@@ -165,10 +160,6 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
     // Leave auction room
     socket.on('auction:leave', (auctionId: string) => {
       socket.leave(`auction:${auctionId}`);
-
-      if (userId && auctionRooms.has(auctionId)) {
-        auctionRooms.get(auctionId)!.delete(userId);
-      }
 
       logger.info(`User ${userId} left auction room: ${auctionId}`);
     });
@@ -244,18 +235,8 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       }
     );
 
-    // Disconnect handler
+    // Disconnect handler (socket.io drops the socket from its rooms by itself)
     socket.on('disconnect', () => {
-      if (userId) {
-        const userSockets = connectedUsers.get(userId);
-        if (userSockets) {
-          userSockets.delete(socket.id);
-          if (userSockets.size === 0) {
-            connectedUsers.delete(userId);
-          }
-        }
-      }
-
       logger.info(`User disconnected: ${userId} (socket: ${socket.id})`);
     });
   });
@@ -276,23 +257,21 @@ export const getIO = (): Server => {
 };
 
 /**
- * Emit event to a specific user (all their connected sockets)
+ * Emit event to a specific user (all their connected sockets, on every instance)
  */
 export const emitToUser = (userId: string, event: string, data: any): void => {
-  const userSockets = connectedUsers.get(userId);
-  if (userSockets) {
-    userSockets.forEach(socketId => {
-      io.to(socketId).emit(event, data);
-    });
-  }
+  if (!io) return;
+  io.to(userRoom(userId)).emit(event, data);
 };
 
 /**
- * Emit event to every connected admin
+ * Emit event to every connected admin. `thisInstanceOnly`: for signals every instance raises by
+ * itself (orderUpdates.ts: each instance LISTENs), which would otherwise reach admins once per
+ * instance through the Redis adapter.
  */
-export const emitToAdmins = (event: string, data: any): void => {
+export const emitToAdmins = (event: string, data: any, opts: { thisInstanceOnly?: boolean } = {}): void => {
   if (!io) return;
-  io.to(ADMINS_ROOM).emit(event, data);
+  (opts.thisInstanceOnly ? io.local : io).to(ADMINS_ROOM).emit(event, data);
 };
 
 /**
@@ -303,6 +282,7 @@ export const emitToAuction = (
   event: string,
   data: any
 ): void => {
+  if (!io) return;
   io.to(`auction:${auctionId}`).emit(event, data);
 };
 
@@ -385,18 +365,4 @@ export const broadcastAuctionExtended = (
     extendedMinutes,
     message: `Auction extended by ${extendedMinutes} minutes!`,
   });
-};
-
-/**
- * Get number of users watching an auction
- */
-export const getAuctionViewerCount = (auctionId: string): number => {
-  return auctionRooms.get(auctionId)?.size || 0;
-};
-
-/**
- * Check if user is online
- */
-export const isUserOnline = (userId: string): boolean => {
-  return connectedUsers.has(userId) && connectedUsers.get(userId)!.size > 0;
 };

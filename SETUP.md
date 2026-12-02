@@ -5,7 +5,7 @@
 1. **Node.js** >= 18.0.0
 2. **pnpm** >= 8.0.0
 3. **PostgreSQL** >= 14
-4. **Redis** >= 6 — optional. Nothing needs it on one backend instance; it's only for running several instances later (ROADMAP #14).
+4. **Redis** >= 6 — optional. Nothing needs it on one backend instance; set `REDIS_URL` before running two or more (socket events and rate limits across instances, ROADMAP #14).
 
 ## Installation Steps
 
@@ -34,7 +34,7 @@ Don't load `src/database/schema.sql` or the SQL files in `src/database/migration
 
 ### 3. Set Up Redis (optional)
 
-Skip this unless you want `/api/v1/health` to report Redis. With `REDIS_URL` unset the backend runs without it; if it's set but Redis is down, the backend logs one warning and carries on.
+Skip this unless you want to run more than one backend instance locally (or see Redis in `/api/v1/health`). With `REDIS_URL` unset the backend runs single-instance without it; if it's set but Redis is down, the backend logs one warning and carries on (events and rate limits then stay per instance until it's back). `pnpm --filter @gadget-bidding/backend test:multi-instance` proves two instances on ports 3200/3201 (see `src/scripts/multi-instance-proof.ts`).
 
 ```bash
 # macOS (using Homebrew)

@@ -2,11 +2,13 @@ import { createClient, RedisClientType } from 'redis';
 import config from './index';
 import logger from '../utils/logger';
 
-// Redis is optional (ROADMAP #27). Nothing needs it on one instance: sockets, rate limits, the
-// auction job and idempotency keys all run in-process or in Postgres. It becomes required again
-// for a second instance (ROADMAP #14: socket adapter, shared rate-limit store, one job runner).
-// REDIS_URL unset → no client at all. Set → we connect, but a missing or dropped Redis never
-// stops startup, never crashes the process and is logged once per outage.
+// Redis is optional (ROADMAP #27). One instance needs nothing from it. More than one needs it
+// for two things (ROADMAP #14): the socket.io adapter (services/socket/socketAdapter.ts: events
+// reach sockets on every instance) and shared rate-limit counts (api/middlewares/
+// rateLimitStore.ts). The job runner and the auto-bid lock use Postgres, not Redis.
+// REDIS_URL unset → no client at all and the backend runs single-instance. Set → we connect, but
+// a missing or dropped Redis never stops startup, never crashes the process and is logged once
+// per outage; while it's down, events and rate limits stay inside each instance.
 
 export type RedisStatus = 'disabled' | 'ok' | 'down';
 
@@ -93,6 +95,12 @@ export const connectRedis = async (): Promise<void> => {
     });
   });
 };
+
+/**
+ * The shared client (rate-limit store, source of the socket adapter's pub/sub copies), or null
+ * when REDIS_URL is unset or unusable. It may be down: check `isReady` before each command.
+ */
+export const getRedisClient = (): RedisClientType | null => client;
 
 /** For /api/v1/health: information only, never makes the API unhealthy. */
 export const getRedisStatus = async (): Promise<RedisStatus> => {

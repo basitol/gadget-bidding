@@ -22,8 +22,9 @@ services:
     plan: starter
     region: frankfurt # EU region; adjust to your team's preference
     # Checks the database too (SELECT 1): 503 when Postgres is unreachable, so Render
-    # holds a deploy and restarts the instance on a database outage. Redis is reported
-    # but never fails it. /healthz always answers 200 and is for the app's offline ping.
+    # holds a deploy and restarts the instance on a database outage. Redis and the job
+    # runner (running/standby) are reported but never fail it. /healthz always answers
+    # 200 and is for the app's offline ping.
     healthCheckPath: /api/v1/health
     buildCommand: >-
       pnpm install --frozen-lockfile &&
@@ -45,9 +46,12 @@ services:
         fromDatabase:
           name: gadget-bid-db-staging
           property: connectionString
-      # Redis — optional. Nothing uses it on one instance; leave it empty and the
-      # backend runs without it (/api/v1/health reports "disabled"). Set a hosted
-      # Redis URL (rediss://...) only when running several instances (ROADMAP #14).
+      # Redis — optional on one instance; REQUIRED before scaling to 2+ instances
+      # (ROADMAP #14: socket.io adapter + shared rate limits; without it each
+      # instance's sockets and limits are its own and the server logs a warning).
+      # Empty = single instance (/api/v1/health reports "disabled"). Use a hosted
+      # Redis URL (rediss://...). The 30 s job runs on one instance either way
+      # (Postgres advisory lock). Each instance uses DB_POOL_MAX + 2 connections.
       - key: REDIS_URL
         sync: false
       # Strong, distinct secrets: openssl rand -base64 48 (must be 48+ chars
