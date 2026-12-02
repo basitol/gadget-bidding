@@ -8,6 +8,7 @@ import { TablePager, type PagedRows } from '@/components/TablePager';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
 import { Bone, RowsSkeleton, SkeletonCard, TableSkeleton, usePageStatus } from '@/components/states';
 import { PillIndicator, UnderlineIndicator, useTabIndicator } from '@/components/tabs';
+import { thumbUrl } from '@/lib/media';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -484,7 +485,7 @@ export function PagedRowsState<T>({
 export function Thumb({ src, alt }: { src: string | null; alt: string }) {
   return (
     <span className="grid size-12 shrink-0 place-items-center overflow-hidden rounded-[12px] bg-fill">
-      {src ? <img src={src} alt={alt} className="size-full object-cover" loading="lazy" /> : null}
+      {src ? <img src={thumbUrl(src, 48)} alt={alt} className="size-full object-cover" loading="lazy" /> : null}
     </span>
   );
 }

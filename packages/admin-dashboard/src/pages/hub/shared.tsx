@@ -4,7 +4,7 @@ import { Chip } from '@/components/SellerApplicationPanel';
 import { TintChip } from '@/pages/people/shared';
 import { PillIndicator, useTabIndicator } from '@/components/tabs';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
-import { mediaUrl } from '@/lib/media';
+import { thumbUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 import type { HubTone } from '@/lib/hubApi';
 
@@ -49,7 +49,7 @@ export function ItemThumb({ src, alt, size = 48 }: { src: string | null | undefi
   return (
     <span className={cn('grid shrink-0 place-items-center overflow-hidden bg-fill', box)}>
       {src ? (
-        <img src={mediaUrl(src)} alt={alt} className="size-full object-cover" loading="lazy" />
+        <img src={thumbUrl(src, size)} alt={alt} className="size-full object-cover" loading="lazy" />
       ) : (
         <Icon3d name="phonecheck" size={size === 80 ? 40 : 24} />
       )}

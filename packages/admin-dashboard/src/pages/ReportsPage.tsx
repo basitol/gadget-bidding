@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { refreshQueues } from '@/hooks/useQueues';
 import { friendlyTime, money } from '@/lib/format';
-import { mediaUrl } from '@/lib/media';
+import { thumbUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 
 const FILTERS = [
@@ -128,7 +128,7 @@ function ReportRow({ r, onDone }: { r: ListingReport; onDone: () => void }) {
     <li className="flex flex-col gap-3 px-6 py-5 md:flex-row md:items-start md:gap-5">
       <div className="flex min-w-0 flex-1 gap-4">
         <div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-[12px] bg-[#F1F5FF]">
-          {a?.image ? <img src={mediaUrl(a.image)} alt="" className="size-full object-cover" /> : null}
+          {a?.image ? <img src={thumbUrl(a.image, 56)} alt="" className="size-full object-cover" /> : null}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
