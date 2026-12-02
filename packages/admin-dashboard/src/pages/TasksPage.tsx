@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { adminApi, type AttentionItem } from '@/api';
+import { adminApi, type AttentionItem, type ReviewQueue } from '@/api';
 import { AttentionTable, SectionCard } from '@/components/attention';
 import { TablePager, usePageOf } from '@/components/TablePager';
 import { ErrorAlert, PageHeader } from '@/components/shared';
@@ -22,6 +22,7 @@ export function TasksPage() {
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
   const [now, setNow] = useState(Date.now());
+  const [targets, setTargets] = useState<Record<ReviewQueue, number> | null>(null);
 
   useEffect(() => {
     const load = () =>
@@ -29,6 +30,7 @@ export function TasksPage() {
         .tasks()
         .then(r => {
           setItems(r.data.items);
+          setTargets(r.data.targets ?? null);
           setNow(Date.now());
           setError('');
         })
@@ -44,7 +46,15 @@ export function TasksPage() {
 
   return (
     <div>
-      <PageHeader title="My tasks" description="Everything waiting on the team, soonest due first. Targets are on the Fees & rules page." path="/tasks" />
+      <PageHeader
+        title="My tasks"
+        description={
+          targets
+            ? `Everything waiting on the team, soonest due first. Due times count from our targets: seller checks ${targets.kyb} hours, listings ${targets.listing} hours, hub check ${targets.hub} hours, cases ${targets.dispute} hours.`
+            : 'Everything waiting on the team, soonest due first.'
+        }
+        path="/tasks"
+      />
       <ErrorAlert>{error}</ErrorAlert>
       <div role="tablist" aria-label="Filter tasks" className="mb-4 flex flex-wrap gap-2">
         {FILTERS.map(f => (

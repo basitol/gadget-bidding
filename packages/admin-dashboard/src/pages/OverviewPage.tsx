@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, Check, Circle, Hash, TrendingUp } from 'lucide-react';
-import { adminApi, getStoredUser, sellerApplicationsApi, type ChecklistItem, type Overview, type SellerApplicationRow } from '@/api';
+import {
+  adminApi,
+  getStoredUser,
+  sellerApplicationsApi,
+  type ChecklistItem,
+  type Overview,
+  type ReviewQueueSummary,
+  type SellerApplicationRow,
+} from '@/api';
 import { refreshQueues } from '@/hooks/useQueues';
 import { connectAdminSocket } from '@/lib/socket';
-import { compactMoney, friendlyTime, money } from '@/lib/format';
+import { compactMoney, dueLabel, friendlyTime, money } from '@/lib/format';
+import { Chip } from '@/components/SellerApplicationPanel';
 import { cn } from '@/lib/utils';
 import { Seo } from '@/components/Seo';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
@@ -22,6 +31,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 
 const TZ = 'Africa/Lagos';
+const DUE_COLOR = { red: '#D9536A', amber: '#DB7A2E', ink: '#1C1F2A' } as const;
 
 const greeting = () => {
   const h = Number(new Date().toLocaleString('en-US', { hour: 'numeric', hour12: false, timeZone: TZ }));
@@ -149,6 +159,80 @@ function AttentionCard({ data, now }: { data: Overview['attention']; now: number
       ) : (
         <p className="px-6 py-8 text-[15px] text-slate">Nothing is waiting on the team. Every queue is clear.</p>
       )}
+    </SectionCard>
+  );
+}
+
+const REVIEW_ICON: Record<ReviewQueueSummary['queue'], Icon3dName> = {
+  kyb: 'idcard',
+  listing: 'phonecheck',
+  hub: 'box',
+  dispute: 'shield',
+};
+
+/** Seller checks, listings, hub check and cases against their review targets (from the server). */
+function ReviewTargetsCard({ rows, now }: { rows: ReviewQueueSummary[]; now: number }) {
+  const late = rows.reduce((n, r) => n + r.overdue, 0);
+  return (
+    <SectionCard
+      icon={<Icon3d name="shield" size={26} />}
+      title="Review targets"
+      meta={late ? `${late} overdue` : 'All on time'}
+      right={
+        <Link to="/rules" className="text-[14px] font-medium text-blue-press hover:underline">
+          Fees & rules
+        </Link>
+      }
+    >
+      <table className="w-full border-collapse text-left">
+        <thead>
+          <tr className="border-b border-line text-[12px] font-medium uppercase tracking-[0.04em] text-slate">
+            <th scope="col" className="py-3 pl-6 pr-3 font-medium">Queue</th>
+            <th scope="col" className="hidden px-3 py-3 font-medium md:table-cell">Waiting</th>
+            <th scope="col" className="px-3 py-3 font-medium">State</th>
+            <th scope="col" className="hidden px-3 py-3 font-medium lg:table-cell">Oldest due</th>
+            <th scope="col" className="py-3 pl-3 pr-6 text-right font-medium">
+              <span className="sr-only">Open</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(r => {
+            const oldest = r.oldest_due_at ? dueLabel(r.oldest_due_at, now) : null;
+            return (
+              <tr key={r.queue} className="border-b border-line last:border-0">
+                <td className="py-3 pl-6 pr-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Icon3d name={REVIEW_ICON[r.queue]} size={32} />
+                    <div className="min-w-0">
+                      <div className="truncate text-[15px] font-medium text-ink">{r.label}</div>
+                      <div className="truncate text-[13px] text-slate">{r.target_text}</div>
+                    </div>
+                  </div>
+                </td>
+                <td className="hidden px-3 py-3 text-[15px] font-medium tabular-nums text-ink md:table-cell">{r.waiting}</td>
+                <td className="px-3 py-3">
+                  <Chip tone={r.state.tone}>{r.state.label}</Chip>
+                </td>
+                <td
+                  className="hidden whitespace-nowrap px-3 py-3 text-[14px] font-medium lg:table-cell"
+                  style={{ color: oldest ? DUE_COLOR[oldest.tone] : undefined }}
+                >
+                  {oldest ? oldest.text : <span className="font-normal text-slate">—</span>}
+                </td>
+                <td className="py-3 pl-3 pr-6 text-right">
+                  <Link
+                    to={r.route}
+                    className="inline-flex h-9 items-center rounded-[10px] bg-white px-3.5 text-[14px] font-medium text-ink ring-1 ring-line transition-colors duration-150 hover:bg-fill focus-visible:outline-2 focus-visible:outline-blue-brand"
+                  >
+                    Open
+                  </Link>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </SectionCard>
   );
 }
@@ -510,7 +594,13 @@ export function OverviewPage() {
               label="KYB queue"
               value={String(s.kyb_queue)}
               caption="Businesses waiting for review"
-              chip={s.kyb_queue ? <QueueChip label="Needs review" tint="amber" /> : null}
+              chip={
+                data.queues.overdue?.kyb ? (
+                  <QueueChip label={`${data.queues.overdue.kyb} overdue`} tint="red" />
+                ) : s.kyb_queue ? (
+                  <QueueChip label="Needs review" tint="amber" />
+                ) : null
+              }
               to="/sellers/applications"
             />
             <StatCard
@@ -518,7 +608,13 @@ export function OverviewPage() {
               label="Inspection hub"
               value={String(s.at_hub)}
               caption="Devices at Computer Village"
-              chip={s.at_hub ? <QueueChip label="At hub" tint="blue" /> : null}
+              chip={
+                data.queues.overdue?.inspection_hub ? (
+                  <QueueChip label={`${data.queues.overdue.inspection_hub} check overdue`} tint="red" />
+                ) : s.at_hub ? (
+                  <QueueChip label="At hub" tint="blue" />
+                ) : null
+              }
               to="/backoffice"
             />
           </>
@@ -555,6 +651,7 @@ export function OverviewPage() {
       {tab === 'overview' ? (
         data ? (
           <>
+            {data.review_targets?.length ? <ReviewTargetsCard rows={data.review_targets} now={now} /> : null}
             <ChartCard series={data.series} />
             <AttentionCard data={data.attention} now={now} />
           </>

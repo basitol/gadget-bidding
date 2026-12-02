@@ -5,6 +5,7 @@ import { caseLabel, getCaseForTeam } from '../buyer/case.service';
 import { sellerCode } from '../buyer/sellerSummary.service';
 import { paymentMethodLabel } from '../order/order.service';
 import { IN_REVIEW, caseChip, caseTab, decisionDueAt, sellerReplyBy, type CaseTab } from './caseDesk.logic';
+import { dueSoonBefore, overdueBefore, queueSummary, reviewTiming } from './reviewTargets';
 
 /**
  * The Disputes desk (admin › Disputes): the three tabs with their counts, and what the case page
@@ -68,7 +69,8 @@ export const caseQueue = async (tabRaw: unknown, pageRaw: unknown, limitRaw: unk
   const page = Math.max(1, Math.floor(Number(pageRaw) || 1));
   const limit = Math.min(50, Math.max(1, Math.floor(Number(limitRaw) || 10)));
   const where = tabWhere(tab, now);
-  const [rows, total, open, waiting, resolved] = await Promise.all([
+  const inReview: Prisma.DisputeWhereInput = { status: { in: IN_REVIEW } };
+  const [rows, total, open, waiting, resolved, overdue, dueSoon, oldest] = await Promise.all([
     prisma.dispute.findMany({
       where,
       include: {
@@ -95,6 +97,12 @@ export const caseQueue = async (tabRaw: unknown, pageRaw: unknown, limitRaw: unk
     prisma.dispute.count({ where: tabWhere('open', now) }),
     prisma.dispute.count({ where: tabWhere('waiting', now) }),
     prisma.dispute.count({ where: tabWhere('resolved', now) }),
+    // Against the 48-hour decision target, counted from when the case was opened.
+    prisma.dispute.count({ where: { ...inReview, createdAt: { lt: overdueBefore('dispute', now) } } }),
+    prisma.dispute.count({
+      where: { ...inReview, createdAt: { gte: overdueBefore('dispute', now), lt: dueSoonBefore('dispute', now) } },
+    }),
+    prisma.dispute.findFirst({ where: inReview, orderBy: { createdAt: 'asc' }, select: { createdAt: true } }),
   ]);
 
   return {
@@ -115,10 +123,19 @@ export const caseQueue = async (tabRaw: unknown, pageRaw: unknown, limitRaw: unk
         chip: caseChip({ ...d, returnStatus: d.return?.status ?? null }, now),
         held: o && o.paymentStatus === 'paid' && o.payoutStatus !== 'paid' ? num(o.totalAmount) : null,
         due_at: IN_REVIEW.includes(d.status ?? '') ? decisionDueAt(d.createdAt).toISOString() : null,
+        /** In review: when a decision is due (48 hours after it was opened) and whether that's passed. */
+        review: IN_REVIEW.includes(d.status ?? '') ? reviewTiming('dispute', d.createdAt, now) : null,
       };
     }),
     pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     counts: { open, waiting, resolved },
+    /** Cases in review (open and waiting on the seller) against the 48-hour decision target. */
+    review_target: queueSummary('dispute', {
+      waiting: open + waiting,
+      overdue,
+      due_soon: dueSoon,
+      oldest_from: oldest?.createdAt ?? null,
+    }),
   };
 };
 

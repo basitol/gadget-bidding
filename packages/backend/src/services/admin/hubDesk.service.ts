@@ -21,6 +21,7 @@ import {
   lagosDaysBetween,
   normalizeShelf,
   onTime,
+  COUNTER_CODE_EXAMPLES,
   parseCounterCode,
   startOfLagosDay,
   startOfLagosWeek,
@@ -151,7 +152,7 @@ const secondCheckPending = (o: { secondCheckAt: Date | null; inspection: unknown
 const hasRiderBooking = (v: unknown) =>
   !!v && typeof v === 'object' && !Array.isArray(v) && typeof (v as any).slot_start === 'string';
 
-/* ---------------- One order (Inspection hub › GV-20972) ---------------- */
+/* ---------------- One order (Inspection hub › GB-MX60KXGQ-EBF7) ---------------- */
 
 /** What the listing said, next to each hub check. Never the full IMEI: only the masked one buyers see. */
 const listingSays = (key: string, specs: Specs, condition: string, hubChecklistAt: Date | null, attested: boolean) => {
@@ -586,11 +587,15 @@ const counterMatch = (o: CounterOrder, mode: CounterMode, now: Date) => {
 
 export type CounterMatch = ReturnType<typeof counterMatch>;
 
-/** GET /admin/hub/counter?mode=dropoff|collection&code=GV-21015 */
+/** GET /admin/hub/counter?mode=dropoff|collection&code=GB-MX60KXGQ-EBF7 */
 export const lookupCounter = async (modeRaw: unknown, codeRaw: unknown, now = new Date()) => {
   const mode: CounterMode = modeRaw === 'collection' ? 'collection' : 'dropoff';
   const code = parseCounterCode(codeRaw);
-  if (!code) throw new HubError('Type the order number (GV-21015) or the collection code (CL-20910).');
+  if (!code) {
+    throw new HubError(
+      `That isn’t a code we use. Type the order number (like ${COUNTER_CODE_EXAMPLES.order}) or the collection code (like ${COUNTER_CODE_EXAMPLES.collect}).`
+    );
+  }
   if (code.kind === 'return') {
     const r = await prisma.disputeReturn.findUnique({
       where: { returnCode: code.value },

@@ -123,19 +123,27 @@ export type CounterCode =
   | { kind: 'collect'; value: string }
   | { kind: 'return'; value: string };
 
+/** How the counter's codes look, for placeholders and help text. */
+export const COUNTER_CODE_EXAMPLES = {
+  order: 'GB-MX60KXGQ-EBF7',
+  collect: 'CL-MX60KXGQ-EBF7',
+  return: 'RT-7K3QX',
+} as const;
+
 /**
- * What was typed or scanned at the counter: an order number ("GV-21015", or just "21015"), a
- * collection code for a failed item ("CL-20910") or a buyer's return code ("RT-7K3QX").
+ * What was typed or scanned at the counter: an order number ("GB-MX60KXGQ-EBF7", or just its
+ * "MX60KXGQ-EBF7" part), a collection code for a failed item ("CL-MX60KXGQ-EBF7": the order number
+ * with CL in place of GB) or a buyer's return code ("RT-7K3QX").
  */
 export const parseCounterCode = (raw: unknown): CounterCode | null => {
   if (typeof raw !== 'string') return null;
   const v = raw.trim().toUpperCase().replace(/\s+/g, '');
   if (!v || v.length > 30) return null;
   if (/^RT-[A-Z0-9]{3,10}$/.test(v)) return { kind: 'return', value: v };
-  // Real order numbers are "GB-MX60KXGQ-EBF7", so the collection code is "CL-MX60KXGQ-EBF7".
   const cl = v.match(/^CL-?([A-Z0-9]{3,}(?:-[A-Z0-9]{2,})*)$/);
   if (cl) return { kind: 'collect', value: cl[1] };
-  if (/^\d{3,12}$/.test(v)) return { kind: 'order', value: `GV-${v}` };
+  // Order numbers are GB-<time>-<4 letters or digits>; the part after "GB-" alone is enough.
+  if (/^[A-Z0-9]{5,12}-[A-Z0-9]{3,6}$/.test(v) && /[A-Z]/.test(v)) return { kind: 'order', value: `GB-${v}` };
   if (/^[A-Z]{2,4}-[A-Z0-9-]{3,20}$/.test(v)) return { kind: 'order', value: v };
   return null;
 };
@@ -156,7 +164,7 @@ export type JobStatus = 'needs_rider' | 'assigned' | 'out' | 'done';
 
 const JOB_PREFIX: Record<JobKind, string> = { pickup: 'PU', delivery: 'DL', return: 'BK' };
 
-/** GV-21012 → DL-21012 (delivery), PU-21012 (pickup), BK-21012 (back to the seller). */
+/** GB-MX60KXGQ-EBF7 → DL-MX60KXGQ-EBF7 (delivery), PU-… (pickup), BK-… (back to the seller). */
 export const jobNumber = (kind: JobKind, orderNumber: string) =>
   `${JOB_PREFIX[kind]}-${orderNumber.replace(/^[A-Za-z]+-/, '')}`;
 

@@ -255,13 +255,15 @@ function InspectionTab({ order: o, onSaved }: { order: HubOrder; onSaved: () => 
         </div>
       ) : null}
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[720px] border-collapse text-left">
+      {/* Fits any width without scrolling sideways: the text columns wrap, and below 640 px what the
+          listing says moves under the check's name. */}
+      <div>
+        <table className="w-full border-collapse text-left">
           <thead>
             <tr className="border-b border-line">
               <th scope="col" className={cn(th, 'pl-6')}>Check</th>
-              <th scope="col" className={th}>Listing says</th>
-              <th scope="col" className={cn(th, 'pr-6 text-right')}>Result</th>
+              <th scope="col" className={cn(th, 'hidden sm:table-cell')}>Listing says</th>
+              <th scope="col" className={cn(th, 'w-px whitespace-nowrap pr-6 text-right')}>Result</th>
             </tr>
           </thead>
           <tbody>
@@ -269,9 +271,15 @@ function InspectionTab({ order: o, onSaved }: { order: HubOrder; onSaved: () => 
               const value = show ? results[c.key] : recorded?.checks.find(x => x.key === c.key)?.passed;
               return (
                 <tr key={c.key} className="border-b border-line last:border-0">
-                  <td className={cn(td, 'pl-6 text-[15px] text-ink')}>{c.label}</td>
-                  <td className={cn(td, 'text-[15px] text-slate')}>{c.listing_says}</td>
-                  <td className={cn(td, 'pr-6')}>
+                  <td className={cn(td, 'pl-6 text-[15px] text-ink [overflow-wrap:anywhere] sm:w-[38%]')}>
+                    {c.label}
+                    <span className="mt-0.5 block text-[14px] text-slate sm:hidden">
+                      <span className="sr-only">Listing says: </span>
+                      {c.listing_says}
+                    </span>
+                  </td>
+                  <td className={cn(td, 'hidden text-[15px] text-slate [overflow-wrap:anywhere] sm:table-cell')}>{c.listing_says}</td>
+                  <td className={cn(td, 'w-px whitespace-nowrap pr-6')}>
                     {show ? (
                       <div className="flex justify-end gap-2" role="radiogroup" aria-label={c.label}>
                         <ResultButton on={value === true} tone="ok" onClick={() => setResults(r => ({ ...r, [c.key]: true }))}>

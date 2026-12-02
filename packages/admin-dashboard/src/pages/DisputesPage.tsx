@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { Briefcase, Scale } from 'lucide-react';
 import { toast } from 'sonner';
-import { adminApi } from '@/api';
+import { adminApi, type ReviewQueueSummary } from '@/api';
 import { useConfirmDialog } from '@/components/ConfirmDialogProvider';
 import { redOutline, secondary } from '@/components/SellerApplicationPanel';
 import { Seo } from '@/components/Seo';
+import { DueChip, TargetSummary } from '@/components/reviewTargets';
 import { usePagedRows } from '@/components/TablePager';
 import { Button } from '@/components/ui/button';
 import { refreshQueues } from '@/hooks/useQueues';
@@ -39,12 +40,17 @@ function DisputesDesk() {
   const [params] = useSearchParams();
   const tab = (TABS.find(t => t.key === params.get('tab'))?.key ?? 'open') as CaseTab;
   const [counts, setCounts] = useState<Record<CaseTab, number> | null>(null);
+  /** Cases in review against the 48-hour decision target. */
+  const [target, setTarget] = useState<ReviewQueueSummary | null>(null);
+  const [now, setNow] = useState(Date.now());
   const [refresh, setRefresh] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const rows = usePagedRows<CaseRow>(
     page =>
       caseApi.queue(tab, page, 10).then(r => {
         setCounts(r.counts);
+        setTarget(r.review_target ?? null);
+        setNow(Date.now());
         return r;
       }),
     tab,
@@ -70,6 +76,7 @@ function DisputesDesk() {
         tint="bg-[#FDF0F2]"
         title="Cases"
         description="Buyer reports on delivered orders. Money stays in escrow until you decide."
+        right={<TargetSummary summary={target} />}
       >
         <PagedRowsState
           state={rows}
@@ -91,6 +98,11 @@ function DisputesDesk() {
                     <th scope="col" className={th}>Item</th>
                     <th scope="col" className={th}>Reason</th>
                     <th scope="col" className={th}>Opened</th>
+                    {tab === 'resolved' ? null : (
+                      <th scope="col" className={th}>
+                        Decide by
+                      </th>
+                    )}
                     <th scope="col" className={th}>Status</th>
                     <th scope="col" className={cn(th, 'pr-6 text-right')}>
                       <span className="sr-only">Action</span>
@@ -124,6 +136,11 @@ function DisputesDesk() {
                           </div>
                         </td>
                         <td className={cn(td, 'whitespace-nowrap text-[14px] text-ink')}>{ago(r.opened_at)}</td>
+                        {tab === 'resolved' ? null : (
+                          <td className={cn(td, 'whitespace-nowrap')}>
+                            {r.review ? <DueChip timing={r.review} now={now} /> : <span className="text-[14px] text-slate">—</span>}
+                          </td>
+                        )}
                         <td className={td}>
                           <ToneChip tone={r.chip.tone}>{r.chip.label}</ToneChip>
                         </td>

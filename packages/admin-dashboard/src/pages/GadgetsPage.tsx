@@ -6,6 +6,7 @@ import { ListingAdditionsCard } from '@/components/ListingAdditionsCard';
 import { Seo } from '@/components/Seo';
 import { Chip, Note, redOutline, secondary } from '@/components/SellerApplicationPanel';
 import { ErrorAlert } from '@/components/shared';
+import { DueLine, TargetSummary } from '@/components/reviewTargets';
 import { PageLoadError, usePageStatus } from '@/components/states';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -63,7 +64,10 @@ function QueueItem({ row, selected, now, onOpen }: { row: QueueRow; selected: bo
       >
         <Thumb src={row.image ? mediaUrl(row.image) : null} alt="" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-medium text-ink">{row.title}</span>
+          <span className="flex items-start gap-2">
+            <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-ink">{row.title}</span>
+            {waiting ? <DueLine timing={row.review} now={now} className="shrink-0" /> : null}
+          </span>
           <span className="mt-0.5 block truncate text-[13px] text-slate">
             {[row.seller?.name, whenLine(row, now)].filter(Boolean).join(' · ')}
           </span>
@@ -213,6 +217,7 @@ export function GadgetsPage() {
               </>
             ) : null}
           </p>
+          <TargetSummary summary={summary?.target} className="mt-2" />
         </div>
         {summary ? (
           <div className="flex flex-wrap gap-2">

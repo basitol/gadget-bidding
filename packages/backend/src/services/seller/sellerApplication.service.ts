@@ -18,6 +18,12 @@ import { sellerCode } from '../buyer/sellerSummary.service';
 import { createNotification, notifyAdmins } from '../notification/notification.service';
 import { deletePrivateFile, privateFileUrl, storePrivateFile } from './privateFiles.service';
 import { proofOfAddressStatus } from './listingGate.service';
+import {
+  dueSoonBefore,
+  overdueBefore,
+  queueSummary as targetSummary,
+  reviewDueAt as targetDueAt,
+} from '../admin/reviewTargets';
 
 /* ------------------------------------------------------------------ */
 /* What a seller application is made of                                */
@@ -627,22 +633,6 @@ export const markApprovalSeen = async (userId: string) => {
 
 export type TeamStatusFilter = 'in_review' | 'needs_info' | 'approved' | 'rejected' | 'draft' | 'all';
 
-/** How long our team takes to review. The seller app promises "1–2 working days". */
-export const REVIEW_WORKING_DAYS = 2;
-const LAGOS_OFFSET_MS = 3_600_000;
-
-/** Adds working days (Monday to Friday, Lagos time), keeping the time of day. */
-const addWorkingDays = (from: Date, days: number) => {
-  let t = from.getTime();
-  let left = days;
-  while (left > 0) {
-    t += 86_400_000;
-    const weekday = new Date(t + LAGOS_OFFSET_MS).getUTCDay();
-    if (weekday !== 0 && weekday !== 6) left--;
-  }
-  return new Date(t);
-};
-
 type QueueTimes = Pick<Application, 'status' | 'submittedAt' | 'resubmittedAt' | 'secondReviewRequestedAt'>;
 
 /** When it last came into the queue: sent, the fix sent, or a second review asked for. */
@@ -651,10 +641,28 @@ const queuedAt = (a: QueueTimes) => {
   return times.length ? new Date(Math.max(...times.map(t => t.getTime()))) : null;
 };
 
-/** Review it by this time (only while it's waiting for us). */
-const reviewDueAt = (a: QueueTimes) => {
-  const from = a.status === 'in_review' ? queuedAt(a) : null;
-  return from ? addWorkingDays(from, REVIEW_WORKING_DAYS) : null;
+/**
+ * Review it by this time (only while it's waiting for us): our team's 24-hour target for seller
+ * checks (REVIEW_TARGET_HOURS.kyb). The seller app still tells sellers "1–2 working days".
+ */
+const reviewDueAt = (a: QueueTimes) => (a.status === 'in_review' ? targetDueAt('kyb', queuedAt(a)) : null);
+
+/** Applications waiting for us against the 24-hour target (counted over the whole queue). */
+const reviewTargetSummary = async (waiting: number, now = new Date()) => {
+  const [row] = await prisma.$queryRaw<{ overdue: number; due_soon: number; oldest: Date | null }[]>`
+    SELECT count(*) FILTER (WHERE w.since < ${overdueBefore('kyb', now)})::int AS overdue,
+           count(*) FILTER (WHERE w.since >= ${overdueBefore('kyb', now)} AND w.since < ${dueSoonBefore('kyb', now)})::int AS due_soon,
+           min(w.since) AS oldest
+    FROM (
+      SELECT GREATEST(submitted_at, resubmitted_at, second_review_requested_at) AS since
+      FROM seller_applications WHERE status = 'in_review'
+    ) w`;
+  return targetSummary('kyb', {
+    waiting,
+    overdue: row?.overdue ?? 0,
+    due_soon: row?.due_soon ?? 0,
+    oldest_from: row?.oldest ?? null,
+  });
 };
 
 type DuplicateSource = Pick<Application, 'userId' | 'businessPhone' | 'registrationType' | 'registrationNumber'>;
@@ -838,6 +846,8 @@ export const listForTeam = async (opts: { status: TeamStatusFilter; search?: str
       rejected: counts.rejected ?? 0,
       draft: counts.draft ?? 0,
     },
+    /** Waiting for review against our 24-hour target. */
+    review_target: await reviewTargetSummary(counts.in_review ?? 0),
   };
 };
 

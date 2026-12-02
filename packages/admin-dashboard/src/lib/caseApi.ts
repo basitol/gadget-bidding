@@ -1,4 +1,4 @@
-import { request } from '@/api';
+import { request, type ReviewQueueSummary, type ReviewTiming } from '@/api';
 
 /** Disputes desk calls: the three tabs, the case page's extras, taking a case, messages to one side. */
 
@@ -20,12 +20,16 @@ export type CaseRow = {
   chip: { label: string; tone: CaseTone };
   held: number | null;
   due_at: string | null;
+  /** In review: due 48 hours after it was opened (older servers: missing). */
+  review?: ReviewTiming | null;
 };
 
 export type CaseQueue = {
   data: CaseRow[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
   counts: Record<CaseTab, number>;
+  /** Cases in review against the 48-hour decision target (older servers: missing). */
+  review_target?: ReviewQueueSummary;
 };
 
 export type SellerFile = { url: string; kind: 'photo' | 'video' | 'pdf'; name: string; seconds?: number };
