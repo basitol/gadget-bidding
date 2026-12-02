@@ -22,6 +22,7 @@ const twoStepLine = (t: TwoFactorStatus | null) => {
   if (t.method === 'totp') {
     const left = t.backup_codes_left;
     if (t.backup_codes_total !== undefined && left !== undefined && left <= 2) {
+      if (t.backup_codes_total === 0) return 'On · no backup codes yet';
       return left ? `On · only ${plural(left, 'backup code')} left` : 'On · no backup codes left';
     }
     return 'On · authenticator app';

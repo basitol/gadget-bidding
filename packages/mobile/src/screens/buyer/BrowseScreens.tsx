@@ -189,7 +189,7 @@ export const CategoryBrowseScreen: React.FC<{ navigation: any; route: any }> = (
               onPress={() => navigation.navigate('AuctionDetail', { auctionId: item.id })}
               style={({ pressed }) => [styles.tileWrap, pressed && styles.pressed]}
               accessibilityRole="button"
-              accessibilityLabel={`${item.gadget?.title}, ${formatCurrency(item.current_price)}, ${timeLeft(item.end_time, now)} left, ${bids} bids`}
+              accessibilityLabel={`${item.gadget?.title}, ${formatCurrency(item.current_price)}, ${timeLeft(item.end_time, now)} left, ${bids} bid${bids === 1 ? '' : 's'}`}
             >
               <GlassCard style={styles.tile}>
                 <View style={styles.tileImg}>

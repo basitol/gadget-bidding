@@ -439,7 +439,7 @@ export const PaymentMethodsScreen: React.FC<{ navigation: any }> = ({ navigation
         <GlassCard style={styles.walletCard}>
           <View style={styles.flex}>
             <Text style={styles.rowSub}>Available to bid</Text>
-            <Text style={styles.walletValue}>{formatCurrency(wallet?.available_balance ?? wallet?.balance ?? 0)}</Text>
+            <Text style={styles.walletValue}>{formatCurrency(wallet?.available_balance ?? (wallet?.balance ?? 0) - (wallet?.held_balance ?? 0))}</Text>
             <Text style={styles.rowSub}>Each auction you bid on holds ₦1,000 until it ends.</Text>
           </View>
           <PrimaryButton label="Manage" compact onPress={() => navigation.navigate('Wallet')} />

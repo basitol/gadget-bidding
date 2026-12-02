@@ -148,7 +148,7 @@ export const BuyerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) =
                 </View>
               </View>
               <GadgetImage uri={featured.gadget?.images?.[0]} size={150} style={styles.featuredImage} />
-              <Text style={styles.kicker}>ENDING SOON · {bidsOf(featured)} BIDS</Text>
+              <Text style={styles.kicker}>ENDING SOON · {bidsOf(featured)} {bidsOf(featured) === 1 ? 'BID' : 'BIDS'}</Text>
               <Text style={styles.featuredTitle} numberOfLines={1}>
                 {featured.gadget?.title}
               </Text>

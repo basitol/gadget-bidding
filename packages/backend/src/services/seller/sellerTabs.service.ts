@@ -149,7 +149,8 @@ const describeOrder = (o: SellerOrder) => {
       title: o.auction?.gadget?.title ?? 'Gadget',
       image: firstImage(o.auction?.gadget?.images),
       sold_for: soldPrice(o),
-      payout: num(o.sellerPayout),
+      // Refunded or cancelled: the seller gets nothing, so don't show what they would have.
+      payout: o.paymentStatus === 'refunded' || fs === 'cancelled' ? 0 : num(o.sellerPayout),
       chip,
       // A booked rider brings it in: nothing for the seller to drop off.
       dropoff_due_at: iso(hub.riderBooked ? null : due),
