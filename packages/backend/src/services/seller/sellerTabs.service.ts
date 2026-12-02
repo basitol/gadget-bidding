@@ -1,6 +1,7 @@
 import { SELLER_POLICY } from '@gadget-bidding/shared';
 import prisma from '../../config/prisma';
 import { endedByLabel, enderNames } from './endedBy';
+import { SOLD } from './store.service';
 import { caseLabel } from '../buyer/case.service';
 import { dropoffDueOf, dropoffDueAt } from '../order/order.service';
 import { hubFlags } from './hub.service';
@@ -342,13 +343,13 @@ export const getSellerHome = async (sellerId: string, opts: { forStaff?: boolean
       orderBy: { endTime: 'asc' },
       take: 3,
     }),
+    // Sales in the last 30 days, by the same rule as the Store card's all-time count (DECISIONS:
+    // a sale = delivered, paid and not refunded), dated by when it was delivered.
     prisma.order.count({
       where: {
         sellerId,
-        paymentStatus: 'paid',
-        createdAt: { gte: since30 },
-        NOT: { fulfillmentStatus: 'cancelled' },
-        disputes: { none: { outcome: 'refund' } },
+        ...SOLD,
+        events: { some: { kind: 'fulfillment', status: 'delivered', createdAt: { gte: since30 } } },
       },
     }),
     prisma.rating.aggregate({ where: { rateeId: sellerId }, _avg: { score: true }, _count: { _all: true } }),

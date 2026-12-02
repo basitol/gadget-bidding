@@ -282,7 +282,8 @@ export const SellerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) 
 
         <View style={styles.stats}>
           {[
-            { value: home ? String(home.stats.sold_30d) : '–', label: 'Sold · 30 days' },
+            // Same rule as the Store card's count (delivered, paid, not refunded), over the last 30 days.
+            { value: home ? String(home.stats.sold_30d) : '–', label: `${home?.stats.sold_30d === 1 ? 'Sale' : 'Sales'} · last 30 days` },
             { value: home?.stats.rating != null ? home.stats.rating.toFixed(1) : '–', label: 'Rating' },
             { value: home?.stats.on_time_dropoff != null ? `${home.stats.on_time_dropoff}%` : '–', label: 'On-time drop-off' },
           ].map(s => (

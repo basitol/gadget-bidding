@@ -40,8 +40,11 @@ export type StoreHours = Record<Day, { open: string; close: string } | null>;
 
 /** Orders that reached the buyer, refunded or not. "As described" is measured against these. */
 const COMPLETED: Prisma.OrderWhereInput = { fulfillmentStatus: 'delivered' };
-/** Sales: delivered, paid and not refunded after a case. Same as the buyer store's sales count. */
-const SOLD: Prisma.OrderWhereInput = {
+/**
+ * Sales: delivered, paid and not refunded after a case. Same as the buyer store's sales count and the
+ * seller Home's "Sales · last 30 days" (sellerTabs.service).
+ */
+export const SOLD: Prisma.OrderWhereInput = {
   fulfillmentStatus: 'delivered',
   paymentStatus: 'paid',
   disputes: { none: { outcome: 'refund' } },
