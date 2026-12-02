@@ -83,6 +83,8 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 
 ## Money
 
+
+- **Checkout offers the wallet first when it covers the total (2026-12-02, owner asked).** Uses the existing `POST /orders/:id/confirm-payment` (order row lock, other holds excluded from available balance, idempotency key). When the wallet is short the option shows how much to add and opens the wallet. — *Buyers top up wallets; paying from them needed a card for no reason.*
 - **Paystack is the live gateway; bank transfer and USSD use the Paystack Charge API** (USSD only GTBank 737, Zenith 966, UBA 919 work).
 - **Saved cards store the Paystack authorization (backend only). "+ Add card" = ₦50 card-only check refunded immediately (`metadata.purpose 'card_verification'`); the webhook branches on it before order/wallet logic.** — *Otherwise the webhook would credit ₦50 as wallet funding.*
 - **Seller payouts: one batch per seller per 6 pm Lagos run** (`payouts.service.ts runDuePayouts`, every job tick, under `pg_advisory_xact_lock`). Failed/reversed → orders back to `ready`. Charges are taken whole, oldest first, never split, only while payout stays > ₦0.
