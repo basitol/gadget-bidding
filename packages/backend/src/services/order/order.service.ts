@@ -365,6 +365,8 @@ export const getOrderById = async (
       auction: {
         include: {
           gadget: true,
+          // Was it bought with buy-now (checkout wording: unpaid goes back to the seller, not a next bidder).
+          bids: { where: { isBuyNow: true }, select: { bidderId: true }, take: 1 },
         },
       },
       buyer: {
@@ -407,6 +409,8 @@ export const getOrderByNumber = async (
       auction: {
         include: {
           gadget: true,
+          // Was it bought with buy-now (checkout wording: unpaid goes back to the seller, not a next bidder).
+          bids: { where: { isBuyNow: true }, select: { bidderId: true }, take: 1 },
         },
       },
       buyer: {
@@ -2256,6 +2260,7 @@ const formatOrderWithDetails = (order: any): OrderWithDetails => {
     total_amount: toNumber(order.totalAmount),
     delivery_fee: toNumber(order.deliveryFee),
     item_amount: toNumber(order.totalAmount) - toNumber(order.deliveryFee),
+    bought_now: !!order.auction?.bids?.some((b: { bidderId: string | null }) => b.bidderId === order.buyerId),
     delivery_method: order.deliveryMethod ?? 'delivery',
     platform_fee: toNumber(order.platformFee),
     seller_payout: toNumber(order.sellerPayout),

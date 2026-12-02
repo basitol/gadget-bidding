@@ -496,10 +496,21 @@ export const buyNow = async <T = undefined>(
       throw new Error('Auction is not active');
     }
 
+    // Past its end time but not yet closed by the job: same answer as a late bid.
+    if (auction.endTime <= new Date()) {
+      throw new Error('Auction has ended');
+    }
+
     // Check if buy now is available
     if (!auction.buyNowPrice) {
       logger.error('BuyNow: Buy now price not set');
       throw new Error('Buy now is not available for this auction');
+    }
+
+    // Once bids reach the buy-now price, buying at it would beat the top bidder for the same or
+    // less: buy now closes and the auction carries on (2026-12-02).
+    if (auction.totalBids > 0 && auction.currentPrice >= auction.buyNowPrice) {
+      throw new Error('Bids have reached the buy-now price, so buy now has closed. You can still bid.');
     }
 
     // Prevent seller from buying their own item

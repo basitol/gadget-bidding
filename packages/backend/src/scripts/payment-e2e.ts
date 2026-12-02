@@ -1115,6 +1115,45 @@ const testBuyNowIsAtomic = async () => {
 };
 
 /**
+ * Buy now closes once bids reach its price (buying at it would beat the top bidder for the same
+ * or less), and after the end time even before the job has closed the auction.
+ */
+const testBuyNowClosesAtItsPrice = async () => {
+  const { auctionId } = await createLiveAuction(2701, { buyNowPrice: 12000 });
+  const bidder = await createUser('bidder', 27012, 5000);
+  const buyer = await createUser('bidder', 27013, 5000);
+
+  // A bid at the buy-now price closes it.
+  await biddingService.placeBid(bidder.id, { auction_id: auctionId, amount: 12000 });
+  let closed = '';
+  try {
+    await biddingService.buyNow(buyer.id, auctionId, (tx, won) =>
+      orderService.createOrderFromAuctionInTx(tx, auctionId, buyer.id, won.amount)
+    );
+  } catch (error) {
+    closed = error instanceof Error ? error.message : String(error);
+  }
+  assert(/buy now has closed/i.test(closed), `Buy-now at or below the top bid was not refused (${closed || 'it went through'})`);
+  const still = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(still.status === 'active' && !still.winnerId, 'Refused buy-now changed the auction');
+  assert(
+    (await prisma.bidHold.count({ where: { walletId: buyer.walletId } })) === 0,
+    'Refused buy-now left a ₦1,000 hold'
+  );
+
+  // Past its end time, not yet closed by the job: refused like a late bid.
+  const late = await createLiveAuction(2702, { buyNowPrice: 30000 });
+  await prisma.auction.update({ where: { id: late.auctionId }, data: { endTime: new Date(Date.now() - 1000) } });
+  let ended = '';
+  try {
+    await biddingService.buyNow(buyer.id, late.auctionId);
+  } catch (error) {
+    ended = error instanceof Error ? error.message : String(error);
+  }
+  assert(/has ended/i.test(ended), `Buy-now after the end time was not refused (${ended || 'it went through'})`);
+};
+
+/**
  * Ending an auction releases the losers' ₦1,000 holds in the same transaction (with a ledger
  * row), keeps the winner's, and leaves an auction alone if a late bid pushed its end time out.
  */
@@ -2910,6 +2949,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Missed payment keeps commitment and offers second chance', testMissedPaymentSecondChance],
   ['Simultaneous equal bids: only one wins', testConcurrentBidsAreSerialised],
   ['Buy-now order is atomic', testBuyNowIsAtomic],
+  ['Buy-now closes once bids reach its price, and after the end time', testBuyNowClosesAtItsPrice],
   ['Auction end releases losers’ holds atomically', testEndAuctionReleasesHolds],
   ['Order changes notify admins on commit only', testOrderUpdateNotifies],
   ['₦5,000 fee blocks bidding until paid once from the wallet', testMissedPaymentFee],
