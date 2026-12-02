@@ -80,7 +80,8 @@ export const SellerNotificationSettingsScreen: React.FC<{ navigation: any }> = (
               <Switch
                 value={prefs[r.key]}
                 onValueChange={v => change({ [r.key]: v }, { ...prefs, [r.key]: v })}
-                trackColor={{ false: '#EDEFF4', true: G.blue }}
+                trackColor={{ false: G.faint, true: G.blue }}
+                ios_backgroundColor={G.faint}
                 thumbColor="#FFFFFF"
                 accessibilityLabel={`${r.title}: ${r.sub}`}
               />
@@ -117,7 +118,8 @@ export const SellerNotificationSettingsScreen: React.FC<{ navigation: any }> = (
           <Switch
             value={prefs.quiet_hours}
             onValueChange={v => change({ quiet_hours: v }, { ...prefs, quiet_hours: v })}
-            trackColor={{ false: '#EDEFF4', true: G.blue }}
+            trackColor={{ false: G.faint, true: G.blue }}
+            ios_backgroundColor={G.faint}
             thumbColor="#FFFFFF"
             accessibilityLabel="Quiet hours"
           />

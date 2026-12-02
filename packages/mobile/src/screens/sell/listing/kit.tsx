@@ -238,9 +238,9 @@ export const SwitchCard: React.FC<{
       <Switch
         value={on}
         onValueChange={onChange}
-        trackColor={{ true: G.blue, false: '#E3E6EE' }}
+        trackColor={{ true: G.blue, false: G.faint }}
         thumbColor="#FFFFFF"
-        ios_backgroundColor="#E3E6EE"
+        ios_backgroundColor={G.faint}
         accessibilityRole="switch"
         accessibilityLabel={title}
         accessibilityState={{ checked: on }}

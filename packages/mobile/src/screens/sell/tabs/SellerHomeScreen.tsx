@@ -252,7 +252,8 @@ export const SellerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) 
           {home?.live.map((a, i) => (
             <Pressable
               key={a.id}
-              onPress={() => navigation.navigate('AuctionDetail', { auctionId: a.id })}
+              // Their own listing: Manage listing (edit, end, pause), not the buyer's auction page.
+              onPress={() => navigation.navigate('ManageListing', { auctionId: a.id })}
               style={({ pressed }) => [styles.liveRow, i < home.live.length - 1 && styles.rowLine, pressed && styles.pressed]}
               accessibilityRole="button"
             >

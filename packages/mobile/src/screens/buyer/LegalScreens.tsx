@@ -538,9 +538,9 @@ export const PrivacyDataScreen: React.FC<{ navigation: any }> = ({ navigation })
               <Switch
                 value={p[s.key]}
                 onValueChange={v => change(s.key, v)}
-                trackColor={{ false: '#EDEFF4', true: G.blue }}
+                trackColor={{ false: G.faint, true: G.blue }}
                 thumbColor="#FFFFFF"
-                ios_backgroundColor="#EDEFF4"
+                ios_backgroundColor={G.faint}
                 accessibilityLabel={s.title}
                 accessibilityHint={s.sub}
               />

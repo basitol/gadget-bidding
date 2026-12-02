@@ -1182,7 +1182,8 @@ export const AutoBidScreen: React.FC<{ navigation: any; route: any }> = ({
               <Switch
                 value={notify}
                 onValueChange={setNotify}
-                trackColor={{ false: '#D8DCE6', true: G.blue }}
+                trackColor={{ false: G.faint, true: G.blue }}
+                ios_backgroundColor={G.faint}
                 thumbColor="#FFFFFF"
                 accessibilityLabel="Tell me when I hit my max"
               />

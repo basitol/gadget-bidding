@@ -2,7 +2,7 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-02_
 
 ## Where things are
 
@@ -50,7 +50,15 @@ Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.
 
 - Seller (QA) listed an iPhone 13 (8-step wizard, 6 photos) → admin approved → buyer bid → auction ended → order (₦250,100 + ₦3,500 delivery = ₦253,600; seller ₦235,094 after 6%) → paid with Paystack test card 4081 → seller "Send to hub" (drop-off QR) → admin Inspection hub: check in, 7/7 checks, ship (tracking), mark delivered → buyer "Yes, it's all good" → payout `ready`, in Payouts › Order escrow for the 6 pm run (run itself covered by the payment harness). Also seen working: missed-payment fee gate before bidding, declined saved card ("No money was taken").
 - Fixed (uncommitted): photo picker error was raw ("Failed to read picked image…") → plain message; "1 bids" → "1 bid" (order page, auction cards); "Bidding is back on" showed a red lock → green tick; DB pool pinned to `TimeZone=UTC` (a Mac's local Postgres in Africa/Lagos put raw-SQL times an hour off, e.g. approved auctions ended an hour late locally; production is already GMT).
-- Not walked: seller listing manage (edit/end/pause), failed hub check path, seller payout account + 2-step set-up, the 6 pm run in the app.
+- Not walked: the 6 pm run in the app.
+
+## Walked on screen: seller manage, failed hub check, payout account + 2-step (2026-12-02, uncommitted fixes)
+
+- **Manage listing:** edit price/description ("Changes saved"), end (reason picked → Didn't sell + Relist), pause = Store details › Away mode (server blocks new listings). Fixed: seller home "Live now" rows and new-bid/approved notifications opened the buyer's auction page → now `ManageListing`.
+- **Failed hub check** (wallet-paid GB-MX60KXGQ-EBF7): seller "Send to hub" → counter check-in (3 ID ticks, shelf A-03) → 5/7 with a note → seller saw "Didn't pass · choose", picked Collect → buyer wallet +₦53,600 (bid + delivery), `refunded`/`cancelled`, both handovers logged. Fixed: the counter couldn't find collection codes (`CL-MX60KXGQ-EBF7`; parser only took digits, real order numbers are `GB-<time>-<4>`) — `parseCounterCode` + exact-suffix lookup, tests added; buyer title "being refunded" → "was refunded" for wallet refunds.
+- **Payout account + 2-step:** name mismatch refused in plain words ("TEST ACCOUNT … — payouts can only go to QA Gadgets Ltd"); 2-step by authenticator (password → key → code → on), banner gone; save with password → "Payout account added". Paystack test bank only resolves to "TEST ACCOUNT <number>", so the save path needed the QA seller's business name set to match for the walk (restored after).
+- **Switches:** off state was white on white; every switch now uses Faint `#A9AEBB` off (themed screens: `textMuted`), per the guide's "grey when off".
+- Local QA seller now has 2-step (authenticator) on and a Test Bank payout account.
 
 ## Just finished: ready for more than one server (2026-12-02, ROADMAP #14)
 

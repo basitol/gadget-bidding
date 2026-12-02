@@ -189,7 +189,7 @@ export const SellerNotificationsScreen: React.FC<{ navigation: any }> = ({ navig
     if (n.action && n.kind !== 'sold') return runAction(n);
     if (n.kind === 'sold') return n.order_id ? navigation.navigate('SellerOrder', { orderId: n.order_id }) : navigation.navigate('MainTabs', { screen: 'Orders' });
     if (n.auction_id && ['new_bid', 'approved', 'bidding_ended'].includes(n.kind)) {
-      return navigation.navigate('AuctionDetail', { auctionId: n.auction_id });
+      return navigation.navigate('ManageListing', { auctionId: n.auction_id });
     }
     if (n.kind === 'unsold') return navigation.navigate('MainTabs', { screen: 'Listings', params: { tab: 'unsold' } });
     if (n.kind === 'application') return navigation.navigate('SellerStatus');

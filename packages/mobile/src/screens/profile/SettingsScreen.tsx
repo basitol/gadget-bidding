@@ -241,9 +241,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         : 'Tap to turn on alerts for this phone';
 
   const switchColors = {
-    trackColor: { false: colors.border, true: colors.primary },
+    trackColor: { false: colors.textMuted, true: colors.primary },
     thumbColor: '#FFFFFF',
-    ios_backgroundColor: colors.border,
+    ios_backgroundColor: colors.textMuted,
   } as const;
 
   const handleLogout = () => {

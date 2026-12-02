@@ -606,9 +606,17 @@ export const lookupCounter = async (modeRaw: unknown, codeRaw: unknown, now = ne
   if (code.kind === 'collect' && mode === 'dropoff') {
     throw new HubError('That’s a collection code. Switch to Collection to hand the item back.', 409);
   }
+  // A collection code is the order number with "CL" in place of its prefix: match all of the
+  // rest, so a short code ("CL-EBF7") can't pick up some other order that happens to end the same.
   const o =
     code.kind === 'collect'
-      ? await prisma.order.findFirst({ where: { orderNumber: { endsWith: `-${code.value}` } }, select: counterSelect })
+      ? (
+          await prisma.order.findMany({
+            where: { orderNumber: { endsWith: `-${code.value}` } },
+            select: counterSelect,
+            take: 5,
+          })
+        ).find(r => r.orderNumber.replace(/^[A-Za-z]+-/, '') === code.value)
       : await prisma.order.findUnique({ where: { orderNumber: code.value }, select: counterSelect });
   if (!o) throw new HubError(`No order with the code ${code.kind === 'collect' ? `CL-${code.value}` : code.value}.`, 404);
   return counterMatch(o, mode, now);
