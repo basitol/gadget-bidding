@@ -18,7 +18,7 @@ import { api, getErrorMessage, auctionService, notificationService } from '../..
 import { useToastStore } from '../../../store/toastStore';
 import { formatCurrency } from '../../../utils';
 import { sellerTabsService, byWhen, hoursLeft } from '../../../services/sellerTabs.service';
-import { useIsStoreStaff } from '../../../hooks';
+import { useIsStoreStaff, useLiveAlerts } from '../../../hooks';
 
 type Filter = 'all' | 'sales' | 'listings' | 'money';
 
@@ -123,6 +123,8 @@ export const SellerNotificationsScreen: React.FC<{ navigation: any }> = ({ navig
       load(filter);
     }, [load, filter])
   );
+  // New alerts show while the list is open.
+  useLiveAlerts(() => load(filter));
 
   const markRead = (n: FeedItem) => {
     if (n.is_read) return;

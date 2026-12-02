@@ -45,12 +45,13 @@ const RULES: Rule[] = [
 
   /* ---- Owner only: sign-in security and the account ---- */
   { test: /^\/auth\/(2fa|reauth)(\/|$)/, access: 'owner' },
-  { test: /^\/me\/(contact|account|profile|privacy|data-request)(\/|$)/, access: 'owner' },
+  { test: /^\/me\/(contact|account|profile|privacy|data-request|social-accounts)(\/|$)/, access: 'owner' },
   // The store's alert switches (Store › Notifications).
   { test: /^\/notifications\/preferences$/, access: 'owner' },
 
   /* ---- Owner only: the store itself ---- */
   { test: /^\/seller\/close(\/|$)/, access: 'owner' },
+  // The team, and what each staff member did (/seller/store/staff/:id/activity).
   { test: /^\/seller\/store\/staff(\/|$)/, access: 'owner' },
   // Business documents and the seller application (the owner's KYB).
   { test: /^\/seller\/application(\/|$)/, access: 'owner' },

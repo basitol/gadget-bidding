@@ -128,6 +128,9 @@ export const StoreStaffScreen: React.FC<{ navigation: any }> = ({ navigation }) 
     }
   };
 
+  /** What they changed for the store lately. */
+  const openActivity = (p: Person) => navigation.navigate('StoreStaffActivity', { staffId: p.id, name: p.full_name });
+
   const remove = (id: string, who: string) =>
     Alert.alert(
       `Remove ${who}?`,
@@ -178,42 +181,52 @@ export const StoreStaffScreen: React.FC<{ navigation: any }> = ({ navigation }) 
 
         {data.staff.map(p => (
           <GlassCard key={p.id} style={styles.person}>
-            <Initials name={p.full_name} />
-            <View style={shared.flex}>
-              <Text style={styles.name}>{p.full_name}</Text>
-              {p.email ? (
-                <Text style={styles.meta} numberOfLines={1}>
-                  {p.email}
-                </Text>
-              ) : null}
-              <Text style={styles.meta}>
-                {['Staff', p.id_label ? inSentence(p.id_label) : null, `added ${shortDay(p.added_at)}`]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </Text>
-              <View style={styles.statusRow}>
-                <View style={[styles.status, { backgroundColor: STATUS[p.status].tone.bg }]}>
-                  <Text style={[styles.statusText, { color: STATUS[p.status].tone.text }]}>
-                    {STATUS[p.status].label(p)}
+            {/* Tap someone to see what they changed for the store. */}
+            <Pressable
+              onPress={() => openActivity(p)}
+              style={({ pressed }) => [styles.personMain, pressed && shared.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel={`${p.full_name}. See what they changed for your store`}
+            >
+              <Initials name={p.full_name} />
+              <View style={shared.flex}>
+                <Text style={styles.name}>{p.full_name}</Text>
+                {p.email ? (
+                  <Text style={styles.meta} numberOfLines={1}>
+                    {p.email}
                   </Text>
-                </View>
-                {p.status === 'invited' ? (
-                  <Pressable
-                    onPress={() => resend(p)}
-                    disabled={busy === `invite:${p.id}`}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Resend invite to ${p.full_name}`}
-                  >
-                    {busy === `invite:${p.id}` ? (
-                      <ActivityIndicator size="small" color={G.blue} />
-                    ) : (
-                      <Text style={styles.resend}>Resend invite</Text>
-                    )}
-                  </Pressable>
                 ) : null}
+                <Text style={styles.meta}>
+                  {['Staff', p.id_label ? inSentence(p.id_label) : null, `added ${shortDay(p.added_at)}`]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+                <View style={styles.statusRow}>
+                  <View style={[styles.status, { backgroundColor: STATUS[p.status].tone.bg }]}>
+                    <Text style={[styles.statusText, { color: STATUS[p.status].tone.text }]}>
+                      {STATUS[p.status].label(p)}
+                    </Text>
+                  </View>
+                  {p.status === 'invited' ? (
+                    <Pressable
+                      onPress={() => resend(p)}
+                      disabled={busy === `invite:${p.id}`}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Resend invite to ${p.full_name}`}
+                    >
+                      {busy === `invite:${p.id}` ? (
+                        <ActivityIndicator size="small" color={G.blue} />
+                      ) : (
+                        <Text style={styles.resend}>Resend invite</Text>
+                      )}
+                    </Pressable>
+                  ) : p.status === 'joined' ? (
+                    <Text style={styles.resend}>See activity</Text>
+                  ) : null}
+                </View>
               </View>
-            </View>
+            </Pressable>
             <Pressable
               onPress={() => remove(p.id, p.full_name)}
               disabled={busy === p.id}
@@ -246,7 +259,7 @@ export const StoreStaffScreen: React.FC<{ navigation: any }> = ({ navigation }) 
 
         <Note style={styles.note}>
           Money stays with you. Staff can't see payouts or the wallet, change the payout account, accept refunds, turn
-          off 2-step, change the team or close the store. What each person does is kept in our records.
+          off 2-step, change the team or close the store. Tap someone to see what they changed for your store.
         </Note>
       </ScrollView>
 
@@ -369,6 +382,7 @@ const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
   },
+  personMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   avatar: {
     width: 44,
     height: 44,

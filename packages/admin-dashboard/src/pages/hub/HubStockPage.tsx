@@ -17,7 +17,8 @@ import { Card, HubNav, ItemThumb, LocalTabs, ToneChip, errText, useLoad } from '
 
 /**
  * /backoffice/stock — what's on our shelves (design: Hub & riders › Hub stock): items at the hub,
- * their shelf, where each one stands, how long it's been here and the next step.
+ * their shelf, where each one stands, how long it's been here and the next step. Items waiting for
+ * their seller also show how long they've waited and the storage charged so far.
  */
 
 type Filter = 'all' | StockFilter;
@@ -183,6 +184,7 @@ export function HubStockPage() {
                       </td>
                       <td className={cn(td, 'whitespace-nowrap text-[14px]', r.days > 7 ? 'font-medium text-[#D9536A]' : 'text-ink')}>
                         {r.at_hub_label}
+                        {r.storage ? <StorageLine storage={r.storage} /> : null}
                       </td>
                       <td className={cn(td, 'text-[14px] text-ink')}>{r.next}</td>
                       <td className={cn(td, 'pr-6 text-right')}>
@@ -205,6 +207,25 @@ export function HubStockPage() {
           <TablePager pager={pager} />
         </Card>
       )}
+    </div>
+  );
+}
+
+const naira = (n: number) => `₦${Math.round(n).toLocaleString('en-NG')}`;
+const dayShort = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Africa/Lagos' });
+
+/** Under "At hub" for items waiting for their seller: days waiting and the storage charged so far. */
+function StorageLine({ storage: st }: { storage: NonNullable<StockRow['storage']> }) {
+  const waiting = `Waiting ${st.days} ${st.days === 1 ? 'day' : 'days'}`;
+  const fee =
+    st.fee_so_far > 0
+      ? `${naira(st.fee_so_far)} storage so far`
+      : `Free until ${dayShort(st.free_until)}`;
+  return (
+    <div className="mt-0.5 text-[13px] font-normal">
+      <div className="text-slate">{waiting}</div>
+      <div className={st.fee_so_far > 0 ? 'font-medium text-[#DB7A2E]' : 'text-slate'}>{fee}</div>
+      {st.may_dispose ? <div className="font-medium text-[#D9536A]">Over 30 days · may be disposed of</div> : null}
     </div>
   );
 }

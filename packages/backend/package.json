@@ -23,7 +23,8 @@
     "smoke:admin": "node scripts/admin-smoke.js",
     "env:audit": "pnpm build && node scripts/env-audit.js",
     "webhook:replay:paystack": "node scripts/paystack-webhook-replay.js",
-    "seed:staging": "ts-node src/scripts/seed-staging.ts"
+    "seed:staging": "ts-node src/scripts/seed-staging.ts",
+    "bootstrap:admin": "ts-node --transpile-only src/scripts/bootstrap-admin.ts"
   },
   "dependencies": {
     "@gadget-bidding/shared": "workspace:*",

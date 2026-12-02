@@ -284,27 +284,9 @@ export function UsersPage({
     void runProfileAction(id, () => adminApi.rejectGadget(id, reason));
   };
 
-  const cancelSellerAuction = async (auction: {
-    id: string;
-    title: string;
-    total_bids: number;
-  }) => {
-    const hasBids = Number(auction.total_bids || 0) > 0;
-    const message = hasBids
-      ? `Force-cancel "${auction.title}"? It has ${auction.total_bids} bid(s).`
-      : `Cancel "${auction.title}"?`;
-    if (
-      !(await confirm({
-        title: 'Cancel auction',
-        description: message,
-        danger: true,
-        confirmLabel: 'Cancel auction',
-      }))
-    )
-      return;
-    void runProfileAction(auction.id, () =>
-      adminApi.cancelAuction(auction.id, hasBids)
-    );
+  // Cancelling needs a reason (and a second admin once there are bids): it lives on the auction page.
+  const cancelSellerAuction = async (auction: { id: string; title: string; total_bids: number }) => {
+    window.location.assign(`/auctions/${auction.id}`);
   };
 
   const approveSellerKyb = () => {

@@ -19,7 +19,7 @@ import {
   formatCountdown,
   getConditionLabel,
 } from '../../utils';
-import { mediaUrl } from '../../utils/images';
+import { thumbUrl } from '../../utils/images';
 
 const { width } = Dimensions.get('window');
 
@@ -55,7 +55,7 @@ export const LiveAuctionCard: React.FC<LiveAuctionCardProps> = ({
   }, [auction.end_time]);
 
   const imageUri =
-    mediaUrl(auction.gadget?.images?.[0]) ||
+    thumbUrl(auction.gadget?.images?.[0], 400) ||
     'https://via.placeholder.com/400x260';
   const subtitle = [
     auction.gadget?.brand,

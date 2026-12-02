@@ -15,9 +15,11 @@ import {
   PaymentMethodsScreen,
   PersonalDetailsScreen,
   SecurityScreen,
+  WithdrawalAccountScreen,
   BuyerNotificationsScreen,
   AuctionScreen,
   PlaceBidScreen,
+  BuyNowScreen,
   BidPlacedScreen,
   OutbidScreen,
   AutoBidScreen,
@@ -109,6 +111,7 @@ export const BuyerNavigator: React.FC = () => {
       <RootStack.Screen name="MainTabs" component={BuyerTabs as any} />
       <RootStack.Screen name="AuctionDetail" component={AuctionScreen as any} />
       <RootStack.Screen name="PlaceBid" component={PlaceBidScreen as any} />
+      <RootStack.Screen name="BuyNow" component={BuyNowScreen as any} />
       <RootStack.Screen name="BidPlaced" component={BidPlacedScreen as any} />
       <RootStack.Screen name="Outbid" component={OutbidScreen as any} />
       <RootStack.Screen name="AutoBid" component={AutoBidScreen as any} />
@@ -169,6 +172,7 @@ export const BuyerNavigator: React.FC = () => {
       />
       {/* Also available above tabs so detail flows can open wallet full-screen */}
       <RootStack.Screen name="Wallet" component={WalletScreen as any} />
+      <RootStack.Screen name="WithdrawalAccount" component={WithdrawalAccountScreen as any} />
     </RootStack.Navigator>
   );
 };

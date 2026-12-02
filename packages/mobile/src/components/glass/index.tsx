@@ -16,7 +16,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { fonts } from '../../constants';
 import { requireOptionalNativeModule } from 'expo';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, thumbUrl } from '../../utils';
 
 /**
  * Real backdrop blur needs expo-blur's native view, which only exists in builds made after it
@@ -262,7 +262,8 @@ export const GadgetImage: React.FC<{ uri?: string | null; size?: number; style?:
   size = 96,
   style,
 }) => {
-  const src = mediaUrl(uri);
+  // A copy sized for this tile (Cloudinary), not the full photo: lists stay light on mobile data.
+  const src = thumbUrl(uri, size);
   return (
     <View style={[styles.imageTile, style]}>
       {src ? (

@@ -311,6 +311,7 @@ export const createDispute = async (req: Request, res: Response) => {
 
     sendSuccess(res, dispute, 'Dispute opened successfully', 201);
   } catch (error: any) {
+    if (error instanceof orderService.CaseWindowError) return sendError(res, error.message, 409);
     logger.error('Create dispute error:', error);
     sendError(res, error.message || 'Failed to open dispute', 400);
   }

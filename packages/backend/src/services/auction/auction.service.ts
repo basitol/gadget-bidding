@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma';
+import { Prisma } from '../../generated/prisma';
 import {
   Auction,
   CreateAuctionRequest,
@@ -10,6 +11,8 @@ import logger from '../../utils/logger';
 import config from '../../config';
 import * as notificationService from '../notification/notification.service';
 import { sellerCode } from '../buyer/sellerSummary.service';
+import { lockAuction } from '../bidding/bidding.service';
+import * as walletService from '../wallet/wallet.service';
 
 // Helper to convert Prisma Decimal to number
 const toNumber = (value: any): number => {
@@ -444,17 +447,32 @@ export const updateAuction = async (
 /**
  * Cancel auction
  */
+export type CancelledAuction = {
+  title: string | null;
+  sellerId: string | null;
+  /** Everyone who bid: their ₦1,000 commitments were released. */
+  bidderIds: string[];
+  bids: number;
+};
+
+/**
+ * Cancel an auction. A seller (or an admin without `force`) only before the first bid; an admin
+ * with `force` (services/admin/auctionCancel.service.ts, approved by a second admin) also after.
+ * One transaction that starts with the same lock as placeBid/buyNow/endAuction, so no bid lands
+ * while it's being cancelled; every held ₦1,000 commitment is released inside it (with its wallet
+ * line) and auto-bids stop. The caller tells bidders and the seller.
+ */
 export const cancelAuction = async (
   auctionId: string,
   sellerId: string,
   options?: { force?: boolean; asAdmin?: boolean }
-): Promise<void> => {
+): Promise<CancelledAuction> => {
   return prisma.$transaction(async tx => {
-    // Get auction
+    await lockAuction(tx, auctionId);
+
     const auction = await tx.auction.findFirst({
-      where: options?.asAdmin
-        ? { id: auctionId }
-        : { id: auctionId, sellerId },
+      where: options?.asAdmin ? { id: auctionId } : { id: auctionId, sellerId },
+      include: { gadget: { select: { title: true, sellerId: true } } },
     });
 
     if (!auction) {
@@ -465,22 +483,27 @@ export const cancelAuction = async (
       throw new Error(`Cannot cancel an auction that is already ${auction.status}`);
     }
 
-    // Can only cancel scheduled auctions or active auctions with no bids
-    // Admins may force-cancel active auctions with bids.
-    if (!options?.force && auction.status !== 'scheduled') {
-      const bidsCount = await tx.bid.count({
-        where: { auctionId },
-      });
-
-      if (bidsCount > 0) {
-        throw new Error('Cannot cancel auction with existing bids');
-      }
+    const bids = await tx.bid.count({ where: { auctionId } });
+    if (!options?.force && bids > 0) {
+      throw new Error('Cannot cancel auction with existing bids');
     }
 
-    // Cancel auction
+    // Every bidder's ₦1,000 commitment comes back.
+    const held = await tx.bidHold.findMany({
+      where: { bid: { auctionId }, status: 'held' },
+      select: { bid: { select: { id: true } } },
+    });
+    for (const h of held) {
+      if (h.bid?.id) await walletService.releaseHold(h.bid.id, tx);
+    }
+    await tx.autoBid.updateMany({
+      where: { auctionId, isActive: true },
+      data: { isActive: false, updatedAt: new Date() },
+    });
+
     await tx.auction.update({
       where: { id: auctionId },
-      data: { status: 'cancelled' },
+      data: { status: 'cancelled', updatedAt: new Date() },
     });
 
     // Update gadget status back to approved
@@ -491,9 +514,21 @@ export const cancelAuction = async (
       });
     }
 
+    const bidders = await tx.bid.findMany({
+      where: { auctionId, bidderId: { not: null } },
+      select: { bidderId: true },
+      distinct: ['bidderId'],
+    });
+
     logger.info(
-      `Auction cancelled: ${auctionId}${options?.asAdmin ? ' (admin)' : ''}`
+      `Auction cancelled: ${auctionId}${options?.asAdmin ? ' (admin)' : ''}; ${bids} bid(s), ${held.length} hold(s) released`
     );
+    return {
+      title: auction.gadget?.title ?? null,
+      sellerId: auction.sellerId ?? auction.gadget?.sellerId ?? null,
+      bidderIds: bidders.map(b => b.bidderId!).filter(Boolean),
+      bids,
+    };
   });
 };
 
@@ -598,33 +633,42 @@ export const relistAuction = async (
  * category (for the brand chips on a category page).
  */
 export const getLiveFacets = async (categorySlug?: string) => {
-  const live = await prisma.auction.findMany({
-    where: { status: 'active', endTime: { gt: new Date() } },
-    select: { gadget: { select: { brand: true, category: { select: { slug: true, name: true } } } } },
-  });
-  const categories = new Map<string, { slug: string; name: string; count: number }>();
-  const brands = new Map<string, { brand: string; count: number }>();
-  let total = 0;
-  for (const a of live) {
-    const c = a.gadget?.category;
-    if (c?.slug) {
-      const row = categories.get(c.slug) ?? { slug: c.slug, name: c.name, count: 0 };
-      row.count += 1;
-      categories.set(c.slug, row);
-    }
-    if (categorySlug && c?.slug === categorySlug) {
-      total += 1;
-      const b = a.gadget?.brand?.trim();
-      if (b) {
-        const key = b.toLowerCase();
-        const row = brands.get(key) ?? { brand: b, count: 0 };
-        row.count += 1;
-        brands.set(key, row);
-      }
-    }
-  }
+  // Counted in Postgres (GROUP BY), not by loading every live auction. "Live" = active and not
+  // past its end ("now" as UTC wall-clock, like the column, whatever the session's time zone).
+  const now = new Date().toISOString();
+  const live = Prisma.sql`a.status = 'active' AND a.end_time > (${now}::timestamptz AT TIME ZONE 'UTC')`;
+  const [categoryRows, brandRows] = await Promise.all([
+    prisma.$queryRaw<{ slug: string; name: string; count: number }[]>`
+      SELECT c.slug, c.name, count(*)::int AS count
+      FROM auctions a
+      JOIN gadgets g ON g.id = a.gadget_id
+      JOIN gadget_categories c ON c.id = g.category_id
+      WHERE ${live} AND c.slug IS NOT NULL AND c.slug <> ''
+      GROUP BY c.slug, c.name
+      ORDER BY count DESC, c.slug`,
+    categorySlug
+      ? prisma.$queryRaw<{ brand: string | null; count: number }[]>`
+          SELECT mode() WITHIN GROUP (ORDER BY btrim(g.brand)) AS brand, count(*)::int AS count
+          FROM auctions a
+          JOIN gadgets g ON g.id = a.gadget_id
+          JOIN gadget_categories c ON c.id = g.category_id
+          WHERE ${live} AND c.slug = ${categorySlug}
+          GROUP BY lower(btrim(COALESCE(g.brand, '')))
+          ORDER BY count DESC`
+      : Promise.resolve([]),
+  ]);
+  // Brand chips: one per brand ignoring case and spaces; live = every live auction in the category.
+  const total = brandRows.reduce((sum, r) => sum + r.count, 0);
   return {
-    categories: [...categories.values()].sort((x, y) => y.count - x.count),
-    category: categorySlug ? { slug: categorySlug, live: total, brands: [...brands.values()].sort((x, y) => y.count - x.count) } : null,
+    categories: categoryRows.map(r => ({ slug: r.slug, name: r.name, count: r.count })),
+    category: categorySlug
+      ? {
+          slug: categorySlug,
+          live: total,
+          brands: brandRows
+            .filter(r => r.brand)
+            .map(r => ({ brand: r.brand as string, count: r.count })),
+        }
+      : null,
   };
 };

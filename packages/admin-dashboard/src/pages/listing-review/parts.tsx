@@ -15,7 +15,7 @@ import type { Tone } from '@/components/shared';
 import { refreshQueues } from '@/hooks/useQueues';
 import { friendlyTime, label, money } from '@/lib/format';
 import { listingReviewApi, type CheckTone, type CompareRow, type ListingCheck, type ReviewListing } from '@/lib/listingReviewApi';
-import { mediaUrl } from '@/lib/media';
+import { mediaUrl, thumbUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 import { errorText } from '../people/shared';
 
@@ -107,7 +107,7 @@ export function PhotoGrid({ item, columns = 'grid-cols-2 sm:grid-cols-4' }: { it
               aria-label={`Open the ${p.label} photo in a new tab`}
               className="relative block overflow-hidden rounded-[18px] border border-line bg-fill focus-visible:outline-2 focus-visible:outline-blue-brand"
             >
-              <img src={mediaUrl(p.src)} alt={p.label} loading="lazy" className="aspect-square w-full object-cover" />
+              <img src={thumbUrl(p.src, 320)} alt={p.label} loading="lazy" className="aspect-square w-full object-cover" />
               <span className="absolute bottom-2 left-2 max-w-[calc(100%-16px)] truncate rounded-[8px] bg-white/90 px-2 py-0.5 text-[13px] text-ink">
                 {p.label}
               </span>

@@ -11,6 +11,7 @@ import { isMaintenanceActive } from '../services/app/appConfig.service';
 import { liftExpiredRestrictions } from '../services/admin/people.service';
 import * as payoutsService from '../services/seller/payouts.service';
 import { deleteExpiredKeys } from '../services/idempotency/idempotency.service';
+import * as hubStorage from '../services/seller/hubStorage.service';
 import { jobRunner } from './jobRunner';
 
 let auctionJobInterval: NodeJS.Timeout | null = null;
@@ -30,7 +31,11 @@ const processExpiredAuctions = async (): Promise<void> => {
       try {
         // Maintenance started mid-run: leave the rest for when it ends.
         if (await isMaintenanceActive()) return;
-        const result = await biddingService.endAuction(auction.id);
+        // The winner's order is made in the same transaction as the end (never an ended auction
+        // with no order).
+        const result = await biddingService.endAuction(auction.id, (tx, winnerId, finalPrice) =>
+          orderService.createOrderFromAuctionInTx(tx, auction.id, winnerId, finalPrice)
+        );
 
         // Broadcast auction ended via socket
         socketService.broadcastAuctionEnded(
@@ -50,13 +55,8 @@ const processExpiredAuctions = async (): Promise<void> => {
         const sellerId = gadgetResult[0]?.seller_id;
 
         if (result.winnerId && result.finalPrice && result.reserveMet) {
-          // Create order for winner
           try {
-            const order = await orderService.createOrderFromAuction(
-              auction.id,
-              result.winnerId,
-              result.finalPrice
-            );
+            const order = result.won!;
 
             // Notify winner
             await notificationService.notifyAuctionWon(
@@ -91,10 +91,10 @@ const processExpiredAuctions = async (): Promise<void> => {
             logger.info(
               `Order ${order.order_number} created for auction ${auction.id}`
             );
-          } catch (orderError) {
+          } catch (notifyError) {
             logger.error(
-              `Failed to create order for auction ${auction.id}:`,
-              orderError
+              `Failed to send the auction-won alerts for auction ${auction.id}:`,
+              notifyError
             );
           }
         } else {
@@ -331,6 +331,23 @@ const clearExpiredIdempotencyKeys = async (): Promise<void> => {
 };
 
 /**
+ * Hub storage: ₦1,000 a day after 7 free days for items waiting for their seller, and the day-14 and
+ * day-25 reminders. Each order is charged once per Lagos day (unique in the database), so running
+ * it often only catches the new day sooner; every 15 minutes is plenty.
+ */
+const STORAGE_EVERY_MS = 15 * 60 * 1000;
+let lastStorageRun = 0;
+const chargeHubStorage = async (): Promise<void> => {
+  if (Date.now() - lastStorageRun < STORAGE_EVERY_MS) return;
+  lastStorageRun = Date.now();
+  try {
+    await hubStorage.chargeHubStorage();
+  } catch (error) {
+    logger.error('Hub storage run failed:', error);
+  }
+};
+
+/**
  * Start auction processing job
  * Runs every 30 seconds, on one instance only: each tick first checks the job lock
  * (jobRunner.ts), so with several backend instances exactly one of them does the work.
@@ -369,6 +386,8 @@ export const startAuctionJob = (): void => {
       await notifySavedSearchMatches();
       await storeService.notifyFollowersOfNewListings().catch(err => logger.error('Store follower alerts failed:', err));
       await buyerAlerts.remindConfirmDelivery().catch(err => logger.error('Confirm-delivery reminders failed:', err));
+      // Before payouts, so the day's storage charge can come off this evening's payout.
+      await chargeHubStorage();
       await runSellerPayouts();
       // Suspensions and listing pauses that ran their 7 or 30 days end by themselves.
       await liftExpiredRestrictions().catch(err => logger.error('Lifting expired restrictions failed:', err));

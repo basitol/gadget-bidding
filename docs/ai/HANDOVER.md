@@ -2,7 +2,19 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-02_
+_Last updated: 2026-12-02 (launch)_
+
+## Launch status (2026-12-02, owner: "go live and fix all the bugs")
+
+- **Live database is Supabase free** (project `gadget-bidding-db`, session pooler `aws-1-us-west-2.pooler.supabase.com:5432`, Postgres 17). Render `DATABASE_URL` = that URI + `?sslmode=require&uselibpqcompat=true` (without it node-pg connects unencrypted; plain `sslmode=require` fails on Supabase's own CA). All 57 migrations applied; live health ok; the live LISTEN connection is on Supabase. Local copy of the URI: `SUPABASE_DATABASE_URL` in `packages/backend/.env`. Neon (Oregon) kept a week as fallback, then delete. Why: Neon free ≈100 CU-h/month, an always-awake backend needs ≈186.
+- **First admin:** set up by the owner (2026-12-02). A second admin is still needed: cancelling, pausing or ending an auction that has bids needs a second admin to approve.
+- **PR #13** (`feat/buyer-app-revamp` → `main`): everything since PR #12: money safety, chargebacks, card refunds, case window + clawback, buyer withdrawals, admin auction actions, bidding speed/network/fraud, sign-in hardening + admin cookie sessions, store staff alerts/activity, hub storage, review targets, UI fixes, keep-awake Action, first-admin script, go-live runbook. Checks on the merge: type-check all 5, backend lint, jest 717, payment harness 44 checks, admin build.
+- **Walked on the iPhone 17 Pro simulator (2026-12-02, local backend):** seller sales counts, staff activity, 2-step + link Google/Apple (up to "Confirm it's you"), payout change (name check, password, code step; not saved), failed-check timeline, collect screen storage copy, buyer withdraw gate + withdrawal account name check. Fixed on the walk: "Dropped at hub · Not yet" after a failed check, a refunded order showing the seller's payout figure, "1 BIDS", Store row "no backup codes left" before any were made, Payment methods showing balance instead of available. Since then: buyers have Buy now (card under the price → `BuyNow` confirm screen → Checkout; the server refuses once bids reach the price or after the end time; orders carry `bought_now` so checkout says "Buy-now price" and "goes back to the seller"). Walked on the simulator, incl. the same-phone refusal.
+- **Merging #13:** nothing blocks it. Render `FRONTEND_URL` is already `https://admin.gadgetsbidding.com` (checked 2026-12-02: the live API answers that origin with credentials). Keep-awake starts once it's on `main`.
+- **Owner steps left:** `docs/go-live.md` (Paystack live keys + refund/dispute webhooks, email sender, app store builds, live smoke test). `SELLER_PAYOUTS_LIVE` stays off until a live transfer is tested (owner sets it).
+- Open items: `docs/ai/BUGS.md` › Open (no dispose action after 30 days, fraud bid ceiling, a few copy leftovers, lost-chargeback outcomes are automatic now).
+
+- **Google Play listing (2026-12-02):** content rating, target audience (18+ only) and Data safety answered with the owner. New website page `packages/web/src/pages/delete-account/index.astro` (`https://www.gadgetsbidding.com/delete-account/`, the Play "Delete account URL"): in-app steps, email route, what must finish first, what is deleted/kept (matches `authService.deleteAccount`). Linked from the privacy page, site footer, sitemap and llms.txt. Goes live when the web deploy picks it up. Gap in BUGS › Open: sellers can't delete in the app; no admin delete for emailed requests.
 
 ## Where things are
 
@@ -11,6 +23,31 @@ _Last updated: 2026-12-02_
 - **Tests + CI (2026-11-30, ROADMAP #11, merged to `main` in PR #6, 2026-12-01):** backend jest (111 unit tests, `pnpm --filter @gadget-bidding/backend test`), payment E2E harness 27/27 (5 new `runDuePayouts` checks incl. the live Paystack branch faked, 1 for 3 misses → pause), `.github/workflows/ci.yml` green on its first GitHub run (1m42s, 111 tests + harness). The check is required on `main` (branch protection, 2026-12-01). See CHECKLIST §1, DECISIONS › Platform.
 - **iPhone Duo (2026-11-29, in `HEAD`):** screens pad the left/right safe-area insets (status bar sits down the right edge), and the tab-bar pill is placed with a 0-duration native animation. Checked closed, half-open and open. See DECISIONS › Mobile and BUGS › Patterns #8.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261130100000_idempotency_keys`. Not checked: the app on a device (fee screen, reconnect behaviour).
+
+## Just finished: card refunds, lost chargebacks, admin Cancel after bids (2026-12-02, owner's picks)
+
+- Card/bank payers are refunded to the card on admin cancel/"mark refunded" and seller cancel (`buyerRefund.service.startOrderCardRefund`).
+- A decided chargeback is settled by what we can prove (`paystackDisputes.service.settleDecided`); lost after a confirmed delivery suspends the buyer (`people.service.suspendForChargeback`, reason `chargeback`).
+- Admin Cancel with bids: `services/admin/auctionCancel.service.ts` + routes `POST /admin/auctions/:id/cancel {reason, note, seller_fault}`, `/cancel-request/approve`, `/cancel-request/decline`; admin `live-auctions/CancelAuctionSheet.tsx` and a waiting banner on the auction page. `auctionService.cancelAuction` now locks and releases holds. Seller strike = 7-day pause (`pauseSellerForCancel`).
+- **New migrations `20261204100000_auction_cancel_requests` and `20261208100000_auction_admin_actions`: apply to Neon before deploying** (applied locally and on the E2E DB). Pause / Resume / Add 1 hour / End now now work on the admin auction page too.
+- Checked: all packages type-check, backend lint, jest 510/510, payment harness 30/30 (new: card refund refused then once; chargeback lost both ways; cancel with bids needs a second admin, releases holds, blocks late bids, applies the strike). Admin page walked locally: sheet, "Sent for approval", waiting banner with Withdraw, then (approved by a second local admin through the service) the "Cancelled by our team" record. The approve button itself wasn't clicked in a browser (needs a second admin signed in).
+- Local test data: auction "Cancel test · Galaxy S24" (cancelled); the QA seller's strike was lifted again (restore, "mistake").
+
+## Just finished: money and admin security fixes (2026-12-02, owner: "fix them")
+
+- Paid-out orders can't be moved back in admin (`adminUpdateOrder`), so the 6 pm run can't pay one twice.
+- Paystack `refund.*` and `charge.dispute.*` webhooks: `services/payment/paystackDisputes.service.ts` records them on the payment row and alerts admins; an open chargeback holds an unpaid payout and blocks its release (by hand, by closing a case; Payouts › Held says why). Nothing moves money. To configure on Paystack: nothing (same webhook URL), but check the dashboard sends refund and dispute events.
+- The auction job makes the winner's order inside `endAuction`'s transaction (`onWinner`).
+- Admin CSP in `packages/admin-dashboard/vercel.json`. Only checked on the sign-in page of a local build (API calls, toast styles, fonts); signed-in pages, image previews and the email preview frames weren't walked. If Vercel previews use another API host, add it to `connect-src`.
+- Checked: backend type-check + lint, jest 510/510 (6 new), payment harness 28/28 on `gadget_bidding_payment_e2e` (new: paid-out stays paid; failed order step leaves the auction live; chargeback hold/release and failed refund through the signed webhook).
+- Still open, needing the owner: refunds to card for card payers (#24), what happens when a chargeback is lost, admin force-cancel with bids.
+
+## Just finished: Wallet screen in the glass design (2026-12-02, branch `claude/priceless-swirles-1423fb`, on top of `feat/buyer-app-revamp`)
+
+- `screens/wallet/WalletScreen.tsx` rebuilt to DESIGN_GUIDE (route `Wallet`, buyer and seller stacks): stat card "Available to bid" (balance − held, held line), Add money (primary) + Withdraw (secondary), Transactions card (icon tile, label, "Today · 3:25 pm", ±₦ in Ink, chip only for pending/failed, "Show more"). Add money sheet: ₦ field with commas, inline "Add at least ₦100.", amount presets, "Continue to Paystack"; Paystack in a glass full-screen modal (one, not two). Withdraw sheet: gate rows (Done chip) + the same buttons/routes as before; ready state unchanged (min from `/me/withdrawal-account`, closed/paused note disables Send). Behaviour unchanged: same services (`postOnce` on fund and withdraw), verify retries, seller path (`PayoutAccount`/`TwoStepSetup`).
+- Fixed on the way: Paystack never opened from the sheet on iOS (`BottomSheet` gained `onClosed`; BUGS › Patterns #14); store showed held 0 when all money was held; store never paged past 20 transactions (`totalPages`).
+- Checked: mobile `tsc --noEmit`. Walked on iPhone 17 Pro against the local backend (:3000) from this worktree's Metro (8082): QA buyer funded (₦3,067,000, ₦1,000 held, 25 rows, Show more), withdraw gate (no bank account, 2-step off) → Add bank account opens `WithdrawalAccount`, Add money validation → Paystack test checkout ₦5,000 (closed, not paid). Empty state with throwaway local buyer `qa-wallet-empty@gadgetbid.test` (`+999000000301`, local DB only; password kept only in that session's scratchpad). Not walked: the ready-to-send withdraw state (needs a bank account + 2-step on) and the seller path. Simulator left on main's Metro (8081), QA buyer signed in. Screenshots: side-session notes `wallet-revamp/`.
+- Worktree tip: a worktree has no `packages/mobile/.env`, so the app red-boxes on Google sign-in config; symlink the main checkout's file for the walk and remove it after.
 
 ## Just finished: store staff run the store, not its money (2026-12-02, committed)
 

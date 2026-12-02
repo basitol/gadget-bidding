@@ -15,7 +15,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { refreshQueues } from '@/hooks/useQueues';
+import { DueChip } from '@/components/reviewTargets';
+import { refreshQueues, useQueues } from '@/hooks/useQueues';
 import { formatAddress, friendlyTime, money } from '@/lib/format';
 import { mediaUrl } from '@/lib/media';
 import { TINTS, type Tint } from '@/lib/nav';
@@ -120,6 +121,9 @@ export function BackofficePage() {
   const [error, setError] = useState('');
   const [params] = useSearchParams();
   const focusId = params.get('order');
+  const { counts } = useQueues();
+  const hubHours = counts?.targets?.hub;
+  const [now, setNow] = useState(Date.now());
 
   const load = useCallback(async () => {
     setError('');
@@ -147,6 +151,7 @@ export function BackofficePage() {
           return next;
         }, {})
       );
+      setNow(Date.now());
     } catch (err: any) {
       setError(err.message || "Couldn't load the hub queues");
     } finally {
@@ -175,6 +180,9 @@ export function BackofficePage() {
       }, {}),
     [ordersByStatus]
   );
+  /** At the hub and not checked yet: how many, and how many are past the hub check target. */
+  const toCheck = (ordersByStatus.received_by_backoffice ?? []).filter(o => o.hub_check);
+  const lateChecks = toCheck.filter(o => o.hub_check.overdue).length;
 
   const move = async (order: any, step: Move, trackingNumber?: string) => {
     if (step.tracking && !trackingNumber?.trim()) {
@@ -226,7 +234,15 @@ export function BackofficePage() {
             <div className="mt-3 text-[32px] font-medium leading-none tracking-[-0.02em] text-ink tabular-nums">
               {loading ? '–' : totals[queue.status] || 0}
             </div>
-            <div className="mt-2 text-[13px] text-hint">Orders at this step</div>
+            {queue.status === 'received_by_backoffice' && !loading && toCheck.length ? (
+              <div className={cn('mt-2 text-[13px]', lateChecks ? 'text-[#D9536A]' : 'text-slate')}>
+                {lateChecks
+                  ? `${lateChecks} of ${toCheck.length} past the ${hubHours ? `${hubHours}-hour check` : 'check target'}`
+                  : `${toCheck.length} to check · on time`}
+              </div>
+            ) : (
+              <div className="mt-2 text-[13px] text-hint">Orders at this step</div>
+            )}
           </div>
         ))}
       </div>
@@ -252,6 +268,7 @@ export function BackofficePage() {
                     <OrderCard
                       key={order.id}
                       order={order}
+                      now={now}
                       checks={checks}
                       focused={order.id === focusId}
                       busy={busyId === order.id}
@@ -271,6 +288,7 @@ export function BackofficePage() {
 
 function OrderCard({
   order,
+  now,
   checks,
   focused,
   busy,
@@ -278,6 +296,7 @@ function OrderCard({
   onInspected,
 }: {
   order: any;
+  now: number;
   checks: InspectionCheck[];
   focused: boolean;
   busy: boolean;
@@ -325,6 +344,7 @@ function OrderCard({
         {refunded ? <Badge tone="warn">Refunded</Badge> : <Badge tone="ok">Paid</Badge>}
         <Badge tone="neutral">{pickup ? 'Pickup at hub' : 'Delivery'}</Badge>
         {onHold ? <Badge tone="danger">Open dispute</Badge> : null}
+        {order.hub_check ? <DueChip timing={order.hub_check} now={now} /> : null}
       </div>
 
       <dl className="mt-3 divide-y divide-line text-[13px]">

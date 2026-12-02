@@ -14,6 +14,7 @@ import {
   lagosDaysBetween,
   normalizeShelf,
   onTime,
+  COUNTER_CODE_EXAMPLES,
   parseCounterCode,
   startOfLagosDay,
   startOfLagosWeek,
@@ -103,13 +104,19 @@ describe('delivery windows', () => {
 
 describe('counter codes and shelves', () => {
   it('reads order numbers, collection codes and return codes', () => {
-    expect(parseCounterCode(' gv-21015 ')).toEqual({ kind: 'order', value: 'GV-21015' });
-    expect(parseCounterCode('21015')).toEqual({ kind: 'order', value: 'GV-21015' });
-    expect(parseCounterCode('CL-20910')).toEqual({ kind: 'collect', value: '20910' });
-    expect(parseCounterCode('cl20910')).toEqual({ kind: 'collect', value: '20910' });
-    // Real order numbers: GB-<time>-<4 chars>.
+    // Real order numbers: GB-<time>-<4 chars>; the collection code swaps GB for CL.
     expect(parseCounterCode('GB-MX60KXGQ-EBF7')).toEqual({ kind: 'order', value: 'GB-MX60KXGQ-EBF7' });
+    expect(parseCounterCode(' gb-mx60kxgq-ebf7 ')).toEqual({ kind: 'order', value: 'GB-MX60KXGQ-EBF7' });
+    // The part after "GB-" is enough.
+    expect(parseCounterCode('mx60kxgq-ebf7')).toEqual({ kind: 'order', value: 'GB-MX60KXGQ-EBF7' });
     expect(parseCounterCode(' cl-mx60kxgq-ebf7 ')).toEqual({ kind: 'collect', value: 'MX60KXGQ-EBF7' });
+    expect(parseCounterCode('CLMX60KXGQ-EBF7')).toEqual({ kind: 'collect', value: 'MX60KXGQ-EBF7' });
+    expect(COUNTER_CODE_EXAMPLES).toEqual({ order: 'GB-MX60KXGQ-EBF7', collect: 'CL-MX60KXGQ-EBF7', return: 'RT-7K3QX' });
+    // Any other prefixed number still reads as typed (older test data).
+    expect(parseCounterCode(' gv-21015 ')).toEqual({ kind: 'order', value: 'GV-21015' });
+    expect(parseCounterCode('CL-20910')).toEqual({ kind: 'collect', value: '20910' });
+    // Digits alone are never one of our order numbers.
+    expect(parseCounterCode('21015')).toBeNull();
     expect(parseCounterCode('CL-')).toBeNull();
     expect(parseCounterCode('rt-7k3qx')).toEqual({ kind: 'return', value: 'RT-7K3QX' });
     expect(parseCounterCode('')).toBeNull();
@@ -128,6 +135,7 @@ describe('counter codes and shelves', () => {
   });
 
   it('numbers jobs after the order', () => {
+    expect(jobNumber('delivery', 'GB-MX60KXGQ-EBF7')).toBe('DL-MX60KXGQ-EBF7');
     expect(jobNumber('delivery', 'GV-21012')).toBe('DL-21012');
     expect(jobNumber('pickup', 'GV-21031')).toBe('PU-21031');
     expect(jobNumber('return', 'GV-20910')).toBe('BK-20910');

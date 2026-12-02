@@ -22,7 +22,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | 21 | Failed-attempt limit on every 6-digit code | done (2026-12-01, uncommitted: `codeAttempts.ts` counts each guess on its `user_verifications` row before comparing (migration `20261201120000_verification_attempts`); sign-up (phone, email, seller, staff), password reset (+ stand-ins for unknown emails), 2-step challenge (email/SMS/app/backup), 2-step set-up (SMS/app), contact change, "Confirm it's you". Jest + 12 parallel guesses against Postgres (`src/scripts/code-attempts-e2e.ts`, and over HTTP on a throwaway backend): 5 counted, code dead) | 5 wrong codes delete the code; tested. |
 | 22 | Re-authenticate for email/phone change, 2-step change, account delete | done (2026-12-01, uncommitted: `POST /auth/reauth` → `reauth_token` (password + 2-step code; Google/Apple accounts may use an emailed code), required by contact change, 2-step on/off/set-up, backup codes, member 2-step reset, account delete; old apps refused with "Update the app…". Mobile + admin use a "Confirm it's you" sheet/dialog. App not run on a device) | Each asks for the password (and code when 2-step is on). |
 | 23 | Price-scaled deposit (incl. buy-now) and account linking | needs decision | Owner signs off the proposal doc. |
-| 24 | Case window + clawback when refunding after payout; refund to original method | needs decision | Refund after payout creates a SellerCharge; no wallet refunds for card payers. |
+| 24 | Case window + clawback when refunding after payout; refund to the original method | done (2026-12-02) | Refund after payout creates a SellerCharge; no wallet refunds for card payers. |
 | 25 | Idempotency keys on money POSTs (withdraw, pay, fund, bid) | done (2026-11-30; socket `bid:place` not keyed: no client uses it) | A replayed request never charges or pays twice. Proven by 6 replay checks in the payment E2E harness (same key twice, different body → 422, simultaneous duplicates, stuck claim, expiry). |
 | 26 | DB pool: one pool, acquire timeout, no `process.exit` on idle errors; stagger the admin overview queries | done (2026-11-30; local load test with a simulated DB round trip, not staging: #28) | No P2028 under the load test. Before: 146 P2028 at 300 clients / 20 ms round trip; after: 0 errors at the same load. |
 | 27 | Stop requiring Redis until a second instance needs it | done (2026-11-30) | Backend starts and `/api/v1/health` is 200 with no Redis. Checked with `REDIS_URL` unset, pointing at a closed port, and real Redis dropping and coming back; Postgres down still 503. |
@@ -50,7 +50,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | 16 | Wire `expo-updates` (OTA) or remove it | needs decision | |
 | 17 | Remove unused deps (`bull`, `crypto` placeholder) and dead `migrate:*` scripts | done | Install + build + type-check pass. |
 | 18 | Refresh stale docs: `SETUP.md`, `README.md`, `docs/launch-checklist.md`; delete root `app.json`/`eas.json` stubs | doing (docs done; root stubs wait for owner's OK) | Docs match DECISIONS.md and ARCHITECTURE.md. |
-| 19 | Confirm queue review targets (KYB 24 h, listings 24 h, hub 8 h, disputes 48 h) | needs decision | Product signs off or new values set. |
+| 19 | Confirm queue review targets (KYB 24 h, listings 24 h, hub 8 h, disputes 48 h) | done (2026-12-02) | Product signs off or new values set. |
 
 ## Rules for adding tasks
 

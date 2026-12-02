@@ -7,6 +7,7 @@
  * Auction times are compared with JS dates, the way placeBid and the auction job read them.
  */
 import prisma from '../../config/prisma';
+import { latestCancelRequest } from './auctionCancel.service';
 import { query } from '../../config/database';
 import { Prisma } from '../../generated/prisma';
 import { CONDITION_GRADES } from '@gadget-bidding/shared';
@@ -14,6 +15,7 @@ import { sellerCode } from '../buyer/sellerSummary.service';
 import { identifierMatches } from '../gadget/listing.service';
 import { Page, Paged } from './paging';
 import { ENDING_SOON_MS, auctionPhase, fairBiddingChecks, reserveState } from './liveAuctionChecks';
+import { linkedBidders, sellerLinksFor } from '../risk/accountLinks';
 
 const num = (v: Prisma.Decimal | number | null | undefined) => (v == null ? 0 : Number(v));
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
@@ -193,7 +195,7 @@ const conditionText = (condition: string | null | undefined, specs: any) => {
   return [grade, battery].filter(Boolean).join(' · ') || null;
 };
 
-export const auctionDetail = async (auctionId: string) => {
+export const auctionDetail = async (auctionId: string, viewerId = '') => {
   if (!UUID.test(auctionId)) throw new LiveAuctionError('Auction not found', 404);
   const a = await prisma.auction.findUnique({
     where: { id: auctionId },
@@ -237,8 +239,9 @@ export const auctionDetail = async (auctionId: string) => {
   const bidders = bidderRows.map(r => r.bidder).filter((b): b is NonNullable<typeof b> => !!b);
   const bidderIds = bidders.map(b => b.id);
 
-  const [sellerDevices, approved, repeatRows, dup] = await Promise.all([
-    sellerId ? prisma.trustedDevice.findMany({ where: { userId: sellerId }, select: { deviceHash: true } }) : Promise.resolve([]),
+  const [sellerLinks, approved, repeatRows, dup] = await Promise.all([
+    // Phones (app use + 2-step) and saved cards the seller shares with a bidder (accountLinks.ts).
+    sellerId ? sellerLinksFor(sellerId, bidderIds) : Promise.resolve(null),
     gadget
       ? query<{ by: string | null; at: Date }>(
           `SELECT u.full_name AS by, r.decided_at::timestamptz AS at
@@ -265,15 +268,10 @@ export const auctionDetail = async (auctionId: string) => {
       ? identifierMatches(gadget.id, gadget.deviceIdentifierHash, gadget.sellerId)
       : Promise.resolve(null),
   ]);
-  const hashes = sellerDevices.map(d => d.deviceHash);
-  const sharing =
-    hashes.length && bidderIds.length
-      ? await prisma.trustedDevice.findMany({
-          where: { userId: { in: bidderIds }, deviceHash: { in: hashes } },
-          select: { userId: true },
-        })
-      : [];
-  const sharedIds = new Set(sharing.map(s => s.userId));
+  const sharedIds = sellerLinks?.sameDevice ?? new Set<string>();
+  const sameCardIds = sellerLinks?.sameCard ?? new Set<string>();
+  // Bidders who look like one person between them (a shill ring): flagged for a look, not proof.
+  const linked = await linkedBidders(bidderIds);
   const repeat = new Map(repeatRows.map(r => [r.bidder_id, r.n]));
 
   const bids = a.totalBids ?? 0;
@@ -319,14 +317,32 @@ export const auctionDetail = async (auctionId: string) => {
         name: b.fullName,
         created_at: b.createdAt,
         shares_seller_device: sharedIds.has(b.id),
+        shares_seller_card: sameCardIds.has(b.id),
+        linked_bidders: linked.get(b.id)?.size ?? 0,
         other_seller_auctions: repeat.get(b.id) ?? 0,
       })),
-      seller_has_device: hashes.length > 0,
+      seller_has_device: sellerLinks?.sellerHasDevice ?? false,
+      seller_has_card: sellerLinks?.sellerHasCard ?? false,
       now,
     }),
-    /** The existing cancel (no bids yet). With bids it needs a decision: force-cancel releases no ₦1,000 holds. */
-    can_cancel: (a.status === 'scheduled' || a.status === 'active') && bids === 0,
+    /** Admin Cancel (auctionCancel.service): before it ends; with bids a second admin approves. */
+    can_cancel: ['scheduled', 'active', 'paused'].includes(a.status ?? ''),
+    cancel_needs_approval: bids > 0,
+    /** Pause / Add 1 hour / End now while live; Resume when our team paused it (not the seller's pause). */
+    can_change: a.status === 'active',
+    can_resume: a.status === 'paused' && (await canResume(auctionId, a.sellerId)),
+    /** The latest cancel request (a pending one shows Approve / Decline to other admins). */
+    cancel_request: await latestCancelRequest(auctionId, viewerId),
   };
+};
+
+/** Paused by our team (an approved Pause), and the seller isn't paused (then restore the seller). */
+const canResume = async (auctionId: string, sellerId: string | null) => {
+  const [pause, sellerPaused] = await Promise.all([
+    prisma.auctionCancelRequest.findFirst({ where: { auctionId, action: 'pause', status: 'approved' }, select: { id: true } }),
+    sellerId ? prisma.accountRestriction.count({ where: { userId: sellerId, kind: 'pause_listings', status: 'active' } }) : 0,
+  ]);
+  return !!pause && !sellerPaused;
 };
 
 /** Bid history, newest first: who bid (admins only), how much, auto-bid or by hand, when. */

@@ -1,4 +1,5 @@
 import React from 'react';
+import { SELLER_POLICY } from '@gadget-bidding/shared';
 import { ScrollView, Text, View } from 'react-native';
 import {
   GlassScreen,
@@ -12,11 +13,12 @@ import {
 } from '../../../components/glass';
 import { LoadingScreen } from '../store/shared';
 import { Hero, TINT } from '../onboarding/kit';
-import { HUB_ICONS, KeyRow, QrCode, dayLabel, hs, leftLabel, naira, shortTitle, useHubView } from './shared';
+import { HUB_ICONS, KeyRow, QrCode, dayLabel, hs, lagosDayLabel, leftLabel, naira, shortTitle, useHubView } from './shared';
 
 /**
  * "Collect your Galaxy S23" (route 'HubCollect', { orderId }): after a failed check the seller chose
- * to collect it. The CL- code as a QR for the hub counter, how long it's free, the hub and what to bring.
+ * to collect it. The CL- code as a QR for the hub counter, how long it's free (then storage, taken from
+ * payouts, and when we may dispose of it), the hub and what to bring.
  */
 export const CollectFromHubScreen: React.FC<{ navigation: any; route: { params?: { orderId?: string } } }> = ({
   navigation,
@@ -58,6 +60,18 @@ export const CollectFromHubScreen: React.FC<{ navigation: any; route: { params?:
 
   const by = f.collect_by;
   const ended = !!by && new Date(by).getTime() <= now;
+  const st = f.storage ?? null;
+  const perDay = naira(st?.fee_per_day ?? view.fees.storage_per_day);
+  // What storage has come to and when we may dispose of it (older servers: just the daily fee).
+  const storageNote = !by
+    ? null
+    : st?.may_dispose
+      ? `It's been here over ${SELLER_POLICY.disposeAfterDays} days, so we may dispose of it. Collect it as soon as you can.`
+      : !ended
+        ? `After ${lagosDayLabel(by)}, storage is ${perDay} a day, taken from your payouts.`
+        : st
+          ? `Storage is ${perDay} a day since ${lagosDayLabel(st.charged_from)}: ${naira(st.charged_so_far)} so far, taken from your payouts. After ${lagosDayLabel(st.kept_until)} we may dispose of it.`
+          : `Storage is ${perDay} a day now. Collect it soon.`;
 
   return (
     <GlassScreen>
@@ -77,15 +91,13 @@ export const CollectFromHubScreen: React.FC<{ navigation: any; route: { params?:
         {by ? (
           <DueBanner
             label={ended ? 'Free collection ended' : 'Free collection ends in'}
-            value={ended ? `${naira(view.fees.storage_per_day)} a day` : leftLabel(by, now)}
+            value={
+              !ended ? leftLabel(by, now) : st && st.charged_so_far > 0 ? `${naira(st.charged_so_far)} so far` : `${perDay} a day`
+            }
             style={hs.gap}
           />
         ) : null}
-        <Text style={[hs.caption, { marginTop: 8 }]}>
-          {ended
-            ? `Storage is ${naira(view.fees.storage_per_day)} a day now. Collect it soon.`
-            : `After ${dayLabel(by!)}, storage is ${naira(view.fees.storage_per_day)} a day.`}
-        </Text>
+        {storageNote ? <Text style={[hs.caption, { marginTop: 8 }]}>{storageNote}</Text> : null}
 
         <GlassCard style={[hs.rows, hs.gap]}>
           <KeyRow k="Hub" v={view.hub.address} />

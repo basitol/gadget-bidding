@@ -23,3 +23,4 @@ API: https://api.gadgetsbidding.com
 
 - [Privacy policy](https://www.gadgetsbidding.com/privacy/)
 - [Terms of use](https://www.gadgetsbidding.com/terms/)
+- [Delete your account](https://www.gadgetsbidding.com/delete-account/)

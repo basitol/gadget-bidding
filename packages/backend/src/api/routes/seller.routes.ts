@@ -14,7 +14,7 @@ router.get('/dashboard', authenticate, sellerOnly, sellerController.getDashboard
 router.get('/kyb', authenticate, sellerOnly, sellerController.getKybStatus);
 // Applying to sell (details, number, documents, rules) lives at /seller/application.
 
-/** Where seller withdrawals go. Changing it needs the password (rate limited like sign-in). */
+/** Where seller withdrawals go. Changing it needs "Confirm it's you" (password + 2-step code; rate limited like sign-in). */
 router.get('/payout-account', authenticate, sellerOnly, sellerController.getPayoutAccount);
 
 /** Looking a number up with the bank before saving. Each look-up is a call to the bank. */
@@ -54,7 +54,8 @@ router.put(
       .trim()
       .matches(/^\d{10}$/)
       .withMessage('Account numbers are 10 digits.'),
-    body('password').isString().notEmpty().withMessage('Enter your password to confirm.'),
+    // reauth_token from "Confirm it's you"; checked in the service (old apps without one: "Update the app…").
+    body('reauth_token').optional({ nullable: true }).isString(),
   ],
   handleValidationErrors,
   sellerController.setPayoutAccount

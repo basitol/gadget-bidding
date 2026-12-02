@@ -22,7 +22,7 @@ import {
   formatRelativeTime,
   formatDateTime,
   getAuctionStatusLabel,
-  mediaUrl,
+  thumbUrl,
 } from '../../utils';
 import { Auction } from '../../types';
 import { useToastStore } from '../../store/toastStore';
@@ -187,7 +187,7 @@ export const MyAuctionsScreen: React.FC<MyAuctionsScreenProps> = ({
           <View style={styles.gadgetImage}>
             {(item as any).gadget?.images?.[0] ? (
               <Image
-                source={{ uri: mediaUrl((item as any).gadget.images[0]) }}
+                source={{ uri: thumbUrl((item as any).gadget.images[0], 64) }}
                 style={styles.gadgetImageContent}
               />
             ) : (

@@ -178,6 +178,8 @@ export const getSellerOrder = async (sellerId: string, orderId: string, now = ne
   if (paid || o.paymentStatus === 'refunded') {
     step = 0;
     if (['sent_to_backoffice', 'received_by_backoffice', 'shipped', 'delivered'].includes(fs)) step = 1;
+    // The hub checked it, so it was dropped off, even once a failed item is back with the seller.
+    if (inspection) step = Math.max(step, 1);
     if ((fs === 'received_by_backoffice' && passedCheck) || fs === 'shipped' || fs === 'delivered') step = 2;
     // Pickup: once it passed, it's ready for the buyer to collect.
     if (fs === 'shipped' || fs === 'delivered' || (pickup && step >= 2)) step = 3;

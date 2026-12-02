@@ -30,6 +30,7 @@ import {
   Chip,
 } from '../../components/glass';
 import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
+import { LinkedSignIns } from '../../components/auth/LinkedSignIns';
 import { fonts } from '../../constants';
 import { authService, meService, SavedCard, SavedSearch } from '../../services';
 import type { AlertCondition, PersonalProfile } from '../../services/me.service';
@@ -43,7 +44,7 @@ import {
 } from '../../services/pushNotifications';
 import { useAuthStore, useWalletStore } from '../../store';
 import { useToastStore } from '../../store/toastStore';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, thumbUrl } from '../../utils';
 import { CATEGORY_CHIPS } from './categories';
 
 const toast = (msg: string, type: 'success' | 'error' = 'success') => useToastStore.getState().show(msg, type);
@@ -438,7 +439,7 @@ export const PaymentMethodsScreen: React.FC<{ navigation: any }> = ({ navigation
         <GlassCard style={styles.walletCard}>
           <View style={styles.flex}>
             <Text style={styles.rowSub}>Available to bid</Text>
-            <Text style={styles.walletValue}>{formatCurrency(wallet?.available_balance ?? wallet?.balance ?? 0)}</Text>
+            <Text style={styles.walletValue}>{formatCurrency(wallet?.available_balance ?? (wallet?.balance ?? 0) - (wallet?.held_balance ?? 0))}</Text>
             <Text style={styles.rowSub}>Each auction you bid on holds ₦1,000 until it ends.</Text>
           </View>
           <PrimaryButton label="Manage" compact onPress={() => navigation.navigate('Wallet')} />
@@ -617,7 +618,7 @@ export const PersonalDetailsScreen: React.FC<{ navigation: any }> = ({ navigatio
           <View style={styles.avatarBlock}>
             <View style={styles.avatar}>
               {profile.avatar_url ? (
-                <Image source={{ uri: mediaUrl(profile.avatar_url) }} style={styles.avatarImg} accessibilityLabel="Your photo" />
+                <Image source={{ uri: thumbUrl(profile.avatar_url, 96) }} style={styles.avatarImg} accessibilityLabel="Your photo" />
               ) : (
                 <Text style={styles.avatarText}>{initials(first, last, profile.username)}</Text>
               )}
@@ -953,6 +954,8 @@ export const SecurityScreen: React.FC<{ navigation: any }> = ({ navigation }) =>
         <Text style={styles.help}>
           Google and Apple sign-in are already protected by your Google or Apple account.
         </Text>
+
+        <LinkedSignIns confirm={confirm} />
       </ScrollView>
 
       {sheet}

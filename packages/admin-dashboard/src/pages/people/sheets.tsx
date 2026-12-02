@@ -112,7 +112,7 @@ export function PersonSheets({
 
 /* ---------------- Sheet pieces ---------------- */
 
-const sheetClass =
+export const sheetClass =
   'gap-0 overflow-hidden border-line bg-white p-0 data-[side=right]:sm:max-w-xl';
 
 function SheetHead({ name, title, sub }: { name: string; title: string; sub: string }) {
@@ -136,7 +136,7 @@ function SheetHead({ name, title, sub }: { name: string; title: string; sub: str
   );
 }
 
-function SheetBody({ children }: { children: ReactNode }) {
+export function SheetBody({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
       <div className="flex flex-col gap-6">{children}</div>
@@ -145,7 +145,7 @@ function SheetBody({ children }: { children: ReactNode }) {
 }
 
 /** Sticky footer: a note on the left (why it's disabled, or what went wrong), then Cancel and the action. */
-function SheetFoot({ note, error, children }: { note?: string; error?: string; children: ReactNode }) {
+export function SheetFoot({ note, error, children }: { note?: string; error?: string; children: ReactNode }) {
   return (
     <SheetFooter className="mt-0 flex-row flex-wrap items-center justify-end gap-2 border-t border-line bg-white px-6 py-4">
       {error ? (
@@ -160,10 +160,10 @@ function SheetFoot({ note, error, children }: { note?: string; error?: string; c
   );
 }
 
-type Option<K extends string> = { key: K; title: string; sub?: string };
+export type Option<K extends string> = { key: K; title: string; sub?: string };
 
 /** Selectable cards (native radios, so arrow keys work). */
-function Choices<K extends string>({
+export function Choices<K extends string>({
   legend,
   options,
   value,
@@ -259,10 +259,10 @@ function Segmented<K extends string>({
 }
 
 /** Needed (10+ characters) when the reason is "Something else"; otherwise optional. */
-const checkNote = (required: boolean, v: string) =>
+export const checkNote = (required: boolean, v: string) =>
   required && v.trim().length < 10 ? 'Say what happened, in at least 10 characters.' : '';
 
-function AuditNote({
+export function AuditNote({
   value,
   onChange,
   required,
@@ -308,7 +308,7 @@ function AuditNote({
 }
 
 /** "What happens", red for suspend and pause, green for restore. */
-function WhatHappens({ tone, items }: { tone: 'danger' | 'ok'; items: string[] | null }) {
+export function WhatHappens({ tone, items }: { tone: 'danger' | 'ok'; items: string[] | null }) {
   return (
     <div className={cn('rounded-[12px] px-4 py-3', tone === 'ok' ? 'bg-[#EEF9F2]' : 'bg-[#FDF0F2]')}>
       <p className="text-[14px] font-medium text-ink">What happens</p>

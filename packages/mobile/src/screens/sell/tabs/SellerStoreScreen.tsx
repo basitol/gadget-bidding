@@ -22,6 +22,7 @@ const twoStepLine = (t: TwoFactorStatus | null) => {
   if (t.method === 'totp') {
     const left = t.backup_codes_left;
     if (t.backup_codes_total !== undefined && left !== undefined && left <= 2) {
+      if (t.backup_codes_total === 0) return 'On · no backup codes yet';
       return left ? `On · only ${plural(left, 'backup code')} left` : 'On · no backup codes left';
     }
     return 'On · authenticator app';
@@ -137,7 +138,11 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
             ) : null}
             <View style={styles.line} />
             <View style={styles.stats}>
-              <Stat value={s ? s.stats.sales.toLocaleString('en-NG') : '–'} label="Sales" />
+              {/* A sale = delivered, paid and not refunded; Home counts the same over the last 30 days. */}
+              <Stat
+                value={s ? s.stats.sales.toLocaleString('en-NG') : '–'}
+                label={`${s?.stats.sales === 1 ? 'Sale' : 'Sales'} · all time`}
+              />
               <Stat value={s?.stats.rating != null ? s.stats.rating.toFixed(1) : '–'} label="Rating" />
               <Stat
                 value={s?.stats.passed_checks_percent != null ? `${s.stats.passed_checks_percent}%` : '–'}

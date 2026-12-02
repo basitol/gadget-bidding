@@ -27,7 +27,13 @@ router.get(
   sellerOnly,
   [query('tab').optional().isIn(['live', 'review', 'changes', 'unsold'])],
   handleValidationErrors,
-  run(req => tabs.getSellerListings(req.user!.user_id, ((req.query.tab as string) || 'live') as tabs.ListingTab))
+  run(req =>
+    tabs.getSellerListings(
+      req.user!.user_id,
+      ((req.query.tab as string) || 'live') as tabs.ListingTab,
+      req.staff?.user_id ?? req.user!.user_id
+    )
+  )
 );
 
 router.get(

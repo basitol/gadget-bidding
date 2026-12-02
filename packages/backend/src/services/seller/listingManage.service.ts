@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma';
+import { endedByLabel, enderNames } from './endedBy';
 import logger from '../../utils/logger';
 import {
   CONDITION_GRADES,
@@ -308,7 +309,8 @@ const endNow = (startTime: Date) => {
 /* End with no bids (POST /seller/manage/:auctionId/end)               */
 /* ------------------------------------------------------------------ */
 
-export const endListing = async (sellerId: string, auctionId: string, reason: unknown) => {
+/** `endedBy`: who pressed End (the owner, or the staff member acting for the store). */
+export const endListing = async (sellerId: string, auctionId: string, reason: unknown, endedBy: string = sellerId) => {
   if (!END_REASONS.includes(reason as EndReason)) throw new ManageError('Pick why you’re ending it.');
   const ended = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM auctions WHERE id = ${auctionId}::uuid FOR UPDATE`;
@@ -324,7 +326,7 @@ export const endListing = async (sellerId: string, auctionId: string, reason: un
     }
     await tx.auction.update({
       where: { id: auctionId },
-      data: { status: 'cancelled', endReason: reason as string, endTime: endNow(a.startTime), updatedAt: new Date() },
+      data: { status: 'cancelled', endReason: reason as string, endedBy, endTime: endNow(a.startTime), updatedAt: new Date() },
     });
     if (a.gadgetId)
       await tx.gadget.update({ where: { id: a.gadgetId }, data: { status: 'approved', updatedAt: new Date() } });
@@ -354,7 +356,7 @@ export const endListing = async (sellerId: string, auctionId: string, reason: un
 /* ------------------------------------------------------------------ */
 
 /** Sell now to the highest bidder: the auction ends now through the normal end path (order, time to pay, alerts). */
-const sellNow = async (sellerId: string, auctionId: string) => {
+const sellNow = async (sellerId: string, auctionId: string, endedBy: string) => {
   await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM auctions WHERE id = ${auctionId}::uuid FOR UPDATE`;
     const a = await tx.auction.findFirst({ where: { id: auctionId, sellerId } });
@@ -379,7 +381,7 @@ const sellNow = async (sellerId: string, auctionId: string) => {
     }
     await tx.auction.update({
       where: { id: auctionId },
-      data: { endTime: endNow(a.startTime), endReason: 'sold_early', updatedAt: new Date() },
+      data: { endTime: endNow(a.startTime), endReason: 'sold_early', endedBy, updatedAt: new Date() },
     });
   });
 
@@ -408,7 +410,7 @@ const sellNow = async (sellerId: string, auctionId: string) => {
 };
 
 /** Cancel because something is wrong with the item: nobody wins, every bid hold goes back, bidders are told. */
-const cancelForProblem = async (sellerId: string, auctionId: string, detail: string | null) => {
+const cancelForProblem = async (sellerId: string, auctionId: string, detail: string | null, endedBy: string) => {
   const result = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM auctions WHERE id = ${auctionId}::uuid FOR UPDATE`;
     const a = await tx.auction.findFirst({
@@ -419,7 +421,7 @@ const cancelForProblem = async (sellerId: string, auctionId: string, detail: str
     if (a.status !== 'active' && a.status !== 'scheduled') throw new ManageError('This auction isn’t running.', 409);
     await tx.auction.update({
       where: { id: auctionId },
-      data: { status: 'cancelled', endReason: 'problem', endTime: endNow(a.startTime), updatedAt: new Date() },
+      data: { status: 'cancelled', endReason: 'problem', endedBy, endTime: endNow(a.startTime), updatedAt: new Date() },
     });
     if (a.gadgetId)
       await tx.gadget.update({ where: { id: a.gadgetId }, data: { status: 'approved', updatedAt: new Date() } });
@@ -484,11 +486,16 @@ const cancelForProblem = async (sellerId: string, auctionId: string, detail: str
   return { auction_id: auctionId, action: 'cancel', released_holds: result.held.length };
 };
 
-export const endEarly = async (sellerId: string, auctionId: string, body: { action?: unknown; detail?: unknown }) => {
+export const endEarly = async (
+  sellerId: string,
+  auctionId: string,
+  body: { action?: unknown; detail?: unknown },
+  endedBy: string = sellerId
+) => {
   if (!UUID.test(auctionId)) throw new ManageError('We couldn’t find that listing.', 404);
   const detail = typeof body.detail === 'string' && body.detail.trim() ? body.detail.trim().slice(0, 300) : null;
-  if (body.action === 'sell') return sellNow(sellerId, auctionId);
-  if (body.action === 'cancel') return cancelForProblem(sellerId, auctionId, detail);
+  if (body.action === 'sell') return sellNow(sellerId, auctionId, endedBy);
+  if (body.action === 'cancel') return cancelForProblem(sellerId, auctionId, detail, endedBy);
   throw new ManageError('Pick how you want to end it.');
 };
 
@@ -575,8 +582,9 @@ const unsoldOrThrow = async (sellerId: string, auctionId: string) => {
   return a;
 };
 
-export const getRelistView = async (sellerId: string, auctionId: string) => {
+export const getRelistView = async (sellerId: string, auctionId: string, viewerId: string = sellerId) => {
   const a = await unsoldOrThrow(sellerId, auctionId);
+  const names = await enderNames([a]);
   const g = a.gadget;
   const lastStart = num(a.startingPrice);
   const similar = await similarSold(g);
@@ -591,6 +599,8 @@ export const getRelistView = async (sellerId: string, auctionId: string) => {
     image: g.images?.[0] ?? null,
     ended_at: iso(a.endTime),
     ended_by_seller: a.status === 'cancelled',
+    /** "Ended by you", "Ended by Ngozi"; null when nobody at the store ended it. */
+    ended_by_label: endedByLabel(a, viewerId, sellerId, names),
     end_reason: a.endReason,
     bids: a.totalBids ?? 0,
     watched: a._count.watchers,

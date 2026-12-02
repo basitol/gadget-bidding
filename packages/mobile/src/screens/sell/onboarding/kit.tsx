@@ -211,21 +211,37 @@ export const RuleRow: React.FC<{ title: string; sub: string; on: boolean; onTogg
   </Pressable>
 );
 
-export type TimelineStep = { title: string; sub: string; state: 'done' | 'current' | 'todo' };
+export type TimelineStep = { title: string; sub: string; state: 'done' | 'current' | 'todo' | 'failed' };
 
-/** Vertical steps: green when done, a blue ring for the current one, grey after. */
+const STEP_WORD: Record<TimelineStep['state'], string> = {
+  done: 'Done',
+  current: 'In progress',
+  todo: 'Not yet',
+  failed: 'Failed',
+};
+
+/** Vertical steps: green when done, a blue ring for the current one, red for a step that failed, grey after. */
 export const Timeline: React.FC<{ steps: TimelineStep[] }> = ({ steps }) => (
   <GlassCard style={s.timeline}>
     {steps.map((st, i) => {
       const next = steps[i + 1];
       return (
-        <View key={st.title} style={s.tlRow} accessibilityLabel={`${st.title}. ${st.sub}. ${st.state === 'done' ? 'Done' : st.state === 'current' ? 'In progress' : 'Not yet'}`}>
+        <View key={st.title} style={s.tlRow} accessibilityLabel={`${st.title}. ${st.sub}. ${STEP_WORD[st.state]}`}>
           <View style={s.tlRail}>
-            <View style={[s.dot, st.state === 'done' && s.dotDone, st.state === 'current' && s.dotCurrent]} />
+            <View
+              style={[s.dot, st.state === 'done' && s.dotDone, st.state === 'current' && s.dotCurrent, st.state === 'failed' && s.dotFailed]}
+            />
             {next ? <View style={[s.line, st.state === 'done' && next.state === 'done' && s.lineDone]} /> : null}
           </View>
           <View style={[s.tlBody, !next && s.tlBodyLast]}>
-            <Text style={[s.tlTitle, st.state === 'current' && { color: G.blue600 }, st.state === 'todo' && { color: G.faint }]}>
+            <Text
+              style={[
+                s.tlTitle,
+                st.state === 'current' && { color: G.blue600 },
+                st.state === 'failed' && { color: G.red },
+                st.state === 'todo' && { color: G.faint },
+              ]}
+            >
               {st.title}
             </Text>
             <Text style={[s.tlSub, st.state === 'todo' && { color: G.faint }]}>{st.sub}</Text>
@@ -314,6 +330,8 @@ const s = StyleSheet.create({
   dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1.5, borderColor: 'rgba(28,31,42,0.16)', backgroundColor: '#FFFFFF', marginTop: 3 },
   dotDone: { backgroundColor: G.green, borderColor: G.green },
   dotCurrent: { borderColor: G.blue, borderWidth: 3 },
+  // A step that failed (design guide › status): the Failed red, filled like a finished step.
+  dotFailed: { backgroundColor: G.red, borderColor: G.red },
   line: { flex: 1, width: 2, backgroundColor: 'rgba(28,31,42,0.08)', marginVertical: 2 },
   lineDone: { backgroundColor: G.green },
   tlBody: { flex: 1, paddingBottom: 18 },

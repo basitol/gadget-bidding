@@ -199,7 +199,8 @@ export const setPayoutAccount = async (req: Request, res: Response) => {
       {
         bankCode: String(req.body.bank_code).trim(),
         accountNumber: String(req.body.account_number).trim(),
-        password: String(req.body.password),
+        // "Confirm it's you" (POST /auth/reauth). An old app sends only the password: "Update the app…".
+        reauth: { token: req.body.reauth_token, sid: req.user.sid },
       },
       req
     );

@@ -15,7 +15,13 @@ import * as biddingService from '../services/bidding/bidding.service';
 import * as missedPaymentService from '../services/buyer/missedPayment.service';
 import * as idempotencyService from '../services/idempotency/idempotency.service';
 import * as payoutsService from '../services/seller/payouts.service';
+import * as hubStorage from '../services/seller/hubStorage.service';
 import { lastPayoutTime } from '../services/seller/payoutSchedule';
+import * as auctionService from '../services/auction/auction.service';
+import { recordDevice } from '../services/risk/accountLinks';
+import { hashDeviceId } from '../services/auth/trustedDevices';
+import { createRequire } from 'module';
+import path from 'path';
 import { Client } from 'pg';
 import {
   BID_COMMITMENT_AMOUNT,
@@ -648,6 +654,22 @@ const testPayoutRelease = async () => {
     )) === 1,
     'Duplicate payout protection failed'
   );
+
+  // Paid out is final: moving it back to ready would let the 6 pm run pay the seller again.
+  for (const back of ['ready', 'pending', 'held']) {
+    let refused = false;
+    try {
+      await orderService.adminUpdateOrder(fixture.orderId, { payout_status: back });
+    } catch {
+      refused = true;
+    }
+    assert(refused, `A paid-out order was moved back to ${back}`);
+  }
+  const stillPaid = await prisma.order.findUniqueOrThrow({ where: { id: fixture.orderId } });
+  assert(
+    stillPaid.payoutStatus === 'paid' && Boolean(stillPaid.payoutPaidAt),
+    'A refused move back changed the paid-out order'
+  );
 };
 
 /**
@@ -1052,7 +1074,8 @@ const testConcurrentBidsAreSerialised = async () => {
 /** Buy-now creates its order in the same transaction; a failure rolls the purchase back. */
 const testBuyNowIsAtomic = async () => {
   const failing = await createLiveAuction(701, { buyNowPrice: 50000 });
-  const buyer = await createUser('bidder', 7012, 0);
+  // Buy-now takes the ₦1,000 commitment like a bid, so the buyer needs it free.
+  const buyer = await createUser('bidder', 7012, BID_COMMITMENT_AMOUNT);
 
   let threw = false;
   try {
@@ -1072,6 +1095,10 @@ const testBuyNowIsAtomic = async () => {
     (await prisma.bid.count({ where: { auctionId: failing.auctionId } })) === 0,
     'Failed buy-now left a bid behind'
   );
+  assert(
+    (await prisma.bidHold.count({ where: { walletId: buyer.walletId } })) === 0,
+    'Failed buy-now left a ₦1,000 hold behind'
+  );
 
   const ok = await createLiveAuction(702, { buyNowPrice: 60000 });
   const { bid, after: order } = await biddingService.buyNow(buyer.id, ok.auctionId, (tx, won) =>
@@ -1085,6 +1112,45 @@ const testBuyNowIsAtomic = async () => {
   ]);
   assert(ended.status === 'ended' && ended.winnerId === buyer.id, 'Buy-now did not end the auction');
   assert(saved?.buyerId === buyer.id, 'Buy-now order was not saved');
+};
+
+/**
+ * Buy now closes once bids reach its price (buying at it would beat the top bidder for the same
+ * or less), and after the end time even before the job has closed the auction.
+ */
+const testBuyNowClosesAtItsPrice = async () => {
+  const { auctionId } = await createLiveAuction(2701, { buyNowPrice: 12000 });
+  const bidder = await createUser('bidder', 27012, 5000);
+  const buyer = await createUser('bidder', 27013, 5000);
+
+  // A bid at the buy-now price closes it.
+  await biddingService.placeBid(bidder.id, { auction_id: auctionId, amount: 12000 });
+  let closed = '';
+  try {
+    await biddingService.buyNow(buyer.id, auctionId, (tx, won) =>
+      orderService.createOrderFromAuctionInTx(tx, auctionId, buyer.id, won.amount)
+    );
+  } catch (error) {
+    closed = error instanceof Error ? error.message : String(error);
+  }
+  assert(/buy now has closed/i.test(closed), `Buy-now at or below the top bid was not refused (${closed || 'it went through'})`);
+  const still = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(still.status === 'active' && !still.winnerId, 'Refused buy-now changed the auction');
+  assert(
+    (await prisma.bidHold.count({ where: { walletId: buyer.walletId } })) === 0,
+    'Refused buy-now left a ₦1,000 hold'
+  );
+
+  // Past its end time, not yet closed by the job: refused like a late bid.
+  const late = await createLiveAuction(2702, { buyNowPrice: 30000 });
+  await prisma.auction.update({ where: { id: late.auctionId }, data: { endTime: new Date(Date.now() - 1000) } });
+  let ended = '';
+  try {
+    await biddingService.buyNow(buyer.id, late.auctionId);
+  } catch (error) {
+    ended = error instanceof Error ? error.message : String(error);
+  }
+  assert(/has ended/i.test(ended), `Buy-now after the end time was not refused (${ended || 'it went through'})`);
 };
 
 /**
@@ -1111,8 +1177,35 @@ const testEndAuctionReleasesHolds = async () => {
     where: { id: auctionId },
     data: { endTime: new Date(Date.now() - 1000) },
   });
-  const result = await biddingService.endAuction(auctionId);
+
+  // The order step fails: the auction isn't ended either (never ended with no order).
+  let failed = false;
+  try {
+    await biddingService.endAuction(auctionId, async () => {
+      throw new Error('order step failed');
+    });
+  } catch {
+    failed = true;
+  }
+  assert(failed, 'endAuction swallowed a failed order step');
+  const stillLive = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(stillLive.status === 'active', 'A failed order step left the auction ended');
+  assert((await prisma.order.count({ where: { auctionId } })) === 0, 'A failed order step left an order');
+  assert(
+    (await prisma.bidHold.count({ where: { bid: { auctionId }, status: 'released' } })) === 0,
+    'A failed order step released holds'
+  );
+
+  // The next run: ended and its order made together.
+  const result = await biddingService.endAuction(auctionId, (tx, winnerId, finalPrice) =>
+    orderService.createOrderFromAuctionInTx(tx, auctionId, winnerId, finalPrice)
+  );
   assert(result.winnerId === winner.id, 'Wrong auction winner');
+  assert(result.won?.buyer_id === winner.id, 'Auction end did not return the winner’s order');
+  assert(
+    (await prisma.order.findUnique({ where: { auctionId } }))?.buyerId === winner.id,
+    'Auction end did not save the order'
+  );
 
   const holds = await prisma.bidHold.findMany({
     where: { bid: { auctionId } },
@@ -1189,7 +1282,7 @@ type ApiReply = { status: number; text: string; body: any; replayed: boolean };
 const apiPost = async (
   path: string,
   as: { id: string; role?: 'bidder' | 'seller' },
-  options: { key?: string; body?: unknown } = {}
+  options: { key?: string; body?: unknown; headers?: Record<string, string> } = {}
 ): Promise<ApiReply> => {
   const base = await startApi();
   const token = generateAccessToken({ user_id: as.id, phone_number: '+2348000000000', role: as.role ?? 'bidder' });
@@ -1199,6 +1292,7 @@ const apiPost = async (
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
       ...(options.key ? { 'Idempotency-Key': options.key } : {}),
+      ...(options.headers ?? {}),
     },
     body: JSON.stringify(options.body ?? {}),
   });
@@ -1416,15 +1510,36 @@ const testIdempotentWithdraw = async () => {
     const later = await apiPost('/wallet/withdraw', as, { key: both, body: { amount: 5000 } });
     assert(later.replayed && later.text === ran.text, 'A retry after the simultaneous pair did not get the stored answer');
 
-    // Buyers' withdraw is still off (503): the same route, so the answer is kept and replayed too.
+    // Buyers (owner's rule): their own-name withdrawal account first; the answer is kept and replayed too.
     const buyer = await createUser('bidder', 15102, 9000);
     const buyerKey = newKey();
     const body = { amount: 5000, bank_code: '001', account_number: '0000000002', account_name: 'Payment E2E Buyer' };
     const off = await apiPost('/wallet/withdraw', buyer, { key: buyerKey, body });
     const offAgain = await apiPost('/wallet/withdraw', buyer, { key: buyerKey, body });
-    assert(off.status === 503, `Buyer withdraw should be off (503), got ${off.status}`);
+    assert(off.status === 403 && off.body?.code === 'WITHDRAWAL_ACCOUNT_REQUIRED', `Buyer without an account: ${off.status} ${off.text}`);
     assertReplay(off, offAgain, 'Buyer withdraw');
     assert((await walletBalance(buyer.id)) === 9000, 'Buyer withdraw moved money');
+
+    // With an account in their name but 2-step off: refused.
+    await prisma.user.update({
+      where: { id: buyer.id },
+      data: { payoutBankCode: '001', payoutBankName: 'E2E Test Bank', payoutAccountNumber: '0000000002', payoutAccountName: 'Payment E2E Bidder 15102' },
+    });
+    const noTwoStep = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 5000 } });
+    assert(noTwoStep.status === 403 && noTwoStep.body?.code === 'TWO_STEP_REQUIRED', `Buyer without 2-step: ${noTwoStep.status} ${noTwoStep.text}`);
+    await prisma.user.update({ where: { id: buyer.id }, data: { twoFactorEnabled: true } });
+
+    const tooSmall = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 500 } });
+    assert(tooSmall.status === 400 && tooSmall.body?.code === 'BELOW_MINIMUM', `Below ₦1,000: ${tooSmall.status}`);
+
+    const ok = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 5000 } });
+    assert(ok.status === 200 && ok.body?.data?.reference, `Buyer withdrawal failed: ${ok.status} ${ok.text}`);
+    assert((await walletBalance(buyer.id)) === 4000, 'Buyer withdrawal took the wrong amount');
+
+    // A recent account change pauses it.
+    await prisma.user.update({ where: { id: buyer.id }, data: { payoutsPausedUntil: new Date(Date.now() + 3600_000) } });
+    const paused = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 1000 } });
+    assert(paused.status === 403 && paused.body?.code === 'WITHDRAWALS_PAUSED', `Paused buyer withdrawal: ${paused.status}`);
   } finally {
     (walletService as any).sellerPayoutsOpen = payoutsOpen;
   }
@@ -2004,6 +2119,827 @@ const testPayoutRunLiveFailures = () =>
     assert(final?.sent === 0 && transfersFor(stuck.reference) === 1, 'Requeued transfer was sent twice');
   });
 
+/**
+ * Chargebacks and failed refunds through the signed webhook route: recorded once on the payment,
+ * an open chargeback holds the seller's payout and it can't be released until the bank decides.
+ */
+const testChargebackAndRefundEvents = async () => {
+  const seller = await createPayableSeller(19001);
+  const order = await createReadyOrder(seller, 19011, 45000);
+  const reference = `CB-E2E-${Date.now()}`;
+  await prisma.paymentTransaction.create({
+    data: {
+      userId: order.buyerId,
+      paymentGateway: 'paystack',
+      gatewayReference: reference,
+      amount: 50000,
+      status: 'success',
+      metadata: { purpose: 'order_payment', order_id: order.id },
+    },
+  });
+  const dispute = { id: 358950, status: 'awaiting-merchant-feedback', resolution: null, transaction: { reference } };
+  const chargeback = async () =>
+    ((await prisma.paymentTransaction.findUniqueOrThrow({ where: { gatewayReference: reference } })).metadata as any)
+      ?.chargeback;
+
+  assert((await postPaystackWebhook('charge.dispute.create', dispute)) === 200, 'Chargeback webhook was not accepted');
+  assert((await orderRow(order.id)).payoutStatus === 'held', 'An open chargeback did not hold the ready payout');
+  const opened = await chargeback();
+  assert(opened?.outcome === 'open' && opened.payout_held === true, 'Chargeback was not recorded as open');
+
+  // Paystack repeats it: nothing changes.
+  assert((await postPaystackWebhook('charge.dispute.create', dispute)) === 200, 'Repeated chargeback was not accepted');
+  assert((await chargeback())?.opened_at === opened.opened_at, 'A repeated chargeback was recorded again');
+
+  // Can't be released by hand while it's open.
+  let refused = false;
+  try {
+    await orderService.adminUpdateOrder(order.id, { payout_status: 'ready' });
+  } catch {
+    refused = true;
+  }
+  assert(refused, 'A payout held for an open chargeback was released');
+
+  // The bank declines the claim on a delivered, confirmed order: the payout we held goes back to the run.
+  await postPaystackWebhook('charge.dispute.resolve', { ...dispute, status: 'resolved', resolution: 'declined' });
+  const won = await chargeback();
+  assert(won?.outcome === 'won' && Boolean(won.resolved_at), 'Resolved chargeback was not recorded as won');
+  assert(won.action === 'payout_released', `Won chargeback did not release the payout: ${won.action}`);
+  assert((await orderRow(order.id)).payoutStatus === 'ready', 'Payout was not released after the chargeback was won');
+
+  const chargebackOn = async (orderId: string, buyerId: string, tag: string) => {
+    const ref = `CB-E2E-${tag}-${Date.now()}`;
+    await prisma.paymentTransaction.create({
+      data: { userId: buyerId, paymentGateway: 'paystack', gatewayReference: ref, amount: 50000, status: 'success', metadata: { purpose: 'order_payment', order_id: orderId } },
+    });
+    const d = { id: `${tag}-1`, status: 'awaiting-merchant-feedback', resolution: null, transaction: { reference: ref } };
+    await postPaystackWebhook('charge.dispute.create', d);
+    await postPaystackWebhook('charge.dispute.resolve', { ...d, status: 'resolved', resolution: 'merchant-accepted' });
+    // Paystack repeats the resolve: nothing happens twice.
+    await postPaystackWebhook('charge.dispute.resolve', { ...d, status: 'resolved', resolution: 'merchant-accepted' });
+    return ((await prisma.paymentTransaction.findUniqueOrThrow({ where: { gatewayReference: ref } })).metadata as any)?.chargeback;
+  };
+
+  // Lost, but delivered and confirmed: we take the loss, the seller is paid, the buyer is suspended.
+  const proven = await createReadyOrder(seller, 19021, 30000);
+  const lostProven = await chargebackOn(proven.id, proven.buyerId, 'proven');
+  assert(lostProven?.outcome === 'lost' && lostProven.action === 'absorbed', `Lost (proven) chargeback: ${lostProven?.action}`);
+  const provenRow = await orderRow(proven.id);
+  assert(provenRow.payoutStatus === 'ready' && provenRow.paymentStatus === 'paid', 'Lost (proven) chargeback changed the order or kept the payout held');
+  const restrictions = await prisma.accountRestriction.findMany({ where: { userId: proven.buyerId, reason: 'chargeback' } });
+  assert(restrictions.length === 1 && restrictions[0].status === 'active', 'Buyer was not suspended exactly once after a lost chargeback');
+  assert((await prisma.user.findUniqueOrThrow({ where: { id: proven.buyerId } })).isActive === false, 'Suspended buyer is still active');
+
+  // Lost, and the item never reached the buyer: order refunded (no wallet credit), cancelled, seller not paid.
+  const atHub = await createReadyOrder(seller, 19031, 30000, 'pending');
+  await prisma.order.update({ where: { id: atHub.id }, data: { fulfillmentStatus: 'received_by_backoffice', buyerConfirmedAt: null } });
+  const walletBefore = await walletBalance(atHub.buyerId);
+  const lostAtHub = await chargebackOn(atHub.id, atHub.buyerId, 'athub');
+  assert(lostAtHub?.action === 'order_refunded', `Lost (not delivered) chargeback: ${lostAtHub?.action}`);
+  const hubRow = await orderRow(atHub.id);
+  assert(
+    hubRow.paymentStatus === 'refunded' && hubRow.fulfillmentStatus === 'cancelled' && hubRow.payoutStatus === 'held',
+    `Lost (not delivered) chargeback left ${hubRow.paymentStatus}/${hubRow.fulfillmentStatus}/${hubRow.payoutStatus}`
+  );
+  assert((await walletBalance(atHub.buyerId)) === walletBefore, 'A lost chargeback also credited the buyer’s wallet');
+  assert(
+    (await prisma.accountRestriction.count({ where: { userId: atHub.buyerId } })) === 0,
+    'A buyer whose item never arrived was suspended'
+  );
+
+  // A refund Paystack couldn't send: recorded on the payment, once.
+  const refundRef = `RF-E2E-${Date.now()}`;
+  await prisma.paymentTransaction.create({
+    data: { paymentGateway: 'paystack', gatewayReference: refundRef, amount: 20000, status: 'success', metadata: { purpose: 'order_payment' } },
+  });
+  for (let i = 0; i < 2; i++) {
+    assert(
+      (await postPaystackWebhook('refund.failed', { status: 'failed', transaction_reference: refundRef, id: 77 })) === 200,
+      'Refund webhook was not accepted'
+    );
+  }
+  const failed = ((await prisma.paymentTransaction.findUniqueOrThrow({ where: { gatewayReference: refundRef } })).metadata as any)
+    ?.refund_event;
+  assert(failed?.status === 'failed' && failed.refund_id === '77', 'Failed refund was not recorded');
+};
+
+/**
+ * Admin "mark refunded" (or cancel) on a card-paid order: the money goes back to the card through
+ * Paystack, once, never to the wallet. If Paystack refuses, nothing changes and it can be retried.
+ */
+const testAdminRefundGoesBackToCard = async () => {
+  const fixture = await createOrderFixture(1951, {
+    buyerBalance: 0,
+    totalAmount: 70000,
+    paymentStatus: 'paid',
+    fulfillmentStatus: 'processing',
+  });
+  const reference = `CARD-E2E-${Date.now()}`;
+  const row = await orderPaymentRow(fixture.buyer.id, fixture.orderId, fixture.orderNumber, 70000, reference);
+  await prisma.paymentTransaction.update({ where: { id: row.id }, data: { status: 'success' } });
+
+  // Paystack refuses first: nothing refunded, nothing changed, claim released.
+  const real = (paystackService as any).refundTransaction;
+  (paystackService as any).refundTransaction = async () => {
+    throw new Error('Paystack is down');
+  };
+  let refused = false;
+  try {
+    await orderService.adminUpdateOrder(fixture.orderId, { payment_status: 'refunded' });
+  } catch {
+    refused = true;
+  } finally {
+    (paystackService as any).refundTransaction = real;
+  }
+  assert(refused, 'A refused card refund still went through');
+  assert((await orderRow(fixture.orderId)).paymentStatus === 'paid', 'A refused card refund changed the order');
+  const afterRefused = (await prisma.paymentTransaction.findUniqueOrThrow({ where: { id: row.id } })).metadata as any;
+  assert(!afterRefused?.card_refund, 'A refused card refund kept its claim');
+
+  // Then it works: back to the card, once, nothing in the wallet.
+  const before = stubbedRefunds.length;
+  await orderService.adminUpdateOrder(fixture.orderId, { payment_status: 'refunded' });
+  await orderService.adminUpdateOrder(fixture.orderId, { payment_status: 'refunded' });
+  assert(stubbedRefunds.length === before + 1 && stubbedRefunds[before] === reference, 'Card refund was not started exactly once');
+  assert((await orderRow(fixture.orderId)).paymentStatus === 'refunded', 'Card refund did not mark the order refunded');
+  assert((await walletBalance(fixture.buyer.id)) === 0, 'A card payer was refunded to the wallet');
+  assert(
+    (await walletTransactionCount(fixture.buyer.walletId, 'refund', fixture.orderNumber)) === 0,
+    'A card refund wrote a wallet refund row'
+  );
+  const meta = (await prisma.paymentTransaction.findUniqueOrThrow({ where: { id: row.id } })).metadata as any;
+  assert(meta?.card_refund?.status === 'started' && String(meta.card_refund.reference).startsWith('PSR-'), 'Card refund was not recorded');
+};
+
+/**
+ * Admin Cancel with bids (owner's rule): a second admin approves; then every ₦1,000 hold is
+ * released (with its ledger row), auto-bids stop, no bid can land, and the seller strike applies.
+ * Without bids it cancels at once.
+ */
+const testAdminCancelWithBids = async () => {
+  const auctionCancel = await import('../services/admin/auctionCancel.service');
+  const adminA = await createUser('admin', 19601, 0);
+  const adminB = await createUser('admin', 19602, 0);
+  const { auctionId, seller } = await createLiveAuction(1961);
+  const a = await createUser('bidder', 19641, 5000);
+  const b = await createUser('bidder', 19642, 5000);
+  await biddingService.placeBid(a.id, { auction_id: auctionId, amount: 10500 });
+  await biddingService.placeBid(b.id, { auction_id: auctionId, amount: 11000 });
+
+  // A reason is required.
+  let noReason = false;
+  try {
+    await auctionCancel.requestCancel(adminA.id, auctionId, {});
+  } catch {
+    noReason = true;
+  }
+  assert(noReason, 'A cancel without a reason went through');
+
+  const asked = await auctionCancel.requestCancel(adminA.id, auctionId, { reason: 'wrong_listing', seller_fault: true });
+  assert(asked.status === 'pending', 'A cancel with bids did not wait for a second admin');
+  assert((await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } })).status === 'active', 'A pending cancel changed the auction');
+
+  let selfApproved = false;
+  try {
+    await auctionCancel.approveCancel(adminA.id, auctionId);
+    selfApproved = true;
+  } catch {
+    /* expected */
+  }
+  assert(!selfApproved, 'An admin approved their own cancel');
+
+  const done = await auctionCancel.approveCancel(adminB.id, auctionId);
+  assert(done.status === 'cancelled', 'Approved cancel did not cancel');
+  assert((await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } })).status === 'cancelled', 'Auction is not cancelled');
+  const holds = await prisma.bidHold.findMany({ where: { bid: { auctionId } } });
+  assert(holds.length > 0 && holds.every(h => h.status === 'released'), 'Cancel left a ₦1,000 hold held');
+  assert((await walletTransactionCount(a.walletId, 'bid_release')) === 1, "Bidder A's release has no ledger row");
+  assert((await walletTransactionCount(b.walletId, 'bid_release')) === 1, "Bidder B's release has no ledger row");
+
+  let lateBid = false;
+  try {
+    await biddingService.placeBid(a.id, { auction_id: auctionId, amount: 12000 });
+    lateBid = true;
+  } catch {
+    /* expected */
+  }
+  assert(!lateBid, 'A bid landed on a cancelled auction');
+
+  const strike = await prisma.accountRestriction.findFirst({ where: { userId: seller.id, kind: 'pause_listings', status: 'active' } });
+  assert(strike?.until && strike.until.getTime() > Date.now() + 6 * 24 * 3600_000, "Seller's 7-day strike was not applied");
+
+  // No bids: one admin, at once.
+  const quiet = await createLiveAuction(1962);
+  const now = await auctionCancel.requestCancel(adminA.id, quiet.auctionId, { reason: 'seller_cant_sell' });
+  assert(now.status === 'cancelled', 'A cancel without bids waited for approval');
+};
+
+/**
+ * Cases (owner's rule): a buyer reports a problem within 48 hours of delivery and not after
+ * confirming; a refund that lands after the seller was paid becomes one charge on their payouts.
+ */
+const testCaseWindowAndClawback = async () => {
+  const caseService = await import('../services/buyer/case.service');
+  const seller = await createPayableSeller(19701);
+  const admin = await createUser('admin', 19702, 0);
+
+  // Delivered 49 hours ago, not confirmed: too late.
+  const late = await createReadyOrder(seller, 19711, 40000, 'pending');
+  await prisma.orderEvent.deleteMany({ where: { orderId: late.id, kind: 'fulfillment', status: 'delivered' } });
+  await prisma.orderEvent.create({
+    data: { orderId: late.id, kind: 'fulfillment', status: 'delivered', createdAt: new Date(Date.now() - 49 * 3600_000) },
+  });
+  let lateRefused = false;
+  try {
+    await orderService.createDispute(late.id, late.buyerId, 'item_not_as_described', 'Screen has a crack the listing did not show.');
+  } catch (e) {
+    lateRefused = e instanceof orderService.CaseWindowError;
+  }
+  assert(lateRefused, 'A case was opened after the 48-hour window');
+
+  // Confirmed already: refused.
+  const confirmed = await createReadyOrder(seller, 19721, 40000);
+  let confirmedRefused = false;
+  try {
+    await orderService.createDispute(confirmed.id, confirmed.buyerId, 'item_not_as_described', 'Battery drains in an hour after confirming.');
+  } catch (e) {
+    confirmedRefused = e instanceof orderService.CaseWindowError;
+  }
+  assert(confirmedRefused, 'A case was opened after the buyer confirmed');
+
+  // Within the window: opens and holds the payout.
+  const fresh = await createReadyOrder(seller, 19731, 40000, 'pending');
+  const opened = await orderService.createDispute(fresh.id, fresh.buyerId, 'item_not_as_described', 'Face ID does not work at all.');
+  assert((opened as any)?.id, 'A case within the window was refused');
+  assert((await orderRow(fresh.id)).payoutStatus === 'held', 'An open case did not hold the payout');
+
+  // Refund after the seller was paid: one charge, payout stays paid.
+  const paid = await createReadyOrder(seller, 19741, 40000);
+  const dispute = await prisma.dispute.create({
+    data: { orderId: paid.id, raisedBy: paid.buyerId, disputeType: 'item_not_as_described', description: 'Clawback E2E case', status: 'open' },
+  });
+  await prisma.order.update({
+    where: { id: paid.id },
+    data: { payoutStatus: 'paid', payoutPaidAt: new Date(), payoutReference: 'MANUAL-E2E' },
+  });
+  await caseService.decide(admin.id, dispute.id, 'refund', 'The hub found the screen was replaced.');
+  await caseService.startReturn(paid.buyerId, dispute.id, 'dropoff');
+  await caseService.markReturnReceived(dispute.id);
+  await caseService.markReturnReceived(dispute.id);
+  const charges = await prisma.sellerCharge.findMany({ where: { disputeId: dispute.id } });
+  assert(
+    charges.length === 1 && charges[0].status === 'pending' && Number(charges[0].amount) === 40000,
+    `Refund after payout did not make exactly one 40,000 charge (${charges.length})`
+  );
+  const after = await orderRow(paid.id);
+  assert(after.paymentStatus === 'refunded' && after.payoutStatus === 'paid', 'Refund after payout hid that the seller was paid');
+};
+
+/** Admin Pause / Resume / Add 1 hour / End now (owner's rule): under the lock; second admin with bids. */
+const testAdminAuctionActions = async () => {
+  const actions = await import('../services/admin/auctionCancel.service');
+  const adminA = await createUser('admin', 19801, 0);
+  const adminB = await createUser('admin', 19802, 0);
+  const { auctionId } = await createLiveAuction(1981, { endsInMs: 2 * 3600_000 });
+  const bidder = await createUser('bidder', 19841, 5000);
+  await biddingService.placeBid(bidder.id, { auction_id: auctionId, amount: 10500 });
+
+  // Pause with bids: waits, then pauses keeping the time left; no bids while paused.
+  const asked = await actions.requestAction(adminA.id, auctionId, { action: 'pause', reason: 'checking_listing' });
+  assert(asked.status === 'pending', 'Pause with bids did not wait for a second admin');
+  await actions.approveCancel(adminB.id, auctionId);
+  const paused = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(paused.status === 'paused', 'Approved pause did not pause');
+  let pausedBid = false;
+  try {
+    await biddingService.placeBid(bidder.id, { auction_id: auctionId, amount: 11000 });
+    pausedBid = true;
+  } catch {
+    /* expected */
+  }
+  assert(!pausedBid, 'A bid landed on a paused auction');
+
+  // Resume: one admin, the time it had left (about 2 hours).
+  await actions.resumeAuction(adminA.id, auctionId);
+  const resumed = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  const left = resumed.endTime.getTime() - Date.now();
+  assert(resumed.status === 'active' && left > 110 * 60_000 && left <= 121 * 60_000, `Resume gave back ${Math.round(left / 60_000)} minutes`);
+
+  // End now with bids: waits, then the end time is now and the normal end makes the order.
+  await actions.requestAction(adminB.id, auctionId, { action: 'end_now', reason: 'technical_problem' });
+  await actions.approveCancel(adminA.id, auctionId);
+  const due = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(due.endTime.getTime() <= Date.now() + 1000, 'End now did not move the end time');
+  const ended = await biddingService.endAuction(auctionId, (tx, winnerId, finalPrice) =>
+    orderService.createOrderFromAuctionInTx(tx, auctionId, winnerId, finalPrice)
+  );
+  assert(ended.winnerId === bidder.id && ended.won?.buyer_id === bidder.id, 'Ended-now auction did not go to the highest bidder');
+
+  // Add 1 hour without bids: at once.
+  const quiet = await createLiveAuction(1982, { endsInMs: 3600_000 });
+  const before = (await prisma.auction.findUniqueOrThrow({ where: { id: quiet.auctionId } })).endTime.getTime();
+  const added = await actions.requestAction(adminA.id, quiet.auctionId, { action: 'add_hour', reason: 'seller_request' });
+  assert(added.status === 'done', 'Add 1 hour without bids waited for approval');
+  const after = (await prisma.auction.findUniqueOrThrow({ where: { id: quiet.auctionId } })).endTime.getTime();
+  assert(after - before === 3600_000, 'Add 1 hour did not add exactly an hour');
+};
+
+/** Auto-bids answer a rival bid one step above it, up to the maximum, and stop there. */
+const testAutoBids = async () => {
+  const autoBids = await import('../services/buyer/autobid.service');
+  const { auctionId } = await createLiveAuction(1991);
+  const proxy = await createUser('bidder', 19951, 5000);
+  const rival = await createUser('bidder', 19952, 5000);
+
+  // Setting it on an auction nobody has bid on opens at the first step (10,500).
+  await autoBids.setAutoBid(proxy.id, auctionId, 12000);
+  const opened = await prisma.bid.findFirstOrThrow({ where: { auctionId, isWinning: true } });
+  assert(opened.bidderId === proxy.id && toNumber(opened.amount) === 10500, `Auto-bid opened at ${toNumber(opened.amount)}`);
+  await biddingService.placeBid(rival.id, { auction_id: auctionId, amount: 11000 });
+  await autoBids.resolveAutoBids(auctionId); // what the bid route does after every bid
+  const leading = await prisma.bid.findFirstOrThrow({ where: { auctionId, isWinning: true } });
+  assert(leading.bidderId === proxy.id && toNumber(leading.amount) === 11500, `Auto-bid answered with ${toNumber(leading.amount)} by ${leading.bidderId === proxy.id ? 'the proxy' : 'the rival'}`);
+
+  // Above the maximum: the auto-bid can't answer and the rival leads.
+  await biddingService.placeBid(rival.id, { auction_id: auctionId, amount: 12500 });
+  await autoBids.resolveAutoBids(auctionId);
+  const after = await prisma.bid.findFirstOrThrow({ where: { auctionId, isWinning: true } });
+  assert(after.bidderId === rival.id && toNumber(after.amount) === 12500, 'A rival bid above the auto-bid maximum did not lead');
+  const proxyBids = await prisma.bid.findMany({ where: { auctionId, bidderId: proxy.id } });
+  assert(proxyBids.every(b => toNumber(b.amount) <= 12000), 'An auto-bid went above its maximum');
+  const holds = await prisma.bidHold.count({ where: { bid: { auctionId, bidderId: proxy.id }, status: 'held' } });
+  assert(holds === 1, `The auto-bidder holds ${holds} commitments on one auction (expected 1)`);
+};
+
+/** A failed hub check paid by card: the refund goes back to the card through Paystack, once. */
+const testHubRefundToCard = async () => {
+  const seller = await createPayableSeller(19961);
+  const order = await createReadyOrder(seller, 19971, 30000, 'pending');
+  await prisma.order.update({
+    where: { id: order.id },
+    data: {
+      fulfillmentStatus: 'received_by_backoffice',
+      buyerConfirmedAt: null,
+      inspection: { checks: [], total: 7, passed: 5, at: new Date().toISOString() },
+    },
+  });
+  const reference = `HUB-E2E-${Date.now()}`;
+  await prisma.paymentTransaction.create({
+    data: { userId: order.buyerId, paymentGateway: 'paystack', gatewayReference: reference, amount: 35000, status: 'success', metadata: { purpose: 'order_payment', order_id: order.id } },
+  });
+  const hub = await import('../services/seller/hub.service');
+  const before = stubbedRefunds.length;
+  const walletBefore = await walletBalance(order.buyerId);
+  await hub.chooseAfterFailedCheck(seller.id, order.id, { choice: 'collect' });
+  await hub.chooseAfterFailedCheck(seller.id, order.id, { choice: 'collect' });
+  assert(stubbedRefunds.length === before + 1 && stubbedRefunds[before] === reference, 'Hub refund to card was not started exactly once');
+  const row = await orderRow(order.id);
+  assert(row.paymentStatus === 'refunded' && row.payoutStatus === 'held', `Hub refund left ${row.paymentStatus}/${row.payoutStatus}`);
+  assert((await walletBalance(order.buyerId)) === walletBefore, 'A card payer’s hub refund went to the wallet');
+};
+
+/** transfer.reversed after transfer.success: the payout fails, its orders go back, the next run pays once. */
+const testPayoutReversedAfterSuccess = () =>
+  withPayoutsLive(true, async () => {
+    const now = futureRun();
+    const seller = await createPayableSeller(19981);
+    const order = await createReadyOrder(seller, 19991, 40000);
+    const only = { sellerIds: [seller.id] };
+    await payoutsService.runDuePayouts(now, only);
+    const [batch] = await batchesOf(seller.id);
+    const sending = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: batch.id } });
+    const event = { reference: batch.reference.toLowerCase(), amount: 4000000, transfer_code: sending.transferCode, status: 'success' };
+    await postPaystackWebhook('transfer.success', event);
+    assert((await orderRow(order.id)).payoutStatus === 'paid', 'transfer.success did not pay the order');
+
+    await postPaystackWebhook('transfer.reversed', { ...event, status: 'reversed', gateway_response: 'Account closed' });
+    const reversed = await prisma.sellerPayout.findUniqueOrThrow({ where: { id: batch.id } });
+    assert(reversed.status === 'failed' && !reversed.paidAt, `Reversed payout is ${reversed.status}`);
+    const back = await orderRow(order.id);
+    assert(back.payoutStatus === 'ready' && !back.payoutBatchId, `Reversed payout left the order ${back.payoutStatus}`);
+
+    const nextDay = new Date(now.getTime() + 24 * 3600_000);
+    await payoutsService.runDuePayouts(nextDay, only);
+    await payoutsService.runDuePayouts(nextDay, only);
+    const batches = await batchesOf(seller.id);
+    assert(batches.length === 2, `After a reversal the next run made ${batches.length - 1} new payout(s), expected 1`);
+    await assertWalletUntouched(seller);
+  });
+
+/** A saved-card payment of a total with kobo charges Paystack whole kobo. */
+const testSavedCardChargesWholeKobo = async () => {
+  const fixture = await createOrderFixture(1993, { buyerBalance: 1000, totalAmount: 53600.55 });
+  const card = await prisma.savedCard.create({
+    data: {
+      userId: fixture.buyer.id,
+      authorizationCode: 'AUTH_e2e_kobo',
+      signature: 'SIG_e2e_kobo',
+      email: 'kobo-card@example.com',
+      brand: 'visa',
+      last4: '4081',
+      expMonth: '12',
+      expYear: '2030',
+    },
+  });
+  const res = await apiPost(`/me/orders/${fixture.orderId}/pay-with-card`, fixture.buyer, { key: newKey(), body: { card_id: card.id } });
+  assert(res.status === 200, `Saved-card payment failed: ${res.status} ${res.text}`);
+  const charge = paystackCalls.filter(c => c.path === '/transaction/charge_authorization' && c.body.metadata?.order_id === fixture.orderId);
+  assert(charge.length === 1 && charge[0].body.amount === 5360055, `Saved-card charge was ${charge[0]?.body.amount} kobo, expected 5360055`);
+};
+
+/* ---------------- Bidding: commitment, relist, fraud, anti-snipe, batched release, cost ---------------- */
+
+const overdue = () => new Date(Date.now() - 60 * 1000);
+
+/**
+ * Buy-now takes the ₦1,000 commitment like a bid (owner, 2026-12-02): refused without ₦1,000
+ * free, a hold + ledger row when it goes through, the earlier bidder's hold released with its own
+ * row. Not paying in time: ₦1,000 kept, ₦5,000 fee, the 3rd miss in 90 days pauses bidding, and
+ * with nobody after a buy-now the listing goes back to the seller, who can relist it.
+ */
+const testBuyNowCommitmentMissAndRelist = async () => {
+  const { seller, gadgetId, auctionId } = await createLiveAuction(2101, { buyNowPrice: 60000 });
+  const earlier = await createUser('bidder', 21012, 5000);
+  const buyer = await createUser('bidder', 21013, 500);
+  await biddingService.placeBid(earlier.id, { auction_id: auctionId, amount: 10500 });
+
+  // ₦500 free: refused, nothing changes.
+  let refused = '';
+  try {
+    await biddingService.buyNow(buyer.id, auctionId, (tx, won) =>
+      orderService.createOrderFromAuctionInTx(tx, auctionId, buyer.id, won.amount)
+    );
+  } catch (error) {
+    refused = (error as Error).message;
+  }
+  assert(/at least ₦1,?000 available in your wallet to buy now/.test(refused), `Buy-now without ₦1,000 free: "${refused}"`);
+  const still = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(still.status === 'active' && !still.winnerId, 'A refused buy-now changed the auction');
+
+  // Two earlier misses (fees paid): this one will be the third in 90 days.
+  for (const days of [40, 10]) {
+    await prisma.missedPayment.create({
+      data: {
+        userId: buyer.id,
+        orderNumber: `MISS-BN-${days}-${Date.now()}`,
+        gadgetTitle: 'Earlier miss',
+        winningBid: 40000,
+        forfeitedAmount: BID_COMMITMENT_AMOUNT,
+        feeAmount: BID_DEFAULT_PENALTY_AMOUNT,
+        feePaidAt: new Date(Date.now() - (days - 1) * DAY_MS),
+        createdAt: new Date(Date.now() - days * DAY_MS),
+      },
+    });
+  }
+  await prisma.wallet.update({ where: { id: buyer.walletId }, data: { balance: BID_COMMITMENT_AMOUNT } });
+  const { bid, after: made } = await biddingService.buyNow(buyer.id, auctionId, (tx, won) =>
+    orderService.createOrderFromAuctionInTx(tx, auctionId, buyer.id, won.amount)
+  );
+  assert(made?.id, 'Buy-now made no order');
+  const order = made!;
+  const won = await prisma.bid.findUniqueOrThrow({ where: { id: bid.id }, include: { bidHold: true } });
+  assert(won.isBuyNow === true && won.status === 'won', 'Buy-now bid is not marked as buy-now');
+  assert(won.bidHold?.status === 'held' && toNumber(won.bidHold.amount) === BID_COMMITMENT_AMOUNT, 'Buy-now holds no ₦1,000');
+  assert((await walletTransactionCount(buyer.walletId, 'bid_hold')) === 1, 'Buy-now hold has no ledger row');
+  const earlierHold = await prisma.bidHold.findFirstOrThrow({ where: { walletId: earlier.walletId } });
+  assert(earlierHold.status === 'released', "The earlier bidder's hold wasn't released by the buy-now");
+  assert((await walletTransactionCount(earlier.walletId, 'bid_release')) === 1, "The earlier bidder's release has no ledger row");
+
+  // 24 hours pass without payment.
+  await prisma.order.update({ where: { id: order.id }, data: { paymentDueAt: overdue() } });
+  await orderService.expirePendingOrders();
+
+  const [missed, buyerRow, wallet, hold, saved, auction, gadget, earlierBid] = await Promise.all([
+    prisma.missedPayment.findFirstOrThrow({ where: { userId: buyer.id, orderId: order.id } }),
+    prisma.user.findUniqueOrThrow({ where: { id: buyer.id } }),
+    prisma.wallet.findUniqueOrThrow({ where: { id: buyer.walletId } }),
+    prisma.bidHold.findUniqueOrThrow({ where: { id: won.bidHold!.id } }),
+    prisma.order.findUniqueOrThrow({ where: { id: order.id } }),
+    prisma.auction.findUniqueOrThrow({ where: { id: auctionId } }),
+    prisma.gadget.findUniqueOrThrow({ where: { id: gadgetId } }),
+    prisma.bid.findFirstOrThrow({ where: { auctionId, bidderId: earlier.id } }),
+  ]);
+  assert(toNumber(missed.feeAmount) === BID_DEFAULT_PENALTY_AMOUNT && !missed.feePaidAt, 'Missed buy-now has no unpaid ₦5,000 fee');
+  assert(toNumber(missed.forfeitedAmount) === BID_COMMITMENT_AMOUNT, 'Missed buy-now did not keep the ₦1,000');
+  assert(hold.status === 'charged' && toNumber(wallet.balance) === 0, 'Buy-now commitment was not kept');
+  assert(Boolean(buyerRow.biddingPausedUntil && buyerRow.biddingPausedUntil > new Date()), 'Third miss (a buy-now) did not pause bidding');
+  assert(saved.fulfillmentStatus === 'cancelled' && saved.buyerId === buyer.id, 'Unpaid buy-now order was not cancelled');
+  assert(earlierBid.status !== 'won' && !saved.offerExpiresAt, 'An unpaid buy-now was offered to an earlier bidder');
+  assert(auction.status === 'ended' && auction.winnerId === null, 'Unpaid buy-now auction still has a winner');
+  assert(gadget.status === 'approved', `Unpaid buy-now left the gadget "${gadget.status}" (should be back with the seller)`);
+
+  // The seller can put it up again, and was told.
+  const relisted = await auctionService.relistAuction(seller.id, auctionId);
+  assert(relisted.status === 'active' && relisted.gadget_id === gadgetId, 'Seller could not relist after an unpaid buy-now');
+  await waitFor(
+    async () =>
+      (await prisma.notification.count({ where: { userId: seller.id, title: "The buyer didn't pay" } })) === 1,
+    'Seller was not told the listing is back'
+  );
+};
+
+/**
+ * A normal auction whose winner doesn't pay and nobody else bid: back to the seller to relist.
+ * Same when the second-chance offer is turned down and nobody is left.
+ */
+const testNoNextBidderGoesBackToSeller = async () => {
+  const alone = await createOrderFixture(2201, {
+    buyerBalance: BID_COMMITMENT_AMOUNT,
+    totalAmount: 75000,
+    createdAt: new Date(Date.now() - (BID_PAYMENT_DEADLINE_HOURS + 1) * 60 * 60 * 1000),
+  });
+  await orderService.expirePendingOrders();
+  const [order, auction] = await Promise.all([
+    prisma.order.findUniqueOrThrow({ where: { id: alone.orderId } }),
+    prisma.auction.findUniqueOrThrow({ where: { id: alone.auctionId }, include: { gadget: true } }),
+  ]);
+  assert(order.fulfillmentStatus === 'cancelled', 'Unpaid order with no next bidder was not cancelled');
+  assert(auction.winnerId === null && auction.gadget?.status === 'approved', 'No-next-bidder sale stayed "sold"');
+  const relisted = await auctionService.relistAuction(alone.seller.id, alone.auctionId);
+  assert(relisted.status === 'active', 'Seller could not relist after the winner did not pay');
+
+  // Winner misses, second bidder is offered it and says no: nobody left → back to the seller.
+  const passed = await createOrderFixture(2202, {
+    buyerBalance: BID_COMMITMENT_AMOUNT,
+    totalAmount: 82000,
+    secondBidAmount: 80000,
+    createdAt: new Date(Date.now() - (BID_PAYMENT_DEADLINE_HOURS + 1) * 60 * 60 * 1000),
+  });
+  await orderService.expirePendingOrders();
+  await orderService.declineSecondChance(passed.orderId, passed.secondBuyer!.id);
+  const after = await prisma.auction.findUniqueOrThrow({ where: { id: passed.auctionId }, include: { gadget: true } });
+  assert(after.winnerId === null && after.gadget?.status === 'approved', 'Declined last offer left the gadget sold');
+  const again = await auctionService.relistAuction(passed.seller.id, passed.auctionId);
+  assert(again.status === 'active', 'Seller could not relist after every bidder passed');
+};
+
+/**
+ * Fraud (owner, 2026-12-02): a bid or buy-now from an account on the seller's phone (recorded,
+ * or this request's X-Device-Id) or with the seller's saved card is refused; accounts sharing a
+ * phone are flagged for admins.
+ */
+const testSameDeviceAsSellerRefused = async () => {
+  const { seller, auctionId } = await createLiveAuction(2301, { buyNowPrice: 50000 });
+  const shill = await createUser('bidder', 23012, 5000);
+  const honest = await createUser('bidder', 23013, 5000);
+  const phone = `e2e-install-${crypto.randomUUID()}`;
+  const hash = hashDeviceId(phone);
+
+  // The seller uses the app on this phone.
+  await recordDevice(seller.id, hash);
+  // Over HTTP, from that phone, on an account we've never seen on it: refused.
+  const viaApi = await apiPost('/bids', shill, { body: { auction_id: auctionId, amount: 10500 }, headers: { 'X-Device-Id': phone } });
+  assert(viaApi.status === 403 && viaApi.body?.code === 'SAME_DEVICE_AS_SELLER', `Bid from the seller's phone got ${viaApi.status} ${viaApi.text}`);
+  assert(/same phone/.test(viaApi.body?.error ?? ''), 'Same-phone refusal has no plain message');
+  assert((await prisma.bid.count({ where: { auctionId } })) === 0, "A bid from the seller's phone was placed");
+
+  // That request's X-Device-Id was recorded for the account (rememberDevice, in the background)...
+  await waitFor(
+    async () => (await prisma.userDevice.count({ where: { userId: shill.id, deviceHash: hash } })) === 1,
+    "The request's phone was not recorded for the account"
+  );
+  // ...so it's refused from anywhere now (no header, auto-bids), buy-now too.
+  const code = async (p: Promise<unknown>) =>
+    p.then(
+      () => 'placed',
+      e => (e instanceof biddingService.BiddingBlockedError ? e.code : (e as Error).message)
+    );
+  assert((await code(biddingService.placeBid(shill.id, { auction_id: auctionId, amount: 10500 }))) === 'SAME_DEVICE_AS_SELLER', 'Recorded shill phone was not refused');
+  assert((await code(biddingService.buyNow(shill.id, auctionId))) === 'SAME_DEVICE_AS_SELLER', "Buy-now from the seller's phone was not refused");
+
+  // Flagged for admins on both accounts (not blocked anywhere else).
+  await waitFor(async () => {
+    const flags = await prisma.userRiskFlag.findMany({ where: { userId: { in: [seller.id, shill.id] }, flagType: 'shared_device' } });
+    return flags.length === 2;
+  }, 'Accounts sharing a phone were not flagged for admins');
+
+  // The seller's saved card on another account: refused too.
+  const signature = `SIG_e2e_${crypto.randomUUID().slice(0, 8)}`;
+  const card = (userId: string, n: number) =>
+    prisma.savedCard.create({
+      data: { userId, authorizationCode: `AUTH_e2e_${n}`, signature, email: `card-${n}@example.test`, brand: 'visa', last4: '4081', expMonth: '12', expYear: '2030' },
+    });
+  const cardShill = await createUser('bidder', 23014, 5000);
+  await card(seller.id, 1);
+  await card(cardShill.id, 2);
+  assert((await code(biddingService.placeBid(cardShill.id, { auction_id: auctionId, amount: 10500 }))) === 'SAME_CARD_AS_SELLER', "Bid with the seller's card was not refused");
+
+  // Anyone else bids as normal.
+  await biddingService.placeBid(honest.id, { auction_id: auctionId, amount: 10500 }, { deviceHash: hashDeviceId(`other-${crypto.randomUUID()}`) });
+  assert((await prisma.bid.count({ where: { auctionId } })) === 1, 'An ordinary bidder was refused');
+};
+
+// socket.io-client is a dependency of the admin dashboard and the app, not the backend: load the
+// installed copy from the admin dashboard (as the multi-instance proof does; no new dependency).
+type ClientSocket = {
+  on(event: string, cb: (...args: any[]) => void): unknown;
+  onAny(cb: (event: string, ...args: any[]) => void): unknown;
+  emit(event: string, ...args: unknown[]): unknown;
+  disconnect(): unknown;
+};
+const socketClient = () =>
+  createRequire(path.resolve(__dirname, '../../../admin-dashboard/package.json'))('socket.io-client') as {
+    io: (url: string, opts: Record<string, unknown>) => ClientSocket;
+  };
+
+/**
+ * Anti-snipe: a bid in the last 5 minutes moves the end to 5 minutes after the bid (not the old
+ * end + 5), and everyone watching gets auction:extended (and the new end on bid:placed).
+ */
+const testAntiSnipeFromBidTime = async () => {
+  const { auctionId } = await createLiveAuction(2401, { endsInMs: 2 * 60 * 1000 });
+  const watcher = await createUser('bidder', 24012, 5000);
+  const late = await createUser('bidder', 24013, 5000);
+  const before = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+
+  const base = await startApi();
+  const origin = base.replace(/\/api\/.*$/, '');
+  const token = generateAccessToken({ user_id: watcher.id, phone_number: '+2348000000000', role: 'bidder' });
+  const received: Array<{ event: string; data: any }> = [];
+  const socket = await new Promise<ClientSocket>((resolve, reject) => {
+    const s = socketClient().io(origin, { auth: { token }, transports: ['websocket'], reconnection: false, timeout: 5000 });
+    s.onAny((event: string, data: unknown) => received.push({ event, data }));
+    s.on('connect', () => resolve(s));
+    s.on('connect_error', (err: Error) => reject(err));
+  });
+  try {
+    socket.emit('auction:join', auctionId);
+    await waitFor(async () => received.some(r => r.event === 'auction:state'), 'Watcher never joined the auction room');
+
+    const bidAt = Date.now();
+    const reply = await apiPost('/bids', late, { body: { auction_id: auctionId, amount: 10500 } });
+    assert(reply.status === 201, `Late bid failed: ${reply.status} ${reply.text}`);
+    const after = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+    const end = after.endTime.getTime();
+    assert(end >= bidAt + 5 * 60 * 1000 - 1000 && end <= Date.now() + 5 * 60 * 1000 + 1000, `Late bid moved the end to ${after.endTime.toISOString()}, not bid time + 5 min`);
+    assert(end < before.endTime.getTime() + 5 * 60 * 1000 - 30 * 1000, 'End was extended from the old end time, not from the bid');
+
+    await waitFor(async () => received.some(r => r.event === 'auction:extended'), 'No auction:extended reached the watcher');
+    const ext = received.find(r => r.event === 'auction:extended')!.data;
+    assert(ext.auctionId === auctionId && new Date(ext.newEndTime).getTime() === end, 'auction:extended carried the wrong end time');
+    const placed = received.find(r => r.event === 'bid:placed')?.data;
+    assert(placed && new Date(placed.endTime).getTime() === end && placed.totalBids === 1, 'bid:placed lacks the new end time or count');
+
+    // An early bid leaves the end alone and sends no extension.
+    const { auctionId: early } = await createLiveAuction(2402, { endsInMs: 30 * 60 * 1000 });
+    const earlyBefore = await prisma.auction.findUniqueOrThrow({ where: { id: early } });
+    await biddingService.placeBid(late.id, { auction_id: early, amount: 10500 });
+    const earlyAfter = await prisma.auction.findUniqueOrThrow({ where: { id: early } });
+    assert(earlyAfter.endTime.getTime() === earlyBefore.endTime.getTime(), 'An early bid moved the end time');
+  } finally {
+    socket.disconnect();
+  }
+};
+
+/**
+ * endAuction releases every loser's hold in one statement, each with exactly one ledger row (a
+ * loser who bid twice still has one hold and one row); the winner's stays. Reserve not met: all
+ * released, one row each.
+ */
+const testBatchedHoldRelease = async () => {
+  const { auctionId } = await createLiveAuction(2501);
+  const losers = await Promise.all([25012, 25013, 25014].map(n => createUser('bidder', n, 5000)));
+  const winner = await createUser('bidder', 25015, 5000);
+  let amount = 10000;
+  for (const b of [losers[0], losers[1], losers[2], losers[0], winner]) {
+    amount += 500;
+    await biddingService.placeBid(b.id, { auction_id: auctionId, amount });
+  }
+  await prisma.auction.update({ where: { id: auctionId }, data: { endTime: new Date(Date.now() - 1000) } });
+  const result = await biddingService.endAuction(auctionId);
+  assert(result.winnerId === winner.id, 'Wrong winner');
+  for (const l of losers) {
+    const holds = await prisma.bidHold.findMany({ where: { walletId: l.walletId } });
+    assert(holds.length === 1 && holds[0].status === 'released', `Loser has ${holds.length} hold(s), status ${holds[0]?.status}`);
+    assert((await walletTransactionCount(l.walletId, 'bid_release')) === 1, 'A released hold does not have exactly one ledger row');
+    const row = await prisma.walletTransaction.findFirstOrThrow({ where: { walletId: l.walletId, transactionType: 'bid_release' } });
+    assert(toNumber(row.amount) === BID_COMMITMENT_AMOUNT && toNumber(row.balanceBefore) === 5000 && toNumber(row.balanceAfter) === 5000, 'Release row has the wrong amounts');
+  }
+  const winnerHold = await prisma.bidHold.findFirstOrThrow({ where: { walletId: winner.walletId } });
+  assert(winnerHold.status === 'held', "Winner's hold must stay until payment");
+  assert((await walletTransactionCount(winner.walletId, 'bid_release')) === 0, 'Winner got a release row');
+
+  // Reserve not met: every hold goes back, one row each.
+  const { auctionId: reserved } = await createLiveAuction(2502);
+  await prisma.auction.update({ where: { id: reserved }, data: { reservePrice: 99999 } });
+  const a = await createUser('bidder', 25022, 5000);
+  const b = await createUser('bidder', 25023, 5000);
+  await biddingService.placeBid(a.id, { auction_id: reserved, amount: 10500 });
+  await biddingService.placeBid(b.id, { auction_id: reserved, amount: 11000 });
+  await prisma.auction.update({ where: { id: reserved }, data: { endTime: new Date(Date.now() - 1000) } });
+  const r = await biddingService.endAuction(reserved);
+  assert(!r.reserveMet, 'Reserve should not be met');
+  for (const u of [a, b]) {
+    assert((await walletTransactionCount(u.walletId, 'bid_release')) === 1, 'Reserve-not-met release is missing its ledger row');
+  }
+  assert((await prisma.bidHold.count({ where: { bid: { auctionId: reserved }, status: 'held' } })) === 0, 'Reserve not met left a hold');
+};
+
+/**
+ * What one bid costs the database: placeBid's transaction is BEGIN … COMMIT with at most 12
+ * statements (was 19). Counted on the transaction's own connection.
+ */
+const testPlaceBidQueryBudget = async () => {
+  const { auctionId } = await createLiveAuction(2601);
+  const bidder = await createUser('bidder', 26012, 5000);
+  const seen: Array<{ client: unknown; text: string }> = [];
+  const original = (Client.prototype as any).query;
+  (Client.prototype as any).query = function (this: unknown, ...args: any[]) {
+    const q = args[0];
+    seen.push({ client: this, text: typeof q === 'string' ? q : String(q?.text ?? '') });
+    return original.apply(this, args);
+  };
+  try {
+    await biddingService.placeBid(bidder.id, { auction_id: auctionId, amount: 10500 });
+  } finally {
+    (Client.prototype as any).query = original;
+  }
+  const lock = seen.find(s => /FROM auctions a LEFT JOIN gadgets g/.test(s.text));
+  assert(lock, 'Could not find the auction lock');
+  const mine = seen.filter(s => s.client === lock!.client).map(s => s.text.trim());
+  const begin = mine.lastIndexOf('BEGIN', mine.findIndex(t => /FROM auctions a LEFT JOIN gadgets g/.test(t)));
+  const commit = mine.indexOf('COMMIT', begin);
+  const statements = commit - begin + 1;
+  assert(begin >= 0 && commit > begin, 'Could not find the bid transaction');
+  assert(statements <= 12, `placeBid's transaction ran ${statements} statements (budget 12)`);
+};
+
+/**
+ * Hub storage (owner's rule): an item waiting at the hub for its seller is free for 7 days, then a
+ * ₦1,000 pending seller charge per Lagos day up to day 30, added by the job however often it runs
+ * (one per order per day in the database), and taken off the seller's 6 pm payout like the rider
+ * charges. The day-14 reminder goes once. Items our rider is taking back aren't charged.
+ */
+const testHubStorageCharges = () =>
+  withPayoutsLive(false, async () => {
+    const now = futureRun();
+    const seller = await createPayableSeller(16501);
+    const due = await createReadyOrder(seller, 16511, 50000);
+    // A failed check the seller chose to collect, 10 Lagos days before `now`.
+    const waiting = await createReadyOrder(seller, 16512, 30000);
+    const riderBack = await createReadyOrder(seller, 16513, 30000);
+    const chosen = new Date(now.getTime() - 10 * DAY_MS);
+    for (const [o, choice] of [
+      [waiting, 'collect'],
+      [riderBack, 'deliver'],
+    ] as const) {
+      await prisma.order.update({
+        where: { id: o.id },
+        data: {
+          paymentStatus: 'refunded',
+          fulfillmentStatus: 'received_by_backoffice',
+          payoutStatus: 'held',
+          failedChoice: choice,
+          failedChoiceAt: chosen,
+        },
+      });
+    }
+    const storageOf = (orderId: string) =>
+      prisma.sellerCharge.findMany({ where: { orderId, storageDay: { not: null } }, orderBy: { storageDay: 'asc' } });
+
+    // Day 10: days 8, 9 and 10, even with two runs at once (two servers, or a slow tick).
+    await Promise.all([hubStorage.chargeHubStorage(now), hubStorage.chargeHubStorage(now)]);
+    let charges = await storageOf(waiting.id);
+    assert(charges.length === 3, `Expected 3 storage days by day 10, got ${charges.length}`);
+    assert(charges.every(c => toNumber(c.amount) === 1000 && c.status === 'pending' && c.sellerId === seller.id), 'Storage charges are not pending ₦1,000 for the seller');
+    assert(/^Hub storage, (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d{1,2} [A-Z][a-z]{2}$/.test(charges[0].reason), `Bad charge reason ${charges[0].reason}`);
+    assert((await storageOf(riderBack.id)).length === 0, 'An item our rider is taking back was charged storage');
+    const again = await hubStorage.chargeHubStorage(now);
+    assert(again.charged === 0 && (await storageOf(waiting.id)).length === 3, 'Running again the same day charged again');
+    const reminder = () =>
+      prisma.notification.count({ where: { userId: seller.id, data: { path: ['reminder'], equals: 'hub_storage_14' } } });
+    assert((await reminder()) === 0, 'Storage reminder sent before day 14');
+
+    // Day 15 (the job was down for days): the missed days are caught up, the day-14 reminder goes once.
+    const later = new Date(now.getTime() + 5 * DAY_MS);
+    await hubStorage.chargeHubStorage(later);
+    await hubStorage.chargeHubStorage(later);
+    charges = await storageOf(waiting.id);
+    assert(charges.length === 8, `Expected 8 storage days by day 15, got ${charges.length}`);
+    assert(new Set(charges.map(c => c.storageDay!.toISOString())).size === 8, 'A storage day was charged twice');
+    assert((await reminder()) === 1, 'The day-14 storage reminder was not sent exactly once');
+
+    // Taken off the 6 pm payout like any pending charge: ₦50,000 − ₦8,000.
+    const run = await payoutsService.runDuePayouts(later, { sellerIds: [seller.id] });
+    assert(run?.created.length === 1, 'The payout run made no batch');
+    const [batch] = await batchesOf(seller.id);
+    assert(toNumber(batch.amount) === 42000 && toNumber(batch.chargesTotal) === 8000, `Batch ${toNumber(batch.amount)} with charges ${toNumber(batch.chargesTotal)}, expected 42000 and 8000`);
+    assert((await storageOf(waiting.id)).every(c => c.status === 'applied' && c.payoutId === batch.id), 'Storage charges were not taken off the payout');
+    assert((await orderRow(due.id)).payoutBatchId === batch.id, 'The due order was not in the batch');
+
+    // Day 40: charging stops at day 30 (23 days, ₦23,000), and it's never charged again.
+    const muchLater = new Date(now.getTime() + 30 * DAY_MS);
+    await hubStorage.chargeHubStorage(muchLater);
+    charges = await storageOf(waiting.id);
+    assert(charges.length === 23, `Expected storage to stop at 23 days, got ${charges.length}`);
+    assert(charges.reduce((sum, c) => sum + toNumber(c.amount), 0) === 23000, 'Storage came to more than ₦23,000');
+
+    // Collected: nothing more is added.
+    await prisma.order.update({ where: { id: waiting.id }, data: { returnedToSellerAt: muchLater, fulfillmentStatus: 'cancelled' } });
+    const after = await hubStorage.chargeHubStorage(new Date(muchLater.getTime() + DAY_MS));
+    assert(after.charged === 0, 'A collected item was charged storage');
+  });
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -2013,6 +2949,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Missed payment keeps commitment and offers second chance', testMissedPaymentSecondChance],
   ['Simultaneous equal bids: only one wins', testConcurrentBidsAreSerialised],
   ['Buy-now order is atomic', testBuyNowIsAtomic],
+  ['Buy-now closes once bids reach its price, and after the end time', testBuyNowClosesAtItsPrice],
   ['Auction end releases losers’ holds atomically', testEndAuctionReleasesHolds],
   ['Order changes notify admins on commit only', testOrderUpdateNotifies],
   ['₦5,000 fee blocks bidding until paid once from the wallet', testMissedPaymentFee],
@@ -2032,6 +2969,22 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['6 pm payout run: marked paid once by hand; failed goes to the next 6 pm', testPayoutSettledByHand],
   ['6 pm payout run (live, Paystack faked): one transfer in kobo, webhook settles once', testPayoutRunLiveTransfers],
   ['6 pm payout run (live): refused and stuck transfers never pay twice', testPayoutRunLiveFailures],
+  ['Chargebacks: held while open, then settled by what we can prove; failed refunds recorded once', testChargebackAndRefundEvents],
+  ['Admin refund of a card payment goes back to the card, once', testAdminRefundGoesBackToCard],
+  ['Admin cancel with bids: second admin approves, holds released, strike applied', testAdminCancelWithBids],
+  ['Cases: 48-hour window after delivery; refund after payout becomes one seller charge', testCaseWindowAndClawback],
+  ['Admin pause, resume, add 1 hour and end now: locked, second admin with bids', testAdminAuctionActions],
+  ['Auto-bids answer one step above, up to the maximum', testAutoBids],
+  ['Failed hub check paid by card: refunded to the card once', testHubRefundToCard],
+  ['Payout reversed after success: orders go back, next run pays once', testPayoutReversedAfterSuccess],
+  ['Saved-card payment charges whole kobo', testSavedCardChargesWholeKobo],
+  ['Buy-now: ₦1,000 commitment, missed payment rules, back to the seller', testBuyNowCommitmentMissAndRelist],
+  ['Unpaid with no next bidder (or all passed): back to the seller to relist', testNoNextBidderGoesBackToSeller],
+  ["Bid or buy-now from the seller's phone or card is refused; shared phones flagged", testSameDeviceAsSellerRefused],
+  ['Anti-snipe extends from the bid time and tells watchers', testAntiSnipeFromBidTime],
+  ['Auction end releases holds in one batch, one ledger row each', testBatchedHoldRelease],
+  ["placeBid's transaction stays within 12 statements", testPlaceBidQueryBudget],
+  ['Hub storage: ₦1,000 a day after 7 free days, once per day, off the 6 pm payout', testHubStorageCharges],
 ];
 
 const run = async () => {

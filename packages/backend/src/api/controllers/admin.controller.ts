@@ -16,6 +16,9 @@ import * as listingService from '../../services/gadget/listing.service';
 import { getListingForReview } from '../../services/admin/listingReview.service';
 import { profileByKey } from '@gadget-bidding/shared';
 import { hubAdminSummary } from '../../services/seller/hub.service';
+import { hasOpenChargeback } from '../../services/payment/paystackDisputes.service';
+import * as auctionCancel from '../../services/admin/auctionCancel.service';
+import { hubCheckWaitingSince, reviewTiming } from '../../services/admin/reviewTargets';
 
 const toNumber = (value: unknown): number => {
   if (value == null) return 0;
@@ -640,6 +643,13 @@ export const getAllOrders = async (req: Request, res: Response) => {
           disputes: {
             select: { id: true, status: true, disputeType: true },
           },
+          // When it was checked in at the hub (the hub check's 8-hour clock).
+          events: {
+            where: { kind: 'fulfillment', status: 'received_by_backoffice' },
+            select: { createdAt: true },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
         },
         orderBy: { createdAt: 'desc' },
         skip,
@@ -647,6 +657,7 @@ export const getAllOrders = async (req: Request, res: Response) => {
       }),
       prisma.order.count({ where }),
     ]);
+    const now = new Date();
 
     sendPaginated(
       res,
@@ -668,6 +679,11 @@ export const getAllOrders = async (req: Request, res: Response) => {
         inspection: o.inspection ?? null,
         /** Getting it in (drop-off or rider) and, after a failed check, back to the seller. */
         hub: hubAdminSummary(o),
+        /** Waiting for the 7-point check: due 8 hours after check-in (or after a second check was asked for). */
+        hub_check: (() => {
+          const since = hubCheckWaitingSince({ ...o, checkedInAt: o.events[0]?.createdAt ?? null });
+          return since ? { waiting_since: since.toISOString(), ...reviewTiming('hub', since, now) } : null;
+        })(),
         created_at: o.createdAt?.toISOString(),
         updated_at: o.updatedAt?.toISOString(),
         gadget_title: o.auction?.gadget?.title,
@@ -826,24 +842,68 @@ export const recordInspection = async (req: Request, res: Response) => {
 };
 
 /**
- * POST /api/v1/admin/auctions/:id/cancel
+ * POST /api/v1/admin/auctions/:id/cancel { reason, note?, seller_fault? }
+ * Cancels now, or waits for a second admin when it has bids (services/admin/auctionCancel.service.ts).
  */
 export const cancelAuction = async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
-    const force = Boolean((req.body as { force?: boolean })?.force);
-
-    await auctionService.cancelAuction(id, req.user!.user_id, {
-      asAdmin: true,
-      force,
-    });
-
-    await audit(req, 'auction_cancel', 'auction', id, { force });
-
-    sendSuccess(res, null, 'Auction cancelled');
+    const result = await auctionCancel.requestCancel(req.user!.user_id, String(req.params.id), req.body || {});
+    sendSuccess(
+      res,
+      result,
+      result.status === 'pending' ? 'Waiting for another admin to approve' : 'Auction cancelled'
+    );
   } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
     logger.error('Admin cancel auction error:', error);
-    sendError(res, error.message || 'Failed to cancel auction', 400);
+    sendError(res, 'Couldn’t cancel the auction. Try again.', 500);
+  }
+};
+
+/** POST /api/v1/admin/auctions/:id/action { action: pause | add_hour | end_now, reason, note? } */
+export const auctionAction = async (req: Request, res: Response) => {
+  try {
+    const result = await auctionCancel.requestAction(req.user!.user_id, String(req.params.id), req.body || {});
+    sendSuccess(res, result, result.status === 'pending' ? 'Waiting for another admin to approve' : 'Done');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin auction action error:', error);
+    sendError(res, 'Couldn’t change the auction. Try again.', 500);
+  }
+};
+
+/** POST /api/v1/admin/auctions/:id/resume — give a paused auction its time back. */
+export const resumeAuction = async (req: Request, res: Response) => {
+  try {
+    sendSuccess(res, await auctionCancel.resumeAuction(req.user!.user_id, String(req.params.id)), 'Bidding is back on');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin resume auction error:', error);
+    sendError(res, 'Couldn’t resume the auction. Try again.', 500);
+  }
+};
+
+/** POST /api/v1/admin/auctions/:id/cancel-request/approve — another admin approves the cancel. */
+export const approveAuctionCancel = async (req: Request, res: Response) => {
+  try {
+    const r = await auctionCancel.approveCancel(req.user!.user_id, String(req.params.id));
+    sendSuccess(res, r, r.status === 'cancelled' ? 'Auction cancelled' : 'Done');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin approve auction cancel error:', error);
+    sendError(res, 'Couldn’t cancel the auction. Try again.', 500);
+  }
+};
+
+/** POST /api/v1/admin/auctions/:id/cancel-request/decline — decline it (or withdraw your own). */
+export const declineAuctionCancel = async (req: Request, res: Response) => {
+  try {
+    const r = await auctionCancel.declineCancel(req.user!.user_id, String(req.params.id));
+    sendSuccess(res, r, r.status === 'withdrawn' ? 'Request withdrawn' : 'Cancel declined');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin decline auction cancel error:', error);
+    sendError(res, 'Couldn’t save that. Try again.', 500);
   }
 };
 
@@ -1633,10 +1693,12 @@ export const resolveDispute = async (req: Request, res: Response) => {
             },
           });
 
+          // Closing the case doesn't release a payout held for a chargeback.
           if (
             order?.paymentStatus === 'paid' &&
             order.fulfillmentStatus === 'delivered' &&
-            order.payoutStatus === 'held'
+            order.payoutStatus === 'held' &&
+            !(await hasOpenChargeback(tx, updated.orderId))
           ) {
             await tx.order.update({
               where: { id: updated.orderId },

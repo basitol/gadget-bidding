@@ -126,7 +126,11 @@ export const SellerOrdersScreen: React.FC<{ navigation: any }> = ({ navigation }
               </View>
             </View>
             <View style={styles.right}>
-              <Text style={styles.amount}>{formatCurrency(o.payout)}</Text>
+              {o.payout > 0 ? (
+                <Text style={styles.amount}>{formatCurrency(o.payout)}</Text>
+              ) : (
+                <Text style={styles.when}>No payout</Text>
+              )}
               {when ? <Text style={[styles.when, urgentWhen && styles.urgent]}>{when}</Text> : null}
             </View>
           </View>

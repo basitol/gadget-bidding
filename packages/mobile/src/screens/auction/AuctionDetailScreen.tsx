@@ -239,9 +239,27 @@ export const AuctionDetailScreen: React.FC<AuctionDetailScreenProps> = ({
   const handleBuyNow = () => {
     if (!currentAuction?.buy_now_price) return;
 
+    // Buy now takes the same ₦1,000 commitment as a bid (the server checks too).
+    const availableBalance = (wallet?.balance || 0) - (wallet?.held_balance || 0);
+    if (wallet && availableBalance < BID_COMMITMENT_AMOUNT) {
+      Alert.alert(
+        'Wallet balance required',
+        `You need at least ${formatCurrency(BID_COMMITMENT_AMOUNT)} available in your wallet to buy now. You currently have ${formatCurrency(availableBalance)} available.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Fund Wallet', onPress: () => navigation.navigate('Wallet') },
+        ]
+      );
+      return;
+    }
+
     Alert.alert(
       'Buy now',
-      `Are you sure you want to buy this item for ${formatCurrency(currentAuction.buy_now_price)}? You will be redirected to complete payment.`,
+      `Buy it for ${formatCurrency(currentAuction.buy_now_price)}. We'll hold ${formatCurrency(
+        BID_COMMITMENT_AMOUNT
+      )} in your wallet until you pay, and you have ${BID_PAYMENT_DEADLINE_HOURS} hours to pay. If you don't pay in time, you lose the ${formatCurrency(
+        BID_COMMITMENT_AMOUNT
+      )} and pay a ${formatCurrency(BID_DEFAULT_PENALTY_AMOUNT)} fee before you can bid or buy again.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {

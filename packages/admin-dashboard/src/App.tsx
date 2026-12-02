@@ -140,10 +140,10 @@ function BareFallback() {
   return <div className="min-h-svh" aria-busy aria-label="Loading" />;
 }
 
+/** Signed in on this browser (the session cookie itself is checked by the API on every request). */
 function RequireAdmin({ children }: { children: React.ReactNode }) {
   const user = getStoredUser();
-  const token = localStorage.getItem('gb_admin_token');
-  if (!token || !user || user.role !== 'admin') {
+  if (!user || user.role !== 'admin') {
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;
@@ -178,7 +178,7 @@ function PeopleEntry() {
 /** Signed in: the 404 sits in the dashboard with a search. Signed out: a plain page that points to sign-in. */
 function NotFoundEntry() {
   const user = getStoredUser();
-  if (user?.role === 'admin' && localStorage.getItem('gb_admin_token')) {
+  if (user?.role === 'admin') {
     return (
       <Guard>
         <NotFoundPage />

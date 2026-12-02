@@ -17,10 +17,11 @@ import logger from '../../utils/logger';
 import { comparePassword, hashPassword } from '../../utils/password';
 import { recordAuditEvent } from '../audit/audit.service';
 import { buildTeamInviteEmail, sendBuiltEmail } from '../notification/email.service';
-import { issueTokensForUser, pauseDetailsFor, toE164Phone, toPublicUser } from '../auth/auth.service';
+import { issueTokensForUser, pauseDetailsFor, toPublicUser } from '../auth/auth.service';
 import { backupCodesLeft, clearBackupCodes, makeBackupCodes } from '../auth/backupCodes';
 import { forgetTrustedDevices } from '../auth/trustedDevices';
-import { ReauthError, requireReauth } from '../auth/reauth.service';
+import { ReauthError, checkPassword, requireReauth } from '../auth/reauth.service';
+import { acceptablePhone } from '../auth/phone';
 import { ClientInfo, describeDevice, toSessionView } from '../auth/sessions';
 import { areasForRequest } from './permissions';
 import { Page, Paged } from './paging';
@@ -786,10 +787,10 @@ export const acceptInvite = async (
   const problem = teamPasswordProblem(password);
   if (problem) throw new TeamError(problem);
   const rawPhone = cleanText(body.phone_number, 20).replace(/[\s-]/g, '');
-  if (!/^\+?\d{10,14}$/.test(rawPhone)) throw new TeamError('Enter your phone number, like 0803 123 4567.');
-  const phone = toE164Phone(rawPhone);
+  // Nigerian mobiles only (+999 test numbers outside production).
+  const phone = acceptablePhone(rawPhone);
+  if (!phone) throw new TeamError('Enter a Nigerian mobile number, like 0803 123 4567.');
   const local = phone.startsWith('+234') ? `0${phone.slice(4)}` : phone;
-  if (phone.length > 15) throw new TeamError('Enter your phone number, like 0803 123 4567.');
 
   const existing = await prisma.user.findFirst({
     where: { email: { equals: invite.email, mode: 'insensitive' } },
@@ -894,7 +895,13 @@ export const changeMyPassword = async (req: Request, body: { current_password?: 
   const next = typeof body.new_password === 'string' ? body.new_password : '';
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
   if (!user) throw new TeamError('Account not found', 404);
-  if (!(await comparePassword(current, user.passwordHash))) throw new TeamError('Your current password didn’t match. Try again.');
+  // Same per-account limit as "Confirm it's you": 5 wrong in 15 minutes locks it for 15 minutes.
+  try {
+    await checkPassword(userId, current, user.passwordHash);
+  } catch (error) {
+    if (!(error instanceof ReauthError)) throw error;
+    throw new TeamError(error.code === 'REAUTH_LOCKED' ? error.message : 'Your current password didn’t match. Try again.');
+  }
   const problem = teamPasswordProblem(next);
   if (problem) throw new TeamError(problem);
   if (await comparePassword(next, user.passwordHash)) throw new TeamError('Choose a password you haven’t used here before.');

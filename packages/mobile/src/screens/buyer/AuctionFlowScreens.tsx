@@ -20,7 +20,14 @@ import {
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { BID_PAYMENT_DEADLINE_HOURS, listingDisclosures, profileByKey, type Disclosure } from '@gadget-bidding/shared';
+import {
+  BID_COMMITMENT_AMOUNT,
+  BID_DEFAULT_PENALTY_AMOUNT,
+  BID_PAYMENT_DEADLINE_HOURS,
+  listingDisclosures,
+  profileByKey,
+  type Disclosure,
+} from '@gadget-bidding/shared';
 import {
   G,
   GlassScreen,
@@ -37,12 +44,12 @@ import {
 } from '../../components/glass';
 import { AuctionDetailSkeleton, FooterSkeleton } from '../../components/glass/Skeleton';
 import { fonts } from '../../constants';
-import { api, socketService } from '../../services';
+import { api, auctionService, socketService } from '../../services';
 import { meService } from '../../services/me.service';
-import { useAuctionStore, useAuthStore } from '../../store';
+import { useAuctionStore, useAuthStore, useWalletStore } from '../../store';
 import { useWatchStore } from '../../store/watchStore';
 import { useToastStore } from '../../store/toastStore';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, mediaUrl, thumbUrl } from '../../utils';
 import { AuctionNotFound } from '../../components/states';
 
 /* ---------------- Shared ---------------- */
@@ -106,6 +113,16 @@ const increment = (a: any) =>
 const minBid = (a: any) =>
   Math.floor(Number(a?.current_price) || 0) + increment(a);
 const deliveryFee = (a: any) => Number(a?.delivery_fee ?? 0);
+const bidCount = (a: any) => Number(a?.bid_count ?? a?.total_bids ?? 0);
+/**
+ * Buy now is open while the auction is live and bids haven't reached the buy-now price (the
+ * server refuses after that: buying at it would beat the top bidder for the same or less).
+ */
+const buyNowOpen = (a: any, now: number) => {
+  const price = Number(a?.buy_now_price) || 0;
+  if (!price || a?.status !== 'active' || new Date(a?.end_time).getTime() <= now) return false;
+  return !(bidCount(a) > 0 && Number(a?.current_price) >= price);
+};
 
 /** Loads the auction + bids, keeps them live over the socket, and reports when I'm outbid. */
 const useLiveAuction = (auctionId: string, onOutbid?: () => void) => {
@@ -166,7 +183,7 @@ const ProductMini: React.FC<{
     <View style={styles.miniImage}>
       {auction?.gadget?.images?.[0] ? (
         <Image
-          source={{ uri: mediaUrl(auction.gadget.images[0]) }}
+          source={{ uri: thumbUrl(auction.gadget.images[0], 48) }}
           style={styles.miniImg}
           resizeMode="contain"
         />
@@ -417,6 +434,23 @@ export const AuctionScreen: React.FC<{ navigation: any; route: any }> = ({
             </Text>
           </View>
         </GlassCard>
+
+        {buyNowOpen(auction, now) && auction.seller_id !== me ? (
+          <Pressable
+            onPress={() => navigation.navigate('BuyNow', { auctionId })}
+            accessibilityRole="button"
+            accessibilityLabel={`Buy it now for ${formatCurrency(auction.buy_now_price)}`}
+          >
+            <GlassCard style={styles.sellerCard}>
+              <View style={styles.flex}>
+                <Text style={styles.pairLabel}>Buy it now</Text>
+                <Text style={styles.pairValue}>{formatCurrency(auction.buy_now_price)}</Text>
+                <Text style={styles.rowSub}>Skip the bidding. Pay within {BID_PAYMENT_DEADLINE_HOURS} hours.</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={G.faint} />
+            </GlassCard>
+          </Pressable>
+        ) : null}
 
         {seller ? (
           <Pressable
@@ -801,6 +835,137 @@ const Row: React.FC<{ k: string; v: string; strong?: boolean }> = ({
     <Text style={[styles.sumVal, strong && styles.sumStrong]}>{v}</Text>
   </View>
 );
+
+/* ================= Buy now ================= */
+
+export const BuyNowScreen: React.FC<{ navigation: any; route: any }> = ({
+  navigation,
+  route,
+}) => {
+  const { auctionId } = route.params;
+  const now = useNow();
+  const me = useAuthStore(s => s.user?.id);
+  const { auction, bids } = useLiveAuction(auctionId);
+  const wallet = useWalletStore(s => s.wallet);
+  const fetchWallet = useWalletStore(s => s.fetchWallet);
+  const [agreed, setAgreed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [seller, setSeller] = useState<SellerSummary | null>(null);
+
+  useEffect(() => {
+    fetchWallet().catch(() => {});
+    api
+      .get(`/auctions/${auctionId}/seller`)
+      .then(r => setSeller(r.data.data))
+      .catch(() => {});
+  }, [auctionId, fetchWallet]);
+
+  if (!auction) {
+    return (
+      <GlassScreen>
+        <GlassHeader title="Buy now" onBack={() => navigation.goBack()} />
+        <ActivityIndicator color={G.blue} style={styles.loader} />
+      </GlassScreen>
+    );
+  }
+
+  const price = Number(auction.buy_now_price) || 0;
+  const fee = deliveryFee(auction);
+  const open = buyNowOpen(auction, now) && auction.seller_id !== me;
+  // Their bid here already holds the ₦1,000; otherwise it has to be free in the wallet.
+  const bidHere = bids.some((b: any) => b.is_mine || (me && b.bidder_id === me));
+  const available = wallet ? (wallet.balance ?? 0) - (wallet.held_balance ?? 0) : null;
+  const short = !bidHere && available !== null && available < BID_COMMITMENT_AMOUNT;
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const res = await auctionService.buyNow(auctionId);
+      fetchWallet().catch(() => {});
+      const orderId = res.data?.order?.id;
+      if (orderId) navigation.replace('Checkout', { orderId });
+      else navigation.replace('MyBids');
+    } catch (e) {
+      const msg = e instanceof Error && e.message ? e.message : 'Buy now didn’t go through. Try again.';
+      // Missed-payment pause or unpaid ₦5,000 fee: the Account screen explains it and takes the fee.
+      if (BIDDING_BLOCKED.test(msg)) {
+        navigation.navigate('AccountPaused');
+        return;
+      }
+      toast(msg);
+      if (/wallet/i.test(msg)) navigation.navigate('Wallet');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <GlassScreen>
+      <GlassHeader title="Buy now" onBack={() => navigation.goBack()} />
+      <ScrollView contentContainerStyle={styles.content}>
+        <ProductMini auction={auction} seller={seller} />
+        <StatPair
+          left={['Buy-now price', formatCurrency(price)]}
+          right={['Ends in', open ? timeLeft(auction.end_time, now) : 'Closed']}
+          urgent={open && isUrgent(auction.end_time, now)}
+        />
+
+        <GlassCard style={styles.summary}>
+          <Row k="Price" v={formatCurrency(price)} />
+          <Row k="Delivery" v={fee ? formatCurrency(fee) : 'Free'} />
+          <Row k="You pay" v={fee ? `${formatCurrency(price)} + delivery` : formatCurrency(price)} strong />
+        </GlassCard>
+
+        <Text style={styles.help}>
+          The auction ends for everyone and the gadget is yours to pay for. We hold{' '}
+          {formatCurrency(BID_COMMITMENT_AMOUNT)} from your wallet until you pay. If you don't pay within{' '}
+          {BID_PAYMENT_DEADLINE_HOURS} hours, you lose the {formatCurrency(BID_COMMITMENT_AMOUNT)} and pay a{' '}
+          {formatCurrency(BID_DEFAULT_PENALTY_AMOUNT)} fee before you can bid or buy again.
+        </Text>
+
+        {!open ? (
+          <Text style={[styles.help, styles.helpBad]}>
+            {bidCount(auction) > 0 && Number(auction.current_price) >= price
+              ? 'Bids have reached the buy-now price, so buy now has closed. You can still bid.'
+              : 'This auction is no longer open.'}
+          </Text>
+        ) : short ? (
+          <Text style={[styles.help, styles.helpBad]}>
+            You need {formatCurrency(BID_COMMITMENT_AMOUNT)} free in your wallet to buy now. You have{' '}
+            {formatCurrency(Math.max(0, available ?? 0))}.
+          </Text>
+        ) : (
+          <Pressable
+            onPress={() => setAgreed(a => !a)}
+            style={styles.agree}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: agreed }}
+          >
+            <View style={[styles.box, agreed && styles.boxOn]}>
+              {agreed ? <Ionicons name="checkmark" size={14} color="#FFF" /> : null}
+            </View>
+            <Text style={styles.agreeText}>
+              I understand buying now is final. I'll pay within {BID_PAYMENT_DEADLINE_HOURS} hours.
+            </Text>
+          </Pressable>
+        )}
+      </ScrollView>
+      <BottomBar>
+        {!open ? (
+          <PrimaryButton label="Back to the auction" onPress={() => navigation.goBack()} />
+        ) : short ? (
+          <PrimaryButton label="Add money to your wallet" onPress={() => navigation.navigate('Wallet')} />
+        ) : (
+          <PrimaryButton
+            label={busy ? 'Buying…' : `Buy for ${formatCurrency(price)}`}
+            onPress={submit}
+            disabled={!agreed || busy}
+          />
+        )}
+      </BottomBar>
+    </GlassScreen>
+  );
+};
 
 /* ================= Bid placed ================= */
 

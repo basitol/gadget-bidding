@@ -1,10 +1,12 @@
 /**
- * placeBid's rules, against an in-memory transaction (no database). What it checks and in which
- * order; the real row locks under concurrency are proven by the payment E2E harness.
+ * placeBid's and buyNow's rules, against an in-memory transaction (no database). What they check
+ * and in which order; the real row locks under concurrency are proven by the payment E2E harness.
  */
 
 let mockTx: FakeTx;
 const mockAssertBiddingOpen = jest.fn(async (_tx: unknown) => undefined);
+const mockReleaseAuctionHolds = jest.fn(async (_tx: unknown, _auctionId: string, _opts?: { keepBidId?: string }) => 0);
+const mockBroadcastExtended = jest.fn((_id: string, _end: Date, _minutes: number) => undefined);
 
 jest.mock('../../config/prisma', () => ({
   __esModule: true,
@@ -13,15 +15,20 @@ jest.mock('../../config/prisma', () => ({
 jest.mock('../app/appConfig.service', () => ({
   assertBiddingOpen: (tx: unknown) => mockAssertBiddingOpen(tx),
 }));
-jest.mock('../wallet/wallet.service', () => ({}));
+jest.mock('../wallet/wallet.service', () => ({
+  releaseAuctionHolds: (tx: unknown, id: string, opts?: { keepBidId?: string }) => mockReleaseAuctionHolds(tx, id, opts),
+}));
 jest.mock('../seller/sellerAlerts', () => ({ notifySellerNewBid: async () => undefined }));
+jest.mock('../socket/socket.service', () => ({
+  broadcastAuctionExtended: (id: string, end: Date, minutes: number) => mockBroadcastExtended(id, end, minutes),
+}));
 jest.mock('../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
 import { BID_COMMITMENT_AMOUNT } from '@gadget-bidding/shared';
-import { BiddingBlockedError, placeBid } from './bidding.service';
+import { BiddingBlockedError, antiSnipeEnd, buyNow, placeBid } from './bidding.service';
 
 const AUCTION_ID = '0b7c6a52-2f4e-4c1a-9a43-3d8f2d1e5a10';
 const SELLER_ID = 'seller-1';
@@ -32,30 +39,80 @@ type State = {
   auction: Record<string, any> | null;
   bidder: { biddingPausedUntil: Date | null; role: string; isActive: boolean | null } | null;
   feeDue: number;
+  sameDevice: boolean;
+  sameCard: boolean;
   wallet: { id: string; balance: number; isLocked: boolean; bidHolds: Array<{ amount: number }> } | null;
   previousHold: { id: string; walletId: string } | null;
   highBidderId: string | null;
 };
 
+/** Which raw statement this is (the SQL text, whitespace squashed). */
+const sqlOf = (strings: TemplateStringsArray) => strings.join('?').replace(/\s+/g, ' ');
+
 const makeTx = (s: State) => ({
   $queryRaw: jest.fn(async (strings: TemplateStringsArray, ..._values: unknown[]) => {
-    void strings;
-    return [];
+    const sql = sqlOf(strings);
+    if (/FROM auctions a LEFT JOIN gadgets g/.test(sql)) {
+      const a = s.auction;
+      return a
+        ? [
+            {
+              id: a.id,
+              status: a.status,
+              end_ms: (a.endTime as Date).getTime(),
+              current_price: a.currentPrice,
+              bid_increment: a.bidIncrement,
+              buy_now_price: a.buyNowPrice ?? null,
+              reserve_price: a.reservePrice ?? null,
+              total_bids: a.totalBids ?? 0,
+              auto_extend_enabled: a.autoExtendEnabled,
+              auto_extend_minutes: a.autoExtendMinutes,
+              gadget_id: 'gadget-1',
+              auction_seller_id: a.sellerId ?? null,
+              gadget_seller_id: a.gadget?.sellerId ?? null,
+              title: 'iPhone 13',
+            },
+          ]
+        : [];
+    }
+    if (/FROM users u/.test(sql)) {
+      const b = s.bidder;
+      return b
+        ? [
+            {
+              is_active: b.isActive,
+              role: b.role,
+              paused_until_ms: b.biddingPausedUntil ? b.biddingPausedUntil.getTime() : null,
+              fee_due: s.feeDue,
+              same_device: s.sameDevice,
+              same_card: s.sameCard,
+            },
+          ]
+        : [];
+    }
+    if (/^ ?UPDATE bids SET is_winning = false/.test(sql)) {
+      return s.highBidderId ? [{ bidder_id: s.highBidderId }] : [];
+    }
+    if (/FROM wallets WHERE user_id = \?::uuid FOR UPDATE/.test(sql)) {
+      return s.wallet ? [{ id: s.wallet.id, balance: s.wallet.balance, is_locked: s.wallet.isLocked }] : [];
+    }
+    if (/FROM bid_holds h/.test(sql)) {
+      const held = (s.wallet?.bidHolds ?? []).reduce((sum, h) => sum + h.amount, 0);
+      return [{ held, hold_here: s.previousHold?.id ?? null }];
+    }
+    throw new Error(`Unexpected SQL in test: ${sql}`);
   }),
-  auction: { findUnique: jest.fn(async () => s.auction), update: jest.fn(async () => ({})) },
-  user: { findUnique: jest.fn(async () => s.bidder) },
-  missedPayment: { aggregate: jest.fn(async () => ({ _sum: { feeAmount: s.feeDue || null } })) },
+  auction: { update: jest.fn(async () => ({})) },
+  gadget: { update: jest.fn(async () => ({})) },
   bid: {
-    findFirst: jest.fn(async () => (s.highBidderId ? { bidderId: s.highBidderId } : null)),
-    updateMany: jest.fn(async () => ({ count: s.highBidderId ? 1 : 0 })),
+    findFirst: jest.fn(async () => null),
+    updateMany: jest.fn(async () => ({ count: 0 })),
     create: jest.fn(async ({ data }: { data: Record<string, any> }) => ({ id: 'bid-new', bidTime: new Date(), ...data })),
   },
   bidHold: {
-    findFirst: jest.fn(async () => s.previousHold),
     update: jest.fn(async () => ({})),
     create: jest.fn(async () => ({})),
   },
-  wallet: { findUnique: jest.fn(async () => s.wallet) },
   walletTransaction: { create: jest.fn(async (_args: { data: Record<string, unknown> }) => ({})) },
 });
 type FakeTx = ReturnType<typeof makeTx>;
@@ -72,14 +129,18 @@ const setup = (over: { auction?: Record<string, any> | null } & Partial<Omit<Sta
             status: 'active',
             currentPrice: 10000,
             bidIncrement: 500,
+            buyNowPrice: 50000,
             endTime: new Date(Date.now() + 60 * MINUTE),
             autoExtendEnabled: false,
             autoExtendMinutes: 5,
+            totalBids: 3,
             gadget: { sellerId: SELLER_ID },
             ...auction,
           },
     bidder: { biddingPausedUntil: null, role: 'bidder', isActive: true },
     feeDue: 0,
+    sameDevice: false,
+    sameCard: false,
     wallet: { id: 'wallet-1', balance: 5000, isLocked: false, bidHolds: [] },
     previousHold: null,
     highBidderId: null,
@@ -89,12 +150,15 @@ const setup = (over: { auction?: Record<string, any> | null } & Partial<Omit<Sta
   return mockTx;
 };
 
-const bid = (amount: number, bidderId = BIDDER_ID, opts?: { isAutoBid?: boolean }) =>
+const bid = (amount: number, bidderId = BIDDER_ID, opts?: { isAutoBid?: boolean; deviceHash?: string }) =>
   placeBid(bidderId, { auction_id: AUCTION_ID, amount }, opts);
+
+const rawCalls = (tx: FakeTx) => tx.$queryRaw.mock.calls.map(([strings]) => sqlOf(strings));
+const outbidRan = (tx: FakeTx) => rawCalls(tx).some(sql => /UPDATE bids SET is_winning = false/.test(sql));
 
 /** The bid was refused before anything was written. */
 const expectNothingWritten = (tx: FakeTx) => {
-  expect(tx.bid.updateMany).not.toHaveBeenCalled();
+  expect(outbidRan(tx)).toBe(false);
   expectNoBidOrHold(tx);
 };
 
@@ -123,12 +187,14 @@ const blockedCode = async (p: Promise<unknown>) => {
 describe('placeBid: amount', () => {
   it('accepts exactly the current price plus one step', async () => {
     const tx = setup();
-    const { bid: placed } = await bid(10500);
+    const { bid: placed, auction } = await bid(10500);
     expect(placed).toMatchObject({ amount: 10500, is_winning: true, status: 'active', auction_id: AUCTION_ID });
     expect(tx.auction.update).toHaveBeenCalledWith({
       where: { id: AUCTION_ID },
       data: { currentPrice: 10500, totalBids: { increment: 1 } },
     });
+    // Where the auction now stands, for the live screens (no read-back needed).
+    expect(auction).toMatchObject({ id: AUCTION_ID, current_price: 10500, total_bids: 4, extended: null });
   });
 
   it('refuses anything below the current price plus one step, and writes nothing', async () => {
@@ -148,10 +214,8 @@ describe('placeBid: amount', () => {
     const tx = setup({ highBidderId: 'bidder-0' });
     const result = await bid(11000);
     expect(result.previousHighBidderId).toBe('bidder-0');
-    expect(tx.bid.updateMany).toHaveBeenCalledWith({
-      where: { auctionId: AUCTION_ID, isWinning: true },
-      data: { isWinning: false, status: 'outbid' },
-    });
+    const outbid = rawCalls(tx).find(sql => /UPDATE bids SET is_winning = false/.test(sql));
+    expect(outbid).toMatch(/status = 'outbid' WHERE auction_id = \?::uuid AND is_winning = true RETURNING bidder_id/);
   });
 
   it('records auto-bids as auto', async () => {
@@ -236,6 +300,30 @@ describe('placeBid: who may bid', () => {
     expect(refused.message).toMatch(/₦5,?000 fee/);
     expectNothingWritten(tx);
   });
+
+  it('refuses a bidder on the seller’s phone, in plain words, before writing anything', async () => {
+    const tx = setup({ sameDevice: true });
+    const refused = await blockedCode(bid(10500));
+    expect(refused.code).toBe('SAME_DEVICE_AS_SELLER');
+    expect(refused.message).toMatch(/same phone/);
+    expectNothingWritten(tx);
+  });
+
+  it('refuses a bidder using the seller’s saved card', async () => {
+    const tx = setup({ sameCard: true });
+    const refused = await blockedCode(bid(10500));
+    expect(refused.code).toBe('SAME_CARD_AS_SELLER');
+    expect(refused.message).toMatch(/same card/);
+    expectNothingWritten(tx);
+  });
+
+  it('checks the seller and this request’s phone in the same query as the account', async () => {
+    const tx = setup();
+    await bid(10500, BIDDER_ID, { deviceHash: 'a'.repeat(64) });
+    const call = tx.$queryRaw.mock.calls.find(([strings]) => /FROM users u/.test(sqlOf(strings)));
+    expect(call).toBeDefined();
+    expect(call!.slice(1)).toEqual(expect.arrayContaining([SELLER_ID, 'a'.repeat(64), BIDDER_ID]));
+  });
 });
 
 describe('placeBid: the ₦1,000 commitment', () => {
@@ -292,38 +380,134 @@ describe('placeBid: locks (CONSTRAINTS › Money)', () => {
   it('checks maintenance, then locks the auction, then the bidder’s wallet, before reading holds', async () => {
     const tx = setup();
     await bid(10500);
-    const sql = tx.$queryRaw.mock.calls.map(([strings]) => strings.join('?').replace(/\s+/g, ' '));
-    expect(sql).toHaveLength(2);
-    expect(sql[0]).toMatch(/FROM auctions WHERE id = \?::uuid FOR UPDATE/);
-    expect(sql[1]).toMatch(/FROM wallets WHERE user_id = \?::uuid FOR UPDATE/);
-    expect(tx.$queryRaw.mock.calls[0][1]).toBe(AUCTION_ID);
-    expect(tx.$queryRaw.mock.calls[1][1]).toBe(BIDDER_ID);
-
-    const order = (fn: jest.Mock) => fn.mock.invocationCallOrder[0];
-    expect(order(mockAssertBiddingOpen)).toBeLessThan(tx.$queryRaw.mock.invocationCallOrder[0]);
-    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(order(tx.auction.findUnique));
-    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(order(tx.wallet.findUnique));
+    const sql = rawCalls(tx);
+    const at = (re: RegExp) => sql.findIndex(s => re.test(s));
+    const auctionLock = at(/FROM auctions a LEFT JOIN gadgets g ON g.id = a.gadget_id WHERE a.id = \?::uuid FOR UPDATE OF a/);
+    const walletLock = at(/FROM wallets WHERE user_id = \?::uuid FOR UPDATE/);
+    const holdsRead = at(/FROM bid_holds h/);
+    expect(auctionLock).toBe(0); // the first statement after the maintenance check
+    expect(walletLock).toBeGreaterThan(auctionLock);
+    expect(holdsRead).toBeGreaterThan(walletLock);
+    expect(tx.$queryRaw.mock.calls[auctionLock][1]).toBe(AUCTION_ID);
+    expect(tx.$queryRaw.mock.calls[walletLock][1]).toBe(BIDDER_ID);
+    expect(mockAssertBiddingOpen.mock.invocationCallOrder[0]).toBeLessThan(tx.$queryRaw.mock.invocationCallOrder[0]);
   });
 });
 
 describe('placeBid: anti-sniping', () => {
-  it('extends the end by the auction’s minutes when a bid lands inside them', async () => {
+  it('moves the end to the auction’s minutes after a late bid, and tells everyone watching', async () => {
     const endTime = new Date(Date.now() + 2 * MINUTE);
     const tx = setup({ auction: { autoExtendEnabled: true, autoExtendMinutes: 5, endTime } });
-    await bid(10500);
-    expect(tx.auction.update).toHaveBeenCalledWith({
-      where: { id: AUCTION_ID },
-      data: { endTime: new Date(endTime.getTime() + 5 * MINUTE) },
-    });
+    const before = Date.now();
+    const { auction } = await bid(10500);
+    const update = (tx.auction.update.mock.calls[0] as any[])[0];
+    const newEnd: Date = update.data.endTime;
+    // max(current end, bid time + 5 min) = bid time + 5 min, not the old end + 5 min.
+    expect(newEnd.getTime()).toBeGreaterThanOrEqual(before + 5 * MINUTE);
+    expect(newEnd.getTime()).toBeLessThan(endTime.getTime() + 5 * MINUTE - MINUTE);
+    expect(update.data).toMatchObject({ currentPrice: 10500, totalBids: { increment: 1 } }); // one update
+    expect(tx.auction.update).toHaveBeenCalledTimes(1);
+    expect(auction.end_time).toBe(newEnd.toISOString());
+    expect(auction.extended).toMatchObject({ from: endTime.toISOString(), to: newEnd.toISOString(), minutes: 3 });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockBroadcastExtended).toHaveBeenCalledWith(AUCTION_ID, newEnd, 3);
   });
 
   it('leaves the end alone for earlier bids, or when extending is off', async () => {
     const early = setup({ auction: { autoExtendEnabled: true, autoExtendMinutes: 5, endTime: new Date(Date.now() + 10 * MINUTE) } });
     await bid(10500);
-    expect(early.auction.update).toHaveBeenCalledTimes(1); // the price only
+    expect((early.auction.update.mock.calls[0] as any[])[0].data.endTime).toBeUndefined();
 
     const off = setup({ auction: { autoExtendEnabled: false, endTime: new Date(Date.now() + 2 * MINUTE) } });
     await bid(10500);
-    expect(off.auction.update).toHaveBeenCalledTimes(1);
+    expect((off.auction.update.mock.calls[0] as any[])[0].data.endTime).toBeUndefined();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockBroadcastExtended).not.toHaveBeenCalled();
+  });
+});
+
+describe('antiSnipeEnd', () => {
+  const at = new Date('2026-12-02T12:00:00Z');
+  const rule = (endIn: number, minutes: number | null = 5, on: boolean | null = true) => ({
+    autoExtendEnabled: on,
+    autoExtendMinutes: minutes,
+    endTime: new Date(at.getTime() + endIn),
+  });
+
+  it('is bid time + minutes inside the window', () => {
+    expect(antiSnipeEnd(rule(30_000), at)).toEqual(new Date(at.getTime() + 5 * MINUTE));
+    expect(antiSnipeEnd(rule(4 * MINUTE), at)).toEqual(new Date(at.getTime() + 5 * MINUTE));
+  });
+
+  it('never moves the end earlier, and does nothing outside the window', () => {
+    expect(antiSnipeEnd(rule(5 * MINUTE), at)).toBeNull(); // already exactly 5 minutes away
+    expect(antiSnipeEnd(rule(6 * MINUTE), at)).toBeNull();
+  });
+
+  it('uses 5 minutes when none is set, and nothing when extending is off', () => {
+    expect(antiSnipeEnd(rule(MINUTE, null), at)).toEqual(new Date(at.getTime() + 5 * MINUTE));
+    expect(antiSnipeEnd(rule(MINUTE, 10), at)).toEqual(new Date(at.getTime() + 10 * MINUTE));
+    expect(antiSnipeEnd(rule(MINUTE, 5, false), at)).toBeNull();
+    expect(antiSnipeEnd(rule(MINUTE, 5, null), at)).toBeNull();
+  });
+});
+
+describe('buyNow: the ₦1,000 commitment (owner, 2026-12-02)', () => {
+  const buy = (buyerId = BIDDER_ID, opts?: { deviceHash?: string }) => buyNow(buyerId, AUCTION_ID, undefined, opts);
+
+  it('holds ₦1,000 like a first bid, marks the bid as buy-now, and releases everyone else’s holds', async () => {
+    const tx = setup();
+    const { bid: won } = await buy();
+    expect(won).toMatchObject({ amount: 50000, status: 'won', is_winning: true });
+    expect(tx.bid.create.mock.calls[0][0].data).toMatchObject({ isBuyNow: true, status: 'won', amount: 50000 });
+    expect(tx.bidHold.create).toHaveBeenCalledWith({
+      data: { bidId: 'bid-new', walletId: 'wallet-1', amount: BID_COMMITMENT_AMOUNT, status: 'held' },
+    });
+    expect(tx.walletTransaction.create.mock.calls[0][0]).toMatchObject({
+      data: { transactionType: 'bid_hold', amount: 1000, balanceBefore: 5000, balanceAfter: 5000 },
+    });
+    expect(mockReleaseAuctionHolds).toHaveBeenCalledWith(tx, AUCTION_ID, { keepBidId: 'bid-new' });
+    // Sold, like an auction that ends with a winner.
+    expect(tx.gadget.update).toHaveBeenCalledWith({ where: { id: 'gadget-1' }, data: { status: 'sold' } });
+  });
+
+  it('reuses the hold from their earlier bid on this auction', async () => {
+    const tx = setup({
+      previousHold: { id: 'hold-1', walletId: 'wallet-1' },
+      wallet: { id: 'wallet-1', balance: 1000, isLocked: false, bidHolds: [{ amount: 1000 }] },
+    });
+    await buy();
+    expect(tx.bidHold.update).toHaveBeenCalledWith({ where: { id: 'hold-1' }, data: { bidId: 'bid-new' } });
+    expect(tx.bidHold.create).not.toHaveBeenCalled();
+    expect(tx.walletTransaction.create).not.toHaveBeenCalled();
+  });
+
+  it('needs ₦1,000 available, and buys nothing without it', async () => {
+    const tx = setup({ wallet: { id: 'wallet-1', balance: 1500, isLocked: false, bidHolds: [{ amount: 1000 }] } });
+    await expect(buy()).rejects.toThrow(/at least ₦1,?000 available in your wallet to buy now/);
+    expect(tx.bid.create).not.toHaveBeenCalled();
+    expect(tx.auction.update).not.toHaveBeenCalled();
+    expect(mockReleaseAuctionHolds).not.toHaveBeenCalled();
+  });
+
+  it('locks the auction, then the wallet, then reads holds', async () => {
+    const tx = setup();
+    await buy();
+    const sql = rawCalls(tx);
+    const auctionLock = sql.findIndex(s => /FROM auctions a LEFT JOIN gadgets g/.test(s));
+    const walletLock = sql.findIndex(s => /FROM wallets WHERE user_id = \?::uuid FOR UPDATE/.test(s));
+    const holdsRead = sql.findIndex(s => /FROM bid_holds h/.test(s));
+    expect(auctionLock).toBe(0);
+    expect(walletLock).toBeGreaterThan(auctionLock);
+    expect(holdsRead).toBeGreaterThan(walletLock);
+  });
+
+  it('refuses the seller’s phone, the seller and a fee owed, like a bid', async () => {
+    setup({ sameDevice: true });
+    expect((await blockedCode(buy(BIDDER_ID, { deviceHash: 'b'.repeat(64) }))).code).toBe('SAME_DEVICE_AS_SELLER');
+    setup({ feeDue: 5000 });
+    expect((await blockedCode(buy())).code).toBe('BIDDING_FEE_DUE');
+    setup();
+    await expect(buy(SELLER_ID)).rejects.toThrow('You cannot buy your own item');
   });
 });

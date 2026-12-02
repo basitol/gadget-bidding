@@ -6,7 +6,7 @@ import { hashPassword, comparePassword } from '../../utils/password';
 import { generateAccessToken, generateRefreshToken } from '../../utils/jwt';
 import { generateOTP, getOTPExpiry, isOTPExpired } from '../../utils/otp';
 import { sendOTPSMS } from '../notification/sms.service';
-import { sendOTPEmail, sendPasswordResetEmail } from '../notification/email.service';
+import { sendAccountExistsEmail, sendOTPEmail, sendPasswordResetEmail } from '../notification/email.service';
 import config from '../../config';
 import {
   AccountType,
@@ -26,9 +26,19 @@ import * as socialAuth from './socialAuth.service';
 import { readTotpStore, verifyTotp, writeTotpStore } from './totp';
 import { forgetTrustedDevices, hashDeviceId, isTrustedDevice, trustDevice } from './trustedDevices';
 import { clearBackupCodes, looksLikeBackupCode, useBackupCode } from './backupCodes';
-import type { ClientInfo } from './sessions';
-import { TOO_MANY_SIGN_IN_CODES, TooManyCodeAttemptsError, checkRowCode, claimCodeAttempt, sameCode } from './codeAttempts';
+import { otherSessionsRevoke, type ClientInfo } from './sessions';
+import {
+  OTP_STAND_IN_PREFIX,
+  RESET_STAND_IN_PREFIX,
+  TOO_MANY_SIGN_IN_CODES,
+  TooManyCodeAttemptsError,
+  checkRowCode,
+  claimCodeAttempt,
+  sameCode,
+} from './codeAttempts';
 import { requireReauth, type ReauthProof } from './reauth.service';
+import { takeCodeSend } from './accountLimits';
+import { PHONE_HELP, acceptablePhone } from './phone';
 import logger from '../../utils/logger';
 
 export const USER_SELECT: {
@@ -135,36 +145,38 @@ export async function issueTokensForUser(
  */
 export const registerUser = async (
   data: UserRegistration
-): Promise<{ user: User; verification_id: string }> => {
+): Promise<{ verification_id: string }> => {
+  if (data.accepted_terms !== true) {
+    throw new Error(
+      'You must accept the Terms of Service and Privacy Policy to create an account'
+    );
+  }
+  // Nigerian mobiles only (+999 test numbers outside production): texts to anywhere else cost us.
+  const phone = acceptablePhone(data.phone_number);
+  if (!phone) throw new Error(PHONE_HELP);
+  const email = data.email ? normalizeEmail(data.email) : null;
+
+  // Hash first, whichever way it goes, so the answer takes as long for a taken number or email.
+  const passwordHash = await hashPassword(data.password);
+
+  const existingUser = await prisma.user.findFirst({
+    where: {
+      OR: [{ phoneNumber: phone }, ...(email ? [{ email: { equals: email, mode: 'insensitive' as const } }] : [])],
+    },
+    select: { id: true, email: true },
+  });
+  if (existingUser) {
+    // Same answer as a new account (nobody can probe for accounts here). Nothing is texted; the
+    // account's own email gets a note saying to log in instead.
+    return { verification_id: await otpStandIn(existingUser.email ? { email: existingUser.email } : { phone }, existingUser.email) };
+  }
+
   return prisma.$transaction(async tx => {
-    if (data.accepted_terms !== true) {
-      throw new Error(
-        'You must accept the Terms of Service and Privacy Policy to create an account'
-      );
-    }
-
-    // Check if user already exists
-    const existingUser = await tx.user.findFirst({
-      where: {
-        OR: [
-          { phoneNumber: data.phone_number },
-          ...(data.email ? [{ email: data.email }] : []),
-        ],
-      },
-    });
-
-    if (existingUser) {
-      throw new Error('User with this phone number or email already exists');
-    }
-
-    // Hash password
-    const passwordHash = await hashPassword(data.password);
-
     // Create user with wallet
     const user = await tx.user.create({
       data: {
-        phoneNumber: data.phone_number,
-        email: data.email || null,
+        phoneNumber: phone,
+        email,
         fullName: data.full_name,
         passwordHash,
         role: roleForAccountType(data.account_type),
@@ -205,27 +217,32 @@ export const registerUser = async (
     }
 
     if (config.nodeEnv === 'development') {
-      logger.info(`[DEV] OTP for ${data.phone_number}: ${otp}`);
+      logger.info(`[DEV] OTP for ${phone}: ${otp}`);
     }
 
-    logger.info(`User registered: ${user.id} (${user.phoneNumber})`);
+    logger.info(`User registered: ${user.id}`);
 
-    // Transform to match expected User type
-    const transformedUser = {
-      id: user.id,
-      phone_number: user.phoneNumber,
-      email: user.email || undefined,
-      full_name: user.fullName,
-      avatar_url: user.avatarUrl || undefined,
-      role: normalizeUserRole(user.role),
-      is_verified: user.isVerified || false,
-      is_active: user.isActive || true,
-      created_at: user.createdAt?.toISOString() || new Date().toISOString(),
-      updated_at: user.updatedAt?.toISOString() || new Date().toISOString(),
-    } as unknown as User;
-
-    return { user: transformedUser, verification_id: verification.id };
+    return { verification_id: verification.id };
   });
+};
+
+/**
+ * A phone sign-up code that can never be right: what register and resend-otp hand out when the
+ * account exists already, is verified, or doesn't exist. Wrong guesses, "too many" and the hourly
+ * limits answer exactly as for a real code. `notify`: that account's email, told to log in instead.
+ */
+const otpStandIn = async (owner: { email: string } | { phone: string }, notify?: string | null): Promise<string> => {
+  await takeCodeSend('otp', owner);
+  const typed = 'email' in owner ? owner.email.toLowerCase() : owner.phone;
+  const v = await prisma.userVerification.create({
+    data: {
+      verificationType: 'phone',
+      target: `${OTP_STAND_IN_PREFIX}${typed}`.slice(0, 255),
+      expiresAt: getOTPExpiry(config.otpExpiryMinutes),
+    },
+  });
+  if (notify) sendAccountExistsEmail(notify).catch(err => logger.error('Failed to send account-exists email:', err));
+  return v.id;
 };
 
 /**
@@ -235,18 +252,25 @@ export const verifyOTP = async (data: OTPVerification): Promise<AuthTokens> => {
   // Only a phone sign-up code (type phone, no target) for an account not yet verified. Any other row
   // (password reset, 2-step sign-in, contact change, 2-step set-up) must never sign anyone in here:
   // a reset code used to hand out tokens past 2-step and a suspension.
+  // Stand-in rows (register / resend-otp for an account that exists, is verified or doesn't exist)
+  // answer like a real code that's wrong: they have no code.
   const verification = await prisma.userVerification.findFirst({
-    where: { id: data.verification_id, verificationType: 'phone', target: null, isVerified: false },
+    where: {
+      id: data.verification_id,
+      verificationType: 'phone',
+      isVerified: false,
+      OR: [{ target: null }, { target: { startsWith: OTP_STAND_IN_PREFIX }, userId: null }],
+    },
     select: { id: true, userId: true, expiresAt: true, user: { select: { isVerified: true } } },
   });
-  if (!verification?.userId || verification.user?.isVerified === true) {
+  if (!verification || (verification.userId && verification.user?.isVerified === true)) {
     throw new Error('Invalid or already used verification code');
   }
   if (verification.expiresAt && isOTPExpired(new Date(verification.expiresAt))) {
     throw new Error('OTP has expired. Please request a new one');
   }
   // Counted before comparing, outside the transaction below so a wrong code can't roll the count back.
-  if (!(await checkRowCode(verification.id, data.otp))) {
+  if (!(await checkRowCode(verification.id, data.otp)) || !verification.userId) {
     throw new Error('Invalid OTP code');
   }
 
@@ -264,32 +288,10 @@ export const verifyOTP = async (data: OTPVerification): Promise<AuthTokens> => {
       select: USER_SELECT,
     });
 
-    // Generate tokens
-    const tokenPayload = {
-      user_id: updatedUser.id,
-      phone_number: updatedUser.phoneNumber,
-      role: normalizeUserRole(updatedUser.role),
-      full_name: updatedUser.fullName,
-    };
+    // A session with an id like every other sign-in (signing out ends its access token at once).
+    const { access_token, refresh_token } = await issueTokensForUser(updatedUser, tx);
 
-    const access_token = generateAccessToken(tokenPayload);
-    const refresh_token = generateRefreshToken(tokenPayload);
-
-    // Store refresh token
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 30);
-
-    await tx.refreshToken.create({
-      data: {
-        userId: updatedUser.id,
-        token: refresh_token,
-        expiresAt,
-      },
-    });
-
-    logger.info(
-      `User verified: ${updatedUser.id} (${updatedUser.phoneNumber})`
-    );
+    logger.info(`User verified: ${updatedUser.id}`);
 
     // Transform to match expected User type
     const transformedUser = {
@@ -342,6 +344,8 @@ export const loginUser = async (data: UserLogin & SignInContext): Promise<SignIn
   });
 
   if (!user) {
+    // Compare anyway, so an unknown email or number takes as long to refuse as a wrong password.
+    await comparePassword(data.password, await dummyPasswordHash());
     throw new Error('Invalid email/phone number or password');
   }
 
@@ -359,6 +363,10 @@ export const loginUser = async (data: UserLogin & SignInContext): Promise<SignIn
   await assertCanSignIn(user, data.account_type);
   return finishSignIn(user, data, 'password');
 };
+
+/** A real hash of a random password, made once: compared against when there's no account. */
+let dummyHash: Promise<string> | null = null;
+const dummyPasswordHash = () => (dummyHash ??= hashPassword(randomUUID()));
 
 /** A paused team account: when, and the reason the admin who paused it gave. */
 export type PauseDetails = { email: string | null; paused_at: string | null; reason: string | null };
@@ -468,6 +476,8 @@ const startTwoFactorChallenge = async (
   deviceHash?: string,
   deviceLabel?: string
 ) => {
+  // Emailed and texted codes: at most 10 an hour to one account (its own budget, apart from resets).
+  if (method !== 'totp') await takeCodeSend('signin', { userId: user.id });
   // Only the newest challenge counts.
   await prisma.userVerification.deleteMany({
     where: { userId: user.id, verificationType: TWO_FACTOR, isVerified: false, ...LOGIN_ROWS },
@@ -650,7 +660,10 @@ export const setTwoFactor = async (userId: string, enabled: boolean, reauth: Rea
   // Turning off, or moving from the app / text method to email, drops the old secret and phone,
   // and phones trusted under the old method have to pass again.
   const reset = !enabled || was !== next;
+  // On, off or another method: every other session is signed out; this one stays.
+  const changed = was !== next;
   await prisma.$transaction([
+    ...(changed ? [prisma.refreshToken.updateMany(otherSessionsRevoke(userId, reauth.sid))] : []),
     prisma.user.update({
       where: { id: userId },
       data: {
@@ -678,7 +691,7 @@ export const setTwoFactor = async (userId: string, enabled: boolean, reauth: Rea
  */
 export const refreshAccessToken = async (
   refreshToken: string
-): Promise<{ access_token: string; refresh_token: string }> => {
+): Promise<{ access_token: string; refresh_token: string; sid: string; role: string }> => {
   // Verify refresh token exists and is not revoked
   const tokenRecord = await prisma.refreshToken.findUnique({
     where: { token: refreshToken },
@@ -695,12 +708,15 @@ export const refreshAccessToken = async (
   }
 
   const user = tokenRecord.user;
+  // A suspended or deleted account gets no new access token.
+  if (user.isActive === false) throw new Error('Invalid or revoked refresh token');
 
   // Generate new access token (for the same session)
+  const role = normalizeUserRole(user.role);
   const access_token = generateAccessToken({
     user_id: user.id,
     phone_number: user.phoneNumber,
-    role: normalizeUserRole(user.role),
+    role,
     full_name: user.fullName,
     sid: tokenRecord.id,
   });
@@ -708,7 +724,16 @@ export const refreshAccessToken = async (
     .update({ where: { id: tokenRecord.id }, data: { lastUsedAt: new Date() } })
     .catch(() => {});
 
-  return { access_token, refresh_token: refreshToken };
+  return { access_token, refresh_token: refreshToken, sid: tokenRecord.id, role };
+};
+
+/** The session (refresh_tokens row id) a refresh token belongs to, while it's live. */
+export const sessionIdOf = async (refreshToken: string): Promise<string | null> => {
+  const row = await prisma.refreshToken.findUnique({
+    where: { token: refreshToken },
+    select: { id: true, isRevoked: true, expiresAt: true },
+  });
+  return row && !row.isRevoked && row.expiresAt > new Date() ? row.id : null;
 };
 
 /**
@@ -727,27 +752,36 @@ export const logoutUser = async (refreshToken: string): Promise<void> => {
  * Resend OTP
  */
 export const resendOTP = async (
-  identifier: string
+  rawIdentifier: string
 ): Promise<{ verification_id: string; phone_number: string; email?: string }> => {
+  const identifier = String(rawIdentifier ?? '').trim();
+  // The answer only echoes what was typed (never the account's other email or number), and is the
+  // same whether there's an unverified account, a verified one or none: older apps show it on the
+  // code screen and send it back for "Resend".
+  const echo = identifier.includes('@')
+    ? { phone_number: identifier, email: identifier.toLowerCase() }
+    : { phone_number: identifier };
+
+  // Accept a phone number or an email, same as login — a user who signed
+  // up with both shouldn't be stuck if they only remember one.
+  const user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { phoneNumber: identifier },
+        { email: { equals: identifier, mode: 'insensitive' } },
+      ],
+    },
+    select: { id: true, isVerified: true },
+  });
+  if (!user || user.isVerified) {
+    const owner = identifier.includes('@') ? { email: identifier } : { phone: identifier };
+    return { verification_id: await otpStandIn(owner), ...echo };
+  }
+  await takeCodeSend('otp', { userId: user.id });
+  const accountId = user.id;
+
   return prisma.$transaction(async tx => {
-    // Accept a phone number or an email, same as login — a user who signed
-    // up with both shouldn't be stuck if they only remember one.
-    const user = await tx.user.findFirst({
-      where: {
-        OR: [
-          { phoneNumber: identifier },
-          { email: { equals: identifier, mode: 'insensitive' } },
-        ],
-      },
-    });
-
-    if (!user) {
-      throw new Error('User not found');
-    }
-
-    if (user.isVerified) {
-      throw new Error('This account is already verified');
-    }
+    const user = await tx.user.findUniqueOrThrow({ where: { id: accountId } });
 
     // Generate new OTP
     const otp = generateOTP();
@@ -780,16 +814,12 @@ export const resendOTP = async (
     }
 
     if (config.nodeEnv === 'development') {
-      logger.info(`[DEV] OTP for ${identifier}: ${otp}`);
+      logger.info(`[DEV] OTP for user ${user.id}: ${otp}`);
     }
 
-    logger.info(`OTP resent to: ${identifier}`);
+    logger.info(`OTP resent for user ${user.id}`);
 
-    return {
-      verification_id: verification.id,
-      phone_number: user.phoneNumber,
-      email: user.email || undefined,
-    };
+    return { verification_id: verification.id, ...echo };
   });
 };
 
@@ -854,6 +884,18 @@ export const socialLogin = async (
   return finishSignIn(user, data, provider);
 };
 
+/** Google/Apple can't join this account by email: they sign in with the password and link it in Settings. */
+export class SocialLinkRefusedError extends Error {
+  readonly status = 409;
+  readonly code = 'LINK_IN_SETTINGS';
+  constructor(provider: SocialProvider, accountType?: AccountType) {
+    const name = provider === 'apple' ? 'Apple' : 'Google';
+    // Where the app keeps the "Sign in with" rows: Profile › Password & security, or the seller's Store › 2-step sign-in.
+    const where = accountType === 'seller' ? 'Store › 2-step sign-in' : 'Settings › Password & security';
+    super(`There's already an account with this email. Log in with your password, then link ${name} in ${where}.`);
+  }
+}
+
 /** Find, link or create the account for this identity; refused sign-ins roll back (nothing linked). */
 async function runSocialLoginTransaction(
   data: SocialLoginRequest,
@@ -879,6 +921,12 @@ async function runSocialLoginTransaction(
         where: { email: { equals: identity.email, mode: 'insensitive' } },
       });
       if (emailMatch) {
+        // Joins the existing account only when both sides have verified the email (owner, 2026-12-02).
+        // Otherwise someone who registered that email first (or a provider account with an unproven
+        // email) could share the account: they sign in with the password and link it in Settings.
+        if (!identity.emailVerified || !emailMatch.email || !emailMatch.isVerified) {
+          throw new SocialLinkRefusedError(provider, data.account_type);
+        }
         user = emailMatch;
         await tx.socialAccount.create({
           data: { userId: emailMatch.id, provider, providerUserId, email: identity.email },
@@ -900,7 +948,8 @@ async function runSocialLoginTransaction(
       user = await tx.user.create({
         data: {
           phoneNumber,
-          email: identity.email || null,
+          // Only an email the provider has verified becomes the account's (it counts as verified here).
+          email: (identity.emailVerified && identity.email) || null,
           fullName:
             identity.fullName?.trim() ||
             (identity.email
@@ -952,14 +1001,16 @@ const emailTaken = async (email: string) =>
     select: { id: true },
   }));
 
+/**
+ * Buyer (and seller) sign-up, step 1. The answer is the same whether or not the email has an account,
+ * so nobody can probe for accounts: a taken email gets a row with no code (every guess is wrong, like
+ * a password reset for an unknown email) and the inbox gets a note saying to log in instead.
+ */
 export const startEmailSignup = async (
   rawEmail: string
 ): Promise<{ verification_id: string; email: string; expires_in: number }> => {
   const email = normalizeEmail(rawEmail);
-  if (await emailTaken(email)) {
-    throw new Error('An account with this email already exists. Log in instead.');
-  }
-  return issueSignupCode(email);
+  return issueSignupCode(email, { taken: await emailTaken(email) });
 };
 
 /**
@@ -968,9 +1019,12 @@ export const startEmailSignup = async (
  * Confirm with verifyEmailSignup / resendEmailSignup.
  */
 export const issueSignupCode = async (
-  email: string
+  email: string,
+  /** taken: the email already has an account, so no code is made; the inbox is told to log in. */
+  opts: { taken?: boolean } = {}
 ): Promise<{ verification_id: string; email: string; expires_in: number }> => {
-  const otp = generateOTP();
+  await takeCodeSend('signup', { email });
+  const otp = opts.taken ? null : generateOTP();
   const verification = await prisma.userVerification.create({
     data: {
       verificationType: SIGNUP_EMAIL,
@@ -980,9 +1034,13 @@ export const issueSignupCode = async (
     },
   });
 
-  sendOTPEmail(email, otp).catch(err => logger.error('Failed to send sign-up email code:', err));
-  if (config.nodeEnv === 'development') {
-    logger.info(`[DEV] Sign-up code for ${email}: ${otp}`);
+  if (!otp) {
+    sendAccountExistsEmail(email).catch(err => logger.error('Failed to send account-exists email:', err));
+  } else {
+    sendOTPEmail(email, otp).catch(err => logger.error('Failed to send sign-up email code:', err));
+    if (config.nodeEnv === 'development') {
+      logger.info(`[DEV] Sign-up code for ${email}: ${otp}`);
+    }
   }
 
   return {
@@ -995,7 +1053,12 @@ export const issueSignupCode = async (
 const findSignupVerification = async (verification_id: string) => {
   const v = await prisma.userVerification.findFirst({
     // Password resets for unknown emails are also user-less rows (see startPasswordReset): not sign-ups.
-    where: { id: verification_id, verificationType: SIGNUP_EMAIL, userId: null, NOT: { target: RESET_TARGET } },
+    where: {
+      id: verification_id,
+      verificationType: SIGNUP_EMAIL,
+      userId: null,
+      AND: [{ NOT: { target: RESET_TARGET } }, { NOT: { target: { startsWith: RESET_STAND_IN_PREFIX } } }],
+    },
   });
   if (!v || !v.target) throw new Error('This sign-up has expired. Start again.');
   return v;
@@ -1026,15 +1089,21 @@ export const verifyEmailSignup = async (data: {
 export const resendEmailSignup = async (verification_id: string) => {
   const v = await findSignupVerification(verification_id);
   if (v.isVerified) throw new Error('This email is already confirmed.');
-  const otp = generateOTP();
+  await takeCodeSend('signup', { email: v.target! });
+  // A stand-in (the email had an account when sign-up started) never gets a code: same answer, the note again.
+  const otp = v.verificationCode === null ? null : generateOTP();
   // A new code gets a fresh 5 guesses.
   await prisma.userVerification.update({
     where: { id: v.id },
     data: { verificationCode: otp, attempts: 0, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
   });
-  sendOTPEmail(v.target!, otp).catch(err => logger.error('Failed to resend sign-up email code:', err));
-  if (config.nodeEnv === 'development') {
-    logger.info(`[DEV] Sign-up code for ${v.target}: ${otp}`);
+  if (!otp) {
+    sendAccountExistsEmail(v.target!).catch(err => logger.error('Failed to send account-exists email:', err));
+  } else {
+    sendOTPEmail(v.target!, otp).catch(err => logger.error('Failed to resend sign-up email code:', err));
+    if (config.nodeEnv === 'development') {
+      logger.info(`[DEV] Sign-up code for ${v.target}: ${otp}`);
+    }
   }
   return { verification_id: v.id, expires_in: config.otpExpiryMinutes * 60 };
 };
@@ -1142,9 +1211,19 @@ const RESET_COMPLETE_WINDOW_MINUTES = 15;
  */
 const findResetVerification = async (verification_id: string) =>
   prisma.userVerification.findFirst({
-    where: { id: verification_id, verificationType: SIGNUP_EMAIL, target: RESET_TARGET },
+    where: {
+      id: verification_id,
+      verificationType: SIGNUP_EMAIL,
+      // Stand-ins carry the email typed ("password_reset|<email>"), so the hourly limits treat an
+      // unknown email exactly like an account.
+      OR: [{ target: RESET_TARGET }, { target: { startsWith: RESET_STAND_IN_PREFIX }, userId: null }],
+    },
     include: { user: { select: { id: true, email: true } } },
   });
+
+/** Whose hourly budget a reset row uses: the account, or (a stand-in) the email typed. */
+const resetOwner = (v: { userId: string | null; target: string | null }) =>
+  v.userId ? { userId: v.userId } : { email: (v.target ?? '').slice(RESET_STAND_IN_PREFIX.length) };
 
 export const startPasswordReset = async (
   rawEmail: string
@@ -1157,12 +1236,18 @@ export const startPasswordReset = async (
   const expires_in = config.otpExpiryMinutes * 60;
   if (!user?.email) {
     // Unknown email: a stand-in row with no code (nothing is sent), so nobody can probe for accounts.
+    await takeCodeSend('reset', { email });
     const decoy = await prisma.userVerification.create({
-      data: { verificationType: SIGNUP_EMAIL, target: RESET_TARGET, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
+      data: {
+        verificationType: SIGNUP_EMAIL,
+        target: `${RESET_STAND_IN_PREFIX}${email}`.slice(0, 255),
+        expiresAt: getOTPExpiry(config.otpExpiryMinutes),
+      },
     });
     return { verification_id: decoy.id, expires_in };
   }
 
+  await takeCodeSend('reset', { userId: user.id });
   const otp = generateOTP();
   await prisma.userVerification.deleteMany({
     where: { userId: user.id, verificationType: SIGNUP_EMAIL, target: RESET_TARGET },
@@ -1204,6 +1289,7 @@ export const resendPasswordReset = async (verification_id: string) => {
   const expires_in = config.otpExpiryMinutes * 60;
   const v = await findResetVerification(verification_id);
   if (!v || v.isVerified) return { verification_id, expires_in };
+  await takeCodeSend('reset', resetOwner(v));
   const fresh = { attempts: 0, expiresAt: getOTPExpiry(config.otpExpiryMinutes) };
   if (!v.user?.email) {
     // Stand-in for an unknown email: same answer, fresh guesses, nothing sent.

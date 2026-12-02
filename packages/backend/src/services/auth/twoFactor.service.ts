@@ -17,6 +17,9 @@ import { forgetTrustedDevices } from './trustedDevices';
 import { backupCodesLeft, makeBackupCodes } from './backupCodes';
 import { TOO_MANY_CODES, TooManyCodeAttemptsError, checkRowCode, claimCodeAttempt } from './codeAttempts';
 import { requireReauth, type ReauthProof } from './reauth.service';
+import { signOutOtherSessions } from './sessions';
+import { takeCodeSend } from './accountLimits';
+import { PHONE_HELP, mayText } from './phone';
 
 /**
  * Setting up 2-step sign-in with an authenticator app or text messages
@@ -112,6 +115,8 @@ export const startTwoFactorSetup = async (
   const businessPhone = user.sellerApplication?.businessPhone;
   if (!businessPhone) throw new Error('Add your business phone to your seller details first.');
   const phone = toE164Phone(businessPhone);
+  if (!mayText(phone)) throw new Error(PHONE_HELP);
+  await takeCodeSend('setup', { userId });
   const otp = generateOTP();
   // Only the newest code counts.
   await prisma.userVerification.deleteMany({
@@ -138,7 +143,9 @@ export const startTwoFactorSetup = async (
  */
 export const confirmTwoFactorSetup = async (
   userId: string,
-  data: { method: SetupMethod; code: string; verification_id?: string; backup_codes?: boolean }
+  data: { method: SetupMethod; code: string; verification_id?: string; backup_codes?: boolean },
+  /** The session confirming: it stays signed in, every other one is signed out (2-step changed). */
+  sid?: string
 ): Promise<User & { backup_codes?: string[] }> => {
   const user = await loadUser(userId);
   const was = liveMethod(user);
@@ -209,6 +216,8 @@ export const confirmTwoFactorSetup = async (
     const row = await tx.user.update({ where: { id: userId }, data: update, select: USER_SELECT });
     // Phones trusted under another method have to pass this one.
     if (was !== update.twoFactorMethod) await forgetTrustedDevices(userId, tx);
+    // 2-step is on now, on another method, or on a new phone / app key: other sessions sign in again.
+    await signOutOtherSessions(userId, sid, tx);
     const codes = data.backup_codes === true && update.twoFactorMethod === 'totp' ? await makeBackupCodes(userId, tx) : null;
     return { row, codes };
   });

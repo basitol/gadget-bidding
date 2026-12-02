@@ -128,12 +128,15 @@ model User {
   sellerPayouts         SellerPayout[]       @relation("SellerPayouts")
   markedPayouts         SellerPayout[]       @relation("PayoutMarkedBy")
   storeStaff            StoreStaff[]         @relation("StoreStaffSeller")
+  auctionsEnded         Auction[]            @relation("AuctionEndedBy")
   /// Set when this is a store staff account (role "staff").
   staffOf               StoreStaff?          @relation("StoreStaffAccount")
   restrictions          AccountRestriction[] @relation("RestrictedUser")
   restrictionsAsked     AccountRestriction[] @relation("RestrictionRequester")
   restrictionsToApprove AccountRestriction[] @relation("RestrictionApprover")
   restrictionsLifted    AccountRestriction[] @relation("RestrictionLifter")
+  auctionCancelsAsked   AuctionCancelRequest[] @relation("AuctionCancelRequester")
+  auctionCancelsDecided AuctionCancelRequest[] @relation("AuctionCancelDecider")
   notesAbout            UserNote[]           @relation("NoteSubject")
   notesWritten          UserNote[]           @relation("NoteAuthor")
   deviceModelsAdded     DeviceModel[]        @relation("DeviceModelsAdded")
@@ -141,6 +144,7 @@ model User {
   sellerCharges SellerCharge[]
   idempotencyKeys IdempotencyKey[]
   listingReviews ListingReview[] @relation("ListingReviewer")
+  devices        UserDevice[]
 
   @@index([phoneNumber], map: "idx_users_phone")
   @@index([role], map: "idx_users_role")
@@ -293,6 +297,8 @@ model Auction {
   autoExtendMinutes Int?      @default(5) @map("auto_extend_minutes")
   /// Why the seller ended it early: sold_elsewhere | change_price | found_fault | other | sold_early | problem.
   endReason         String?   @map("end_reason") @db.VarChar(40)
+  /// Who ended it early: the owner's account or a store staff account ("Ended by Ngozi").
+  endedBy           String?   @map("ended_by") @db.Uuid
   createdAt         DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt         DateTime? @default(now()) @map("updated_at") @db.Timestamp(6)
 
@@ -300,12 +306,14 @@ model Auction {
   gadget   Gadget?   @relation(fields: [gadgetId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   seller   User?     @relation("SellerAuctions", fields: [sellerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   winner   User?     @relation("WonAuctions", fields: [winnerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ender    User?     @relation("AuctionEndedBy", fields: [endedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
   bids     Bid[]
   order    Order?
   watchers Watch[]
   autoBids AutoBid[]
 
   viewDays AuctionViewDay[]
+  cancelRequests AuctionCancelRequest[]
 
   @@index([sellerId], map: "idx_auctions_seller")
   @@index([status, startTime, endTime], map: "idx_auctions_status")
@@ -321,6 +329,8 @@ model Bid {
   bidTime   DateTime? @default(now()) @map("bid_time") @db.Timestamp(6)
   isWinning Boolean?  @default(false) @map("is_winning")
   isAutoBid Boolean?  @default(false) @map("is_auto_bid")
+  /// Placed by buy-now (not bidding): a buyer who doesn't pay has nobody after them, so it goes back to the seller.
+  isBuyNow  Boolean   @default(false) @map("is_buy_now")
   status    String?   @default("active") @db.VarChar(20)
 
   // Relations
@@ -677,6 +687,17 @@ model PaymentTransaction {
 /// fee). The first request claims it (in_progress); its response is stored when it answers
 /// (completed). A retry with the same key gets that stored response back and nothing runs again.
 /// Kept 24 h, then deleted by the job tick. See services/idempotency/idempotency.service.ts.
+/// Per-account limits on sign-in checks (services/auth/accountLimits.ts): wrong passwords at
+/// "Confirm it's you", code guesses and codes sent per hour. One row per key, reset when its window ends.
+model AuthLimit {
+  key          String   @id @db.VarChar(300)
+  hits         Int      @default(0)
+  windowEndsAt DateTime @map("window_ends_at") @db.Timestamptz(6)
+
+  @@index([windowEndsAt], map: "idx_auth_limits_window_ends_at")
+  @@map("auth_limits")
+}
+
 model IdempotencyKey {
   id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId         String    @map("user_id") @db.Uuid
@@ -1066,6 +1087,21 @@ model TrustedDevice {
   @@map("trusted_devices")
 }
 
+/// Phones (a hash of the app's install id, sent as X-Device-Id) each account used the app on.
+/// Bids from the seller's own phone are refused; accounts sharing one are flagged for admins.
+model UserDevice {
+  userId      String   @map("user_id") @db.Uuid
+  deviceHash  String   @map("device_hash") @db.VarChar(64)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at") @db.Timestamp(6)
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at") @db.Timestamp(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, deviceHash])
+  @@index([deviceHash], map: "idx_user_devices_hash")
+  @@map("user_devices")
+}
+
 /// One day's payout to a seller's bank (the orders ready at 6 pm Lagos, sent as one transfer).
 model SellerPayout {
   id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -1237,6 +1273,8 @@ model SellerCharge {
   /// pending → applied (taken off a payout) | waived
   status    String    @default("pending") @db.VarChar(20)
   payoutId  String?   @map("payout_id") @db.Uuid
+  /// Hub storage: the Lagos day this ₦1,000 is for (one charge per order per day; null for other charges).
+  storageDay DateTime? @map("storage_day") @db.Date
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   appliedAt DateTime? @map("applied_at") @db.Timestamp(6)
 
@@ -1246,6 +1284,7 @@ model SellerCharge {
   payout  SellerPayout? @relation(fields: [payoutId], references: [id], onDelete: SetNull)
 
   @@unique([disputeId, reason], map: "seller_charges_dispute_reason_key")
+  @@unique([orderId, storageDay], map: "seller_charges_order_storage_day_key")
   @@index([sellerId, status], map: "idx_seller_charges_seller")
   @@map("seller_charges")
 }
@@ -1384,4 +1423,36 @@ model ListingReview {
   @@index([decidedAt(sort: Desc)], map: "idx_listing_reviews_decided")
   @@index([gadgetId, decidedAt(sort: Desc)], map: "idx_listing_reviews_gadget")
   @@map("listing_reviews")
+}
+
+/// Admin cancels of auctions: every one recorded with its reason; one that needs a second admin
+/// (bids, or a seller strike on a seller with live auctions/escrow) waits as pending.
+/// pending → approved (cancelled) | declined | withdrawn. One pending per auction (partial unique
+/// index auction_cancel_requests_one_pending, in the migration).
+model AuctionCancelRequest {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  auctionId     String    @map("auction_id") @db.Uuid
+  requestedBy   String?   @map("requested_by") @db.Uuid
+  decidedBy     String?   @map("decided_by") @db.Uuid
+  /// cancel | pause | resume | add_hour | end_now
+  action        String    @default("cancel") @db.VarChar(20)
+  /// cancel: fake_listing | wrong_listing | seller_cant_sell | other;
+  /// others: checking_listing | technical_problem | seller_request | other
+  reason        String    @db.VarChar(30)
+  note          String?   @db.VarChar(500)
+  /// Seller's fault: their listings are paused for 7 days when it's cancelled.
+  sellerFault   Boolean   @default(false) @map("seller_fault")
+  status        String    @default("pending") @db.VarChar(20)
+  bidsAtRequest Int       @default(0) @map("bids_at_request")
+  /// pause: { remaining_ms } (what Resume gives back)
+  meta          Json?
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  decidedAt     DateTime? @map("decided_at") @db.Timestamp(6)
+
+  auction   Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  requester User?   @relation("AuctionCancelRequester", fields: [requestedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  decider   User?   @relation("AuctionCancelDecider", fields: [decidedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([auctionId, createdAt(sort: Desc)], map: "idx_auction_cancel_requests_auction")
+  @@map("auction_cancel_requests")
 }

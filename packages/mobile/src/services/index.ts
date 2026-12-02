@@ -28,3 +28,5 @@ export type {
 } from './me.service';
 export { payoutService, PayoutError } from './payout.service';
 export type { PayoutAccount, PayoutAccountState, Bank, PayoutSent } from './payout.service';
+export { withdrawalService } from './withdrawal.service';
+export type { WithdrawalAccountState, WithdrawalAccountCheck } from './withdrawal.service';

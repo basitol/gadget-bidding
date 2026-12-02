@@ -5,6 +5,7 @@ import {
   sellerApplicationsApi,
   type SellerApplicationCounts,
   type SellerApplicationFilter,
+  type ReviewQueueSummary,
   type SellerApplicationRow,
 } from '@/api';
 import { BusinessInitials, STATUS_CHIP, SellerApplicationPanel } from '@/components/SellerApplicationPanel';
@@ -16,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
+import { TargetSummary } from '@/components/reviewTargets';
 import { refreshQueues } from '@/hooks/useQueues';
 import { ago, dueLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -194,6 +196,8 @@ export function SellerApplicationsPage() {
   const [rowsFor, setRowsFor] = useState('');
   const listKey = `${status}|${search}|${page}`;
   const [counts, setCounts] = useState<SellerApplicationCounts | null>(null);
+  /** Waiting for review against our 24-hour target (the whole queue, not just this page). */
+  const [target, setTarget] = useState<ReviewQueueSummary | null>(null);
   const [paging, setPaging] = useState({ total: 0, totalPages: 1 });
   const [error, setError] = useState('');
   /** The first load failed: nothing to show, so the page is the error. */
@@ -226,6 +230,7 @@ export function SellerApplicationsPage() {
         setRows(r.data);
         setRowsFor(`${status}|${search}|${page}`);
         setCounts(r.counts);
+        setTarget(r.review_target ?? null);
         setNow(Date.now());
         setPaging({
           total: r.pagination?.total ?? r.data.length,
@@ -397,6 +402,7 @@ export function SellerApplicationsPage() {
             </div>
           </div>
           {meta ? <p className="text-[13px] text-slate">{meta}</p> : null}
+          {status === 'in_review' && !search ? <TargetSummary summary={target} /> : null}
 
           {rows === null ? (
             <div className="flex flex-col gap-3">

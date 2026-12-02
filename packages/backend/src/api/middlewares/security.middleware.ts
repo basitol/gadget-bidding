@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import config from '../../config';
 import * as auditService from '../../services/audit/audit.service';
 import { sharedRateLimitStore } from './rateLimitStore';
+import { rateLimitKey } from '../../utils/requestUser';
 
 const windowMs = config.rateLimitWindowMs;
 const readMaxRequests = config.rateLimitReadMaxRequests;
@@ -31,6 +32,8 @@ const createScopedRateLimiter = (
     max,
     // Shared across instances when REDIS_URL is set (rateLimitStore.ts); else in memory.
     store: sharedRateLimitStore(scope),
+    // Per signed-in account; by network address only when signed out (utils/requestUser.ts).
+    keyGenerator: rateLimitKey,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -46,6 +49,7 @@ const createScopedRateLimiter = (
 /** General API rate limit */
 export const globalRateLimiter = rateLimit({
   store: sharedRateLimitStore('global'),
+  keyGenerator: rateLimitKey,
   windowMs,
   max: req => (isSafeRead(req.method) ? readMaxRequests : writeMaxRequests),
   standardHeaders: true,
@@ -66,6 +70,7 @@ export const globalRateLimiter = rateLimit({
 /** Extra read budget for frequent low-risk UI polling. */
 export const pollingRateLimiter = rateLimit({
   store: sharedRateLimitStore('polling'),
+  keyGenerator: rateLimitKey,
   windowMs,
   max: readMaxRequests * 2,
   standardHeaders: true,
@@ -158,6 +163,7 @@ export const notificationMutationRateLimiter = createScopedRateLimiter(
 /** Admin write actions. Reads stay governed by the global/polling budgets. */
 export const adminMutationRateLimiter = rateLimit({
   store: sharedRateLimitStore('admin_mutation'),
+  keyGenerator: rateLimitKey,
   windowMs,
   max: config.rateLimitAdminMutationMaxRequests,
   standardHeaders: true,
@@ -190,6 +196,7 @@ export const deviceCheckRateLimiter = createScopedRateLimiter(
 /** Image uploads */
 export const uploadRateLimiter = rateLimit({
   store: sharedRateLimitStore('upload'),
+  keyGenerator: rateLimitKey,
   windowMs: 15 * 60 * 1000,
   max: 40,
   standardHeaders: true,

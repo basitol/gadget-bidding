@@ -123,6 +123,8 @@ describe('2-step, email, password, the team and closing the store: only the stor
     ['POST', '/seller/store/staff'],
     ['POST', `/seller/store/staff/${id}/invite`],
     ['DELETE', `/seller/store/staff/${id}`],
+    // What each staff member did: the owner's view of the team.
+    ['GET', `/seller/store/staff/${id}/activity`],
     ['GET', '/seller/application'],
     ['POST', '/seller/application/documents/cac'],
     ['GET', '/notifications/preferences'],

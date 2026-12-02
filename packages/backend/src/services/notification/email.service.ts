@@ -189,6 +189,42 @@ export const sendPasswordResetEmail = async (to: string, otp: string): Promise<b
   });
 };
 
+/**
+ * Someone tried to sign up with an email (or register a number) that already has an account. The
+ * sign-up screen can't say so (anyone could probe for accounts), so the account's inbox is told.
+ */
+export const sendAccountExistsEmail = async (to: string): Promise<boolean> => {
+  const body = `
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0 0 16px;">Someone just tried to create a new Gadgets Bidding account with this email or your phone number. You already have one, so we didn't make another.</p>
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0;">If it was you, log in instead. Forgotten your password? Choose "Forgot password" on the log in screen. If it wasn't you, there's nothing to do.</p>`;
+  return sendEmail({
+    to,
+    subject: 'You already have a Gadgets Bidding account',
+    html: emailShell(
+      'You already have an account',
+      body,
+      "You're getting this because someone tried to sign up with this email on Gadgets Bidding."
+    ),
+  });
+};
+
+/** Our team turned off a seller's 2-step sign-in (they lost their phone and backup codes). */
+export const sendTwoStepResetEmail = async (to: string, i: { firstName: string; resumesOn: string }): Promise<boolean> => {
+  const body = `
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0 0 16px;">Hi ${escapeHtml(i.firstName)}, our team turned off 2-step sign-in on your seller account, as you asked. Your authenticator app and backup codes no longer work, and every device was signed out.</p>
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0 0 16px;">For your safety, payouts are paused until ${escapeHtml(i.resumesOn)}. Sign in and set up 2-step sign-in again in Store › Account. Payouts need it.</p>
+    <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0;"><b>Didn't ask for this?</b> Reply to this email straight away.</p>`;
+  return sendEmail({
+    to,
+    subject: 'Your 2-step sign-in was turned off',
+    html: emailShell(
+      '2-step sign-in turned off',
+      body,
+      "You're getting this because our team changed the sign-in settings on the Gadgets Bidding seller account for this email."
+    ),
+  });
+};
+
 /* ---------------- Store staff invite ---------------- */
 
 export interface StaffInvite {

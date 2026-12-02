@@ -18,6 +18,11 @@ interface BottomSheetProps {
   onClose: () => void;
   children: React.ReactNode;
   style?: ViewStyle;
+  /**
+   * Called once the sheet is fully gone. iOS shows one modal at a time, so open the next one
+   * (a web view, another sheet) from here rather than in the same tap that closes this sheet.
+   */
+  onClosed?: () => void;
 }
 
 const SCREEN_H = Dimensions.get('window').height;
@@ -26,7 +31,7 @@ const SCREEN_H = Dimensions.get('window').height;
  * Sheet that rises from the bottom while the background darkens separately
  * (the scrim fades; it doesn't slide up with the sheet).
  */
-export const BottomSheet: React.FC<BottomSheetProps> = ({ visible, onClose, children, style }) => {
+export const BottomSheet: React.FC<BottomSheetProps> = ({ visible, onClose, children, style, onClosed }) => {
   const reduced = useReducedMotion();
   const insets = useSafeAreaInsets();
   const [mounted, setMounted] = useState(visible);
@@ -52,12 +57,23 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ visible, onClose, chil
           easing: easing.exit,
           useNativeDriver: true,
         }),
-      ]).start(() => setMounted(false));
+      ]).start(() => {
+        setMounted(false);
+        // iOS: the Modal's onDismiss reports when it has actually gone.
+        if (Platform.OS !== 'ios') onClosed?.();
+      });
     }
   }, [visible]);
 
   return (
-    <Modal visible={mounted} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
+    <Modal
+      visible={mounted}
+      transparent
+      animationType="none"
+      onRequestClose={onClose}
+      onDismiss={Platform.OS === 'ios' ? onClosed : undefined}
+      statusBarTranslucent
+    >
       <Animated.View style={[styles.scrim, { opacity: scrim }]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
       </Animated.View>

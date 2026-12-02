@@ -19,12 +19,14 @@ export const EndListingScreen: React.FC<{ navigation: any; route: any }> = ({ na
   const auctionId: string = route.params?.auctionId;
   const { view: v, error, reload } = useManageView(auctionId);
   const [reason, setReason] = useState<EndReason | null>(null);
+  const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (!v) return <CaseLoading title="End listing" onBack={() => navigation.goBack()} error={error} onRetry={reload} />;
 
   const end = async () => {
-    if (!reason) return toast('Pick why you’re ending it.');
+    // Required: say so under the choices rather than in a toast that's gone in a moment.
+    if (!reason) return setMissing(true);
     setBusy(true);
     try {
       await listingManageService.end(auctionId, reason);
@@ -55,24 +57,35 @@ export const EndListingScreen: React.FC<{ navigation: any; route: any }> = ({ na
           It comes down straight away. Nobody has bid, so there's no fee and no effect on your rating.
         </Text>
 
-        <Label style={styles.label}>Why? (helps us improve)</Label>
+        <Label style={styles.label}>Why are you ending it? (required)</Label>
         <View style={k.options} accessibilityRole="radiogroup">
           {REASONS.map(r => (
-            <RadioRow key={r.key} on={reason === r.key} label={r.label} onPress={() => setReason(r.key)} />
+            <RadioRow
+              key={r.key}
+              on={reason === r.key}
+              label={r.label}
+              onPress={() => {
+                setReason(r.key);
+                setMissing(false);
+              }}
+            />
           ))}
         </View>
+        {missing ? (
+          <Text style={styles.error} accessibilityLiveRegion="polite">
+            Pick why you’re ending it, then tap End listing.
+          </Text>
+        ) : (
+          <Text style={styles.hint}>It helps us improve.</Text>
+        )}
       </ScrollView>
       <FooterBar>
         <Pressable
           onPress={end}
-          disabled={busy || !reason}
-          style={({ pressed }) => [
-            styles.danger,
-            (busy || !reason) && styles.dangerOff,
-            pressed && styles.dangerPressed,
-          ]}
+          disabled={busy}
+          style={({ pressed }) => [styles.danger, busy && styles.dangerOff, pressed && styles.dangerPressed]}
           accessibilityRole="button"
-          accessibilityState={{ disabled: busy || !reason }}
+          accessibilityState={{ disabled: busy }}
         >
           <Text style={styles.dangerText}>{busy ? 'Ending…' : 'End listing'}</Text>
         </Pressable>
@@ -92,4 +105,6 @@ export const dangerStyles = StyleSheet.create({
 const styles = StyleSheet.create({
   ...dangerStyles,
   label: { marginTop: 24, marginBottom: 10 },
+  hint: { color: G.muted, fontSize: 13, lineHeight: 18, fontFamily: fonts.regular, marginTop: 8 },
+  error: { color: G.red, fontSize: 13, lineHeight: 18, fontFamily: fonts.regular, marginTop: 8 },
 });

@@ -53,6 +53,7 @@ export const SUSPEND_REASONS = {
   shill_bidding: { label: 'Shill bidding', short: 'Shill bidding', email: 'Bidding to push up the price of a seller’s items.' },
   abusive: { label: 'Abusive to staff or sellers', short: 'Abusive to staff or sellers', email: 'Abusive messages to our team or to sellers.' },
   fraud: { label: 'Fake account or stolen card', short: 'Fake account or stolen card', email: 'We think this account, or a card used on it, isn’t genuine.' },
+  chargeback: { label: 'Chargeback after delivery', short: 'Chargeback', email: 'Your bank took back a payment for an order you received and confirmed.' },
   other: { label: 'Something else', short: 'Something else', email: 'A break of our rules. Reply to this email and we’ll tell you more.' },
 } as const;
 export type SuspendReason = keyof typeof SUSPEND_REASONS;
@@ -756,6 +757,8 @@ export const sellerDetail = async (id: string) => {
     kyb_status: app?.status ?? u.sellerKybStatus,
     application_id: app?.id ?? null,
     restriction: restriction ? restrictionView(restriction) : null,
+    /** For "Reset 2-step" (Super admin): on or off. */
+    two_step_enabled: !!u.twoFactorEnabled,
     stats: {
       sales: sold.length,
       sold_value: sold.reduce((s, o) => s + num(o.totalAmount) - num(o.deliveryFee), 0),
@@ -1057,7 +1060,8 @@ const buildEmail = async (
       until: untilText(duration && (SUSPEND_DURATIONS as readonly string[]).includes(duration) ? duration : '7d'),
     });
   }
-  const d = duration && (PAUSE_DURATIONS as readonly string[]).includes(duration) ? duration : 'until_fixed';
+  // '7d': the strike from an auction cancel (pauseSellerForCancel).
+  const d = duration && [...PAUSE_DURATIONS, '7d'].includes(duration) ? duration : 'until_fixed';
   return buildListingsPausedEmail({
     name: nameOf(u),
     why: reason ? PAUSE_REASONS[reason as PauseReason]?.email ?? PAUSE_REASONS.other.email : PICK,
@@ -1260,6 +1264,90 @@ export const suspendBuyer = async (adminId: string, id: string, body: { reason?:
   await audit(adminId, 'user_suspend', id, { reason, duration, note: text });
   email(u.email, await buildEmail(u, 'suspend', reason, duration));
   return { status: 'active' as const, restriction: restrictionView((await openRestriction(id))!) };
+};
+
+/**
+ * A buyer whose bank took back a payment for an order they received and confirmed (owner's rule,
+ * 2026-12-02, services/payment/paystackDisputes.service.ts): suspended by the system, with no end
+ * date. An admin restores them on their page if it's wrong. Nothing happens if they're already
+ * restricted, or aren't a buyer.
+ */
+export const suspendForChargeback = async (userId: string, orderNumber: string): Promise<{ suspended: boolean }> => {
+  const u = await loadTarget(userId).catch(() => null);
+  if (!u || u.role !== 'bidder') return { suspended: false };
+  if (await openRestriction(userId)) return { suspended: false };
+  const text = `Bank chargeback on order ${orderNumber} after it was delivered and confirmed.`;
+  const r = await prisma.accountRestriction.create({
+    data: {
+      userId,
+      kind: 'suspend',
+      reason: 'chargeback',
+      note: text,
+      until: null,
+      status: 'active',
+      requestedBy: null,
+      appliedAt: new Date(),
+    },
+  });
+  await applyRestriction(r);
+  await note(userId, null, 'suspend', text);
+  await audit(null, 'user_suspend', userId, { reason: 'chargeback', duration: 'permanent', note: text, by: 'system' });
+  email(u.email, await buildEmail(u, 'suspend', 'chargeback', 'permanent'));
+  return { suspended: true };
+};
+
+/* ---------------- Seller strike from an admin auction cancel ---------------- */
+
+/** Days a seller's listings are paused when our team cancels their auction for their fault. */
+export const CANCEL_STRIKE_DAYS = 7;
+
+/**
+ * Would pausing this seller touch other live auctions or money in escrow? Then a second admin has
+ * to approve (same rule as pausing by hand). The auction being cancelled doesn't count.
+ */
+export const strikeNeedsSecondAdmin = async (sellerId: string, cancellingAuctionId: string) => {
+  const [others, escrow] = await Promise.all([
+    prisma.auction.count({
+      where: { ...sellerAuctionsWhere(sellerId), status: { in: ['active', 'scheduled'] }, id: { not: cancellingAuctionId } },
+    }),
+    escrowOf(sellerId),
+  ]);
+  return others > 0 || escrow > 0;
+};
+
+/**
+ * The seller strike when our team cancels their auction for their fault (owner's rule,
+ * 2026-12-02): their listings are paused for CANCEL_STRIKE_DAYS with the existing pause (other
+ * live auctions pause and keep their time; the job lifts it when it ends). Nothing happens if
+ * they're already restricted.
+ */
+export const pauseSellerForCancel = async (
+  sellerId: string,
+  by: { requestedBy: string | null; approvedBy: string | null },
+  reason: 'misleading' | 'other',
+  note: string
+): Promise<{ paused: boolean }> => {
+  const u = await loadTarget(sellerId).catch(() => null);
+  if (!u || u.role !== 'seller') return { paused: false };
+  if (await openRestriction(sellerId)) return { paused: false };
+  const r = await prisma.accountRestriction.create({
+    data: {
+      userId: sellerId,
+      kind: 'pause_listings',
+      reason,
+      note: note.slice(0, 500),
+      until: new Date(Date.now() + CANCEL_STRIKE_DAYS * DAY),
+      status: 'active',
+      requestedBy: by.requestedBy,
+      approverId: by.approvedBy,
+      appliedAt: new Date(),
+      meta: { duration: `${CANCEL_STRIKE_DAYS}d`, from: 'auction_cancel' } as Prisma.InputJsonValue,
+    },
+  });
+  await applyRestriction(r);
+  await audit(by.approvedBy ?? by.requestedBy, 'seller_pause', sellerId, { reason, duration: `${CANCEL_STRIKE_DAYS}d`, note, from: 'auction_cancel' });
+  email(u.email, await buildEmail(u, 'pause_listings', reason, '7d'));
+  return { paused: true };
 };
 
 export const pauseSellerListings = async (adminId: string, id: string, body: { reason?: unknown; duration?: unknown; note?: unknown }) => {

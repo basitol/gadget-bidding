@@ -1,0 +1,28 @@
+# Keeps the free Render backend awake (owner's choice, 2026-12-02: free hosting, kept awake).
+# Render's free web service sleeps after 15 minutes without a request; asleep, the job runner stops
+# (auctions end late, payment deadlines slip). One request every 5 minutes keeps it up. Render's 750
+# free hours a month cover one service all month. GitHub may delay scheduled runs a few minutes, hence
+# 5 and not 14. Scheduled workflows only run on the default branch (main).
+name: Keep API awake
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Ping the API health check
+        run: |
+          # Up to ~2 minutes: a sleeping free instance takes a while to wake.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 --retry 2 --retry-delay 5 \
+            https://api.gadgetsbidding.com/api/v1/health || true)
+          echo "health: $code"
+          if [ "$code" != "200" ]; then
+            echo "::warning::API health check answered $code"
+          fi

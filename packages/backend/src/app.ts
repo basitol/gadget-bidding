@@ -13,6 +13,9 @@ import {
   globalRateLimiter,
   pollingRateLimiter,
 } from './api/middlewares/security.middleware';
+import { compressResponses } from './api/middlewares/compression.middleware';
+import { rememberDevice } from './api/middlewares/device.middleware';
+import { cookieOriginAllowed, originOf } from './api/middlewares/authCookies';
 
 // Import routes
 import authRoutes from './api/routes/auth.routes';
@@ -117,11 +120,15 @@ app.use(
   })
 );
 
-// CORS
+// CORS. Credentials (the admin dashboard's session cookies) only for the dashboard itself:
+// FRONTEND_URL when deployed, localhost otherwise. Other listed origins get plain CORS.
+const allowedOrigins = new Set(config.corsOrigins.map(originOf).filter(Boolean));
 app.use(
-  cors({
-    origin: config.isDeployed ? config.corsOrigins : true,
-    credentials: config.isDeployed,
+  cors((req, callback) => {
+    const origin = req.header('Origin');
+    if (!origin) return callback(null, { origin: false });
+    const allowed = !config.isDeployed || allowedOrigins.has(origin);
+    callback(null, { origin: allowed, credentials: allowed && cookieOriginAllowed(origin) });
   })
 );
 
@@ -132,6 +139,9 @@ app.use(
   webhookRoutes
 );
 
+// gzip / Brotli for whole API answers (after the webhooks above, which stay untouched).
+app.use(compressResponses);
+
 // JSON body parser for all other routes
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
@@ -139,6 +149,9 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // Global rate limit
 app.use(pollingRateLimiter);
 app.use(globalRateLimiter);
+
+// Which phone each signed-in account uses (X-Device-Id), for the fraud checks.
+app.use(rememberDevice);
 
 // Logging (never log Authorization headers)
 if (config.nodeEnv === 'development') {

@@ -7,7 +7,7 @@ import { redOutline, secondary } from '@/components/SellerApplicationPanel';
 import { Button } from '@/components/ui/button';
 import { friendlyTime } from '@/lib/format';
 import { listingAdditionsApi, type AdditionDecision, type ListingAddition } from '@/lib/listingAdditionsApi';
-import { mediaUrl } from '@/lib/media';
+import { mediaUrl, thumbUrl } from '@/lib/media';
 
 /**
  * Added to live listings: photos and notes for bidders that sellers sent after the listing went live.
@@ -78,7 +78,7 @@ export function ListingAdditionsCard() {
           <li key={item.gadget_id} className="flex flex-col gap-4 px-6 py-5">
             <div className="flex flex-wrap items-start gap-3">
               {item.image ? (
-                <img src={mediaUrl(item.image)} alt="" className="size-12 rounded-[12px] bg-fill object-cover" />
+                <img src={thumbUrl(item.image, 48)} alt="" className="size-12 rounded-[12px] bg-fill object-cover" />
               ) : (
                 <span className="size-12 rounded-[12px] bg-fill" />
               )}
@@ -110,7 +110,7 @@ export function ListingAdditionsCard() {
                         className="focus-visible:outline-2 focus-visible:outline-blue-brand"
                       >
                         <img
-                          src={mediaUrl(url)}
+                          src={thumbUrl(url, 168)}
                           alt="New photo from the seller"
                           className="h-[126px] w-[168px] rounded-[12px] bg-fill object-cover"
                         />

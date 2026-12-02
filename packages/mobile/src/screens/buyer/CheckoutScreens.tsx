@@ -20,7 +20,7 @@ import { meService, SavedCard } from '../../services/me.service';
 import { dropoffByLabel } from '../../services/order.service';
 import { useToastStore } from '../../store/toastStore';
 import { UserAddress } from '../../types';
-import { formatCurrency, mediaUrl } from '../../utils';
+import { formatCurrency, thumbUrl } from '../../utils';
 
 /* ---------------- Shared ---------------- */
 
@@ -74,7 +74,7 @@ const ProductMini: React.FC<{ order: any }> = ({ order }) => (
   <GlassCard style={styles.mini}>
     <View style={styles.miniImage}>
       {order?.gadget?.images?.[0] ? (
-        <Image source={{ uri: mediaUrl(order.gadget.images[0]) }} style={styles.miniImg} resizeMode="contain" />
+        <Image source={{ uri: thumbUrl(order.gadget.images[0], 52) }} style={styles.miniImg} resizeMode="contain" />
       ) : null}
     </View>
     <View style={styles.flex}>
@@ -168,17 +168,17 @@ export const YouWonScreen: React.FC<{ navigation: any; route: any }> = ({ naviga
 
   return (
     <GlassScreen>
-      <GlassHeader title="You won" onBack={() => navigation.goBack()} />
+      <GlassHeader title={order.bought_now ? 'Bought' : 'You won'} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.hero}>
           <View style={styles.heroIcon}>
             <Image source={require('../../../assets/icons/gavel.png')} style={styles.heroImg} />
           </View>
           <Text style={styles.heroTitle} accessibilityRole="header">
-            You won the {shortTitle(order)}!
+            {order.bought_now ? `The ${shortTitle(order)} is yours!` : `You won the ${shortTitle(order)}!`}
           </Text>
           <Text style={styles.heroSub}>
-            Your winning bid was {formatCurrency(itemAmount(order))}.{' '}
+            {order.bought_now ? 'You bought it for' : 'Your winning bid was'} {formatCurrency(itemAmount(order))}.{' '}
             {expired ? 'The time to pay has passed.' : `Pay within ${BID_PAYMENT_DEADLINE_HOURS} hours to secure it.`}
           </Text>
         </View>
@@ -267,12 +267,13 @@ export const CheckoutScreen: React.FC<{ navigation: any; route: any }> = ({ navi
           />
         </View>
         <GlassCard style={styles.summary}>
-          <SumRow k="Winning bid" v={formatCurrency(bid)} />
+          <SumRow k={order.bought_now ? 'Buy-now price' : 'Winning bid'} v={formatCurrency(bid)} />
           <SumRow k="Delivery" v={deliveryCost ? formatCurrency(deliveryCost) : 'Free'} />
           <SumRow k="Total" v={formatCurrency(bid + deliveryCost)} strong last />
         </GlassCard>
         <Text style={styles.footnote}>
-          Pay within <Text style={styles.footStrong}>{leftLabel(deadline(order) - now)}</Text> or it goes to the next bidder.
+          Pay within <Text style={styles.footStrong}>{leftLabel(deadline(order) - now)}</Text>{' '}
+          {order.bought_now ? 'or it goes back to the seller.' : 'or it goes to the next bidder.'}
         </Text>
       </ScrollView>
       <FooterBar>

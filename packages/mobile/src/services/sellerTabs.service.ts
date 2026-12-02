@@ -49,6 +49,8 @@ export interface SellerListing {
   // unsold
   ended_at?: string;
   ended_by_seller?: boolean;
+  /** "Ended by you", "Ended by Ngozi"; null when nobody at the store ended it (missing on older servers). */
+  ended_by_label?: string | null;
 }
 
 export type OrderTab = 'todo' | 'progress' | 'done';

@@ -1,7 +1,14 @@
 import type { AdminArea, AccessLevel, AdminPermissions, RoleTint } from '@gadget-bidding/shared';
 import { disconnectAdminSocket } from '@/lib/socket';
-
-const API_BASE = import.meta.env.VITE_API_URL || '/api/v1';
+import {
+  API_BASE,
+  clearCsrfToken,
+  forgetLegacyTokens,
+  refreshSession,
+  reloadCsrfToken,
+  sessionHeaders,
+  setCsrfToken,
+} from '@/lib/session';
 
 export type AdminUser = {
   id: string;
@@ -125,31 +132,6 @@ export type AdminSellerProfile = {
   }>;
 };
 
-function getToken() {
-  return localStorage.getItem('gb_admin_token');
-}
-
-function getRefreshToken() {
-  return localStorage.getItem('gb_admin_refresh_token');
-}
-
-function decodeJwtPayload(token: string): { exp?: number } | null {
-  try {
-    const [, payload] = token.split('.');
-    if (!payload) return null;
-    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
-    return JSON.parse(window.atob(normalized));
-  } catch {
-    return null;
-  }
-}
-
-function tokenExpiresSoon(token: string, bufferSeconds = 90) {
-  const payload = decodeJwtPayload(token);
-  if (!payload?.exp) return false;
-  return payload.exp * 1000 - Date.now() <= bufferSeconds * 1000;
-}
-
 function isAuthPath(path: string) {
   return (
     path.startsWith('/auth/login') ||
@@ -233,28 +215,41 @@ function redirectToLogin() {
   window.location.replace('/login');
 }
 
-export function setSession(
-  token: string,
-  user: AdminUser,
-  refreshToken?: string
-) {
+/**
+ * Signed in: the API has set the session cookies (the page never sees the tokens). Kept here: who it
+ * is, for the shell, and the CSRF token for changes.
+ */
+export function setSession(user: AdminUser, csrfToken?: string) {
   const previous = getStoredUser();
   if (previous && previous.id !== user.id) localStorage.removeItem('gb_admin_me');
-  localStorage.setItem('gb_admin_token', token);
+  forgetLegacyTokens();
   localStorage.setItem('gb_admin_user', JSON.stringify(user));
-  if (refreshToken) {
-    localStorage.setItem('gb_admin_refresh_token', refreshToken);
-  } else {
-    localStorage.removeItem('gb_admin_refresh_token');
-  }
+  setCsrfToken(csrfToken);
 }
 
+/** Forget the session on this page (the cookies go with logOut, or die on their own). */
 export function clearSession() {
   localStorage.removeItem('gb_admin_me');
-  localStorage.removeItem('gb_admin_token');
-  localStorage.removeItem('gb_admin_refresh_token');
   localStorage.removeItem('gb_admin_user');
+  forgetLegacyTokens();
+  clearCsrfToken();
   disconnectAdminSocket();
+}
+
+/** Log out: the API ends this session and clears its cookies; then the page forgets it. */
+export async function logOut() {
+  try {
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...sessionHeaders('POST') },
+      body: '{}',
+    });
+  } catch {
+    // Offline: the cookies expire on their own; the session can be ended from another device.
+  } finally {
+    clearSession();
+  }
 }
 
 export async function getApiHealth() {
@@ -287,68 +282,17 @@ export function getStoredUser(): AdminUser | null {
   }
 }
 
-let refreshPromise: Promise<string | null> | null = null;
-
-async function refreshAdminToken(): Promise<string | null> {
-  if (refreshPromise) return refreshPromise;
-
-  refreshPromise = (async () => {
-    const refreshToken = getRefreshToken();
-    if (!refreshToken) return null;
-
-    const res = await fetch(`${API_BASE}/auth/refresh-token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    });
-    const json = await res.json().catch(() => ({}));
-
-    if (!res.ok) return null;
-
-    const nextToken = json.data?.access_token;
-    const nextRefreshToken = json.data?.refresh_token;
-    if (!nextToken || typeof nextToken !== 'string') return null;
-
-    localStorage.setItem('gb_admin_token', nextToken);
-    if (nextRefreshToken && typeof nextRefreshToken === 'string') {
-      localStorage.setItem('gb_admin_refresh_token', nextRefreshToken);
-    }
-    return nextToken;
-  })().finally(() => {
-    refreshPromise = null;
-  });
-
-  return refreshPromise;
-}
-
-async function getUsableToken(path: string) {
-  if (isAuthPath(path)) return null;
-
-  const token = getToken();
-  if (!token) return null;
-
-  if (tokenExpiresSoon(token)) {
-    const refreshed = await refreshAdminToken();
-    return refreshed || token;
-  }
-
-  return token;
-}
-
-async function fetchJson<T>(
-  path: string,
-  options: RequestInit,
-  token?: string | null
-): Promise<{ res: Response; json: T | any }> {
+async function fetchJson<T>(path: string, options: RequestInit): Promise<{ res: Response; json: T | any }> {
+  // The session is in httpOnly cookies; changes carry the CSRF token (lib/session.ts).
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...sessionHeaders(options.method),
     ...(options.headers as Record<string, string>),
   };
-  if (token) headers.Authorization = `Bearer ${token}`;
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+    res = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: 'include' });
   } catch {
     markUnreachable();
     throw new ApiError(UNREACHABLE, 0, 'NETWORK');
@@ -364,16 +308,18 @@ async function fetchJson<T>(
 }
 
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  let { res, json } = await fetchJson<T>(
-    path,
-    options,
-    await getUsableToken(path)
-  );
+  let { res, json } = await fetchJson<T>(path, options);
 
+  // The 15-minute access cookie ran out: a new one from the refresh cookie, then once more.
   if (res.status === 401 && !isAuthPath(path)) {
-    const nextToken = await refreshAdminToken();
-    if (nextToken) {
-      ({ res, json } = await fetchJson<T>(path, options, nextToken));
+    if (await refreshSession()) {
+      ({ res, json } = await fetchJson<T>(path, options));
+    }
+  }
+  // The CSRF token was lost (cleared storage) or is from another sign-in: fetch it, then once more.
+  if (res.status === 403 && json?.code === 'CSRF_FAILED' && !isAuthPath(path)) {
+    if (await reloadCsrfToken()) {
+      ({ res, json } = await fetchJson<T>(path, options));
     }
   }
 
@@ -413,15 +359,12 @@ type SignInResult =
       phone_hint?: string;
     };
 
-function finishSignIn(data: {
-  user: AdminUser;
-  access_token: string;
-  refresh_token?: string;
-}): SignInResult {
+/** The API set the session cookies; the body has who it is and the CSRF token (never the tokens). */
+function finishSignIn(data: { user: AdminUser; csrf_token?: string }): SignInResult {
   if (data.user.role !== 'admin') {
     throw new Error("This account isn't on the Gadgets Bidding team. Use your work email.");
   }
-  setSession(data.access_token, data.user, data.refresh_token);
+  setSession(data.user, data.csrf_token);
   return { done: true, user: data.user };
 }
 
@@ -485,6 +428,31 @@ export type QueueCounts = {
   unread_notifications: number;
   /** Listings buyers reported that nobody has looked at yet. */
   listing_reports: number;
+  /** Past their review target (Fees & rules › Team review targets), per queue. */
+  overdue?: { kyb: number; listing_review: number; inspection_hub: number; disputes: number };
+  /** Those targets, in hours. */
+  targets?: Record<ReviewQueue, number>;
+};
+
+export type ReviewQueue = 'kyb' | 'listing' | 'hub' | 'dispute';
+export type ReviewTone = 'danger' | 'warn' | 'ok' | 'neutral';
+
+/** One waiting item against its review target (the server works this out). */
+export type ReviewTiming = { due_at: string | null; overdue: boolean; due_soon: boolean };
+
+/** A review queue against its target: Seller checks 24 h, listings 24 h, hub check 8 h, cases 48 h. */
+export type ReviewQueueSummary = {
+  queue: ReviewQueue;
+  label: string;
+  target_hours: number;
+  /** "24 hours after the application is sent" */
+  target_text: string;
+  route: string;
+  waiting: number;
+  overdue: number;
+  due_soon: number;
+  oldest_due_at: string | null;
+  state: { label: string; tone: ReviewTone };
 };
 
 export type ListingReport = {
@@ -720,9 +688,9 @@ export const sellerApplicationsApi = {
     const sp = new URLSearchParams({ status: params.status });
     if (params.search?.trim()) sp.set('search', params.search.trim());
     if (params.page && params.page > 1) sp.set('page', String(params.page));
-    return request<PageResult<SellerApplicationRow> & { counts: SellerApplicationCounts }>(
-      `/admin/seller-applications?${sp}`
-    );
+    return request<
+      PageResult<SellerApplicationRow> & { counts: SellerApplicationCounts; review_target?: ReviewQueueSummary }
+    >(`/admin/seller-applications?${sp}`);
   },
   get: (id: string) => request<ApplicationResult>(`/admin/seller-applications/${id}`),
   numberCheck: (id: string, result: 'matched' | 'not_matched') =>
@@ -849,7 +817,9 @@ export type Overview = {
   };
   queues: QueueCounts;
   series: { date: string; gmv: number; bids: number; users: number }[];
-  attention: { total: number; items: AttentionItem[] };
+  attention: { total: number; items: AttentionItem[]; targets?: Record<ReviewQueue, number> };
+  /** Seller checks, listings, hub check and cases against their targets (older servers: missing). */
+  review_targets?: ReviewQueueSummary[];
 };
 
 export type RuleRow = { key: string; label: string; value: string; note?: string };
@@ -1104,6 +1074,8 @@ export type SellerDetail = {
   kyb_status: string;
   application_id: string | null;
   restriction: RestrictionView | null;
+  /** 2-step sign-in is on (for "Reset 2-step", Super admin only). Missing from an older API. */
+  two_step_enabled?: boolean;
   stats: {
     sales: number;
     sold_value: number;
@@ -1189,6 +1161,15 @@ export const peopleApi = {
   buyerBids: (id: string, page = 1) => request<PageResult<BuyerLiveBid>>(`/admin/people/buyers/${id}/bids?page=${page}`),
   buyerDisputes: (id: string, page = 1) => request<PageResult<PersonDispute>>(`/admin/people/buyers/${id}/disputes?page=${page}`),
   seller: (id: string) => request<{ data: SellerDetail }>(`/admin/people/sellers/${id}`),
+  /**
+   * Super admin only, after "Confirm it's you": 2-step off, signed out everywhere, emailed, payouts
+   * paused 72 hours.
+   */
+  resetSellerTwoStep: (id: string, reauthToken: string) =>
+    request<{ data: { two_step_enabled: false; signed_out: number; payouts_paused_until: string; payouts_resume_at: string } }>(
+      `/admin/people/sellers/${id}/reset-two-step`,
+      { method: 'POST', body: JSON.stringify({ reauth_token: reauthToken }) }
+    ),
   liftListingPause: (id: string) =>
     request<{ data: { cleared_at: string; failed_cleared: number }; message?: string }>(
       `/admin/people/sellers/${id}/lift-listing-pause`,
@@ -1229,7 +1210,8 @@ export const adminApi = {
   search: (q: string) => request<{ data: AdminSearchResult }>(`/admin/search?q=${encodeURIComponent(q)}`),
   overview: () => request<{ data: Overview }>('/admin/overview'),
   queues: () => request<{ data: QueueCounts }>('/admin/queues'),
-  tasks: () => request<{ data: { total: number; items: AttentionItem[] } }>('/admin/tasks'),
+  tasks: () =>
+    request<{ data: { total: number; items: AttentionItem[]; targets?: Record<ReviewQueue, number> } }>('/admin/tasks'),
   rules: () =>
     request<{ data: { fees: RuleRow[]; rules: RuleRow[]; review_targets: RuleRow[] } }>('/admin/rules'),
   launchChecklist: () =>
@@ -1265,10 +1247,11 @@ export const adminApi = {
   auctions: (params: Record<string, any> = {}) =>
     request<PageResult<any>>(`/admin/auctions${qs(params)}`),
 
-  cancelAuction: (id: string, force = false) =>
+  /** Prefer liveAuctionsApi.cancel (reason, approval). A reason is required. */
+  cancelAuction: (id: string, body: { reason: string; note?: string; seller_fault?: boolean }) =>
     request(`/admin/auctions/${id}/cancel`, {
       method: 'POST',
-      body: JSON.stringify({ force }),
+      body: JSON.stringify(body),
     }),
 
   orders: (params: Record<string, any> = {}) =>
@@ -1685,11 +1668,12 @@ export const reauthApi = {
 export const inviteApi = {
   read: (token: string) => request<{ data: InviteDetails }>(`/auth/team-invite/${encodeURIComponent(token)}`),
   accept: async (token: string, body: { full_name: string; phone_number: string; password: string }) => {
-    const res = await request<{ data: { access_token: string; refresh_token: string; user: AdminUser } }>(
+    // Signed in as the new member: the API sets the session cookies, like a sign-in.
+    const res = await request<{ data: { user: AdminUser; csrf_token?: string } }>(
       `/auth/team-invite/${encodeURIComponent(token)}/accept`,
       { method: 'POST', ...json(body) }
     );
-    setSession(res.data.access_token, res.data.user, res.data.refresh_token);
+    setSession(res.data.user, res.data.csrf_token);
     return res.data.user;
   },
 };

@@ -11,6 +11,10 @@ import * as auctionService from '../auction/auction.service';
 import * as supportService from '../support/support.service';
 import type { JwtPayload } from '../../utils/jwt';
 import { attachRedisAdapter } from './socketAdapter';
+import { DEVICE_ID_HEADER, deviceHashFromHeader } from '../risk/accountLinks';
+import { normalizeUserRole } from '@gadget-bidding/shared';
+import { SessionUser, loadSessionUser } from '../auth/sessionUser';
+import { ACCESS_COOKIE, cookieOriginAllowed, parseCookies } from '../../api/middlewares/authCookies';
 
 let io: Server;
 const ADMINS_ROOM = 'admins';
@@ -24,6 +28,12 @@ const UUID_RE =
  * instance (ROADMAP #14).
  */
 export const userRoom = (userId: string) => `user:${userId}`;
+
+/**
+ * A store's staff sit in its room (the owner's sockets are in their own user room), so the store's
+ * sales, orders, hub and listing alerts reach them live too (notification.service alertStoreStaff).
+ */
+export const storeRoom = (sellerId: string) => `store:${sellerId}`;
 
 /**
  * Initialize Socket.io server
@@ -47,9 +57,19 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
   // Authentication middleware
   io.use(async (socket, next) => {
     try {
-      const token = socket.handshake.auth.token || socket.handshake.query.token;
-
+      // The app sends its token; the admin dashboard's is in its httpOnly cookie (same site), taken
+      // only from the dashboard's own origin.
+      let token = socket.handshake.auth.token || socket.handshake.query.token;
+      let viaCookie = false;
       if (!token) {
+        const cookie = parseCookies(socket.handshake.headers.cookie)[ACCESS_COOKIE];
+        if (cookie && cookieOriginAllowed(socket.handshake.headers.origin)) {
+          token = cookie;
+          viaCookie = true;
+        }
+      }
+
+      if (!token || typeof token !== 'string') {
         return next(new Error('Authentication required'));
       }
 
@@ -62,13 +82,17 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       } catch (error) {
         return next(new Error(error instanceof jwt.TokenExpiredError ? 'Token expired' : 'Invalid token'));
       }
-      // Same rule as the HTTP authenticate(): a suspended or deleted account can't connect.
-      let user: { isActive: boolean | null } | null;
+      // Same rules as the HTTP authenticate(): a suspended or deleted account can't connect, the role
+      // comes from the database (not the token), and a signed-out session can't connect.
+      let user: SessionUser | null;
+      let staffOf: { sellerId: string } | null = null;
       try {
-        user = await prisma.user.findUnique({
-          where: { id: decoded.user_id },
-          select: { isActive: true },
-        });
+        user = await loadSessionUser(decoded.user_id, decoded.sid);
+        if (user && normalizeUserRole(user.role) === 'staff') {
+          staffOf = (
+            await prisma.user.findUnique({ where: { id: user.id }, select: { staffOf: { select: { sellerId: true } } } })
+          )?.staffOf ?? null;
+        }
       } catch (error) {
         logger.error('Socket auth lookup failed:', error);
         return next(new Error('Server busy'));
@@ -76,10 +100,20 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       if (!user || user.isActive === false) {
         return next(new Error('Account suspended'));
       }
-      socket.data.user = decoded;
+      const role = normalizeUserRole(user.role);
+      if (decoded.sid && !user.session?.live) return next(new Error('Invalid token'));
+      if (viaCookie && (role !== 'admin' || !decoded.sid)) return next(new Error('Invalid token'));
+      // Store staff taken off the team can't connect (the app's next API call explains why).
+      if (role === 'staff' && !staffOf) return next(new Error('Account suspended'));
+      socket.data.user = { ...decoded, role };
+      socket.data.storeId = role === 'staff' ? staffOf?.sellerId : undefined;
       // Optional, like the X-App-Version header: only clients that send it can be gated by it.
       const version = socket.handshake.auth.appVersion ?? socket.handshake.headers[APP_VERSION_HEADER];
       socket.data.appVersion = typeof version === 'string' ? version : undefined;
+      // The phone, like X-Device-Id on REST: bids from the seller's own phone are refused.
+      socket.data.deviceHash = deviceHashFromHeader(
+        socket.handshake.auth.deviceId ?? socket.handshake.headers[DEVICE_ID_HEADER]
+      );
       next();
     } catch (error) {
       logger.error('Socket authentication error:', error);
@@ -95,6 +129,11 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       // emitToUser reaches every socket in this room, on whichever instance it's connected.
       socket.join(userRoom(userId));
       logger.info(`User connected: ${userId} (socket: ${socket.id})`);
+    }
+
+    // Store staff: their store's alerts, live.
+    if (socket.data.storeId) {
+      socket.join(storeRoom(socket.data.storeId));
     }
 
     // Admins share a room for back-office signals (e.g. 'order:updated' from orderUpdates.ts).
@@ -177,13 +216,11 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
           // Same minimum-version gate as POST /bids (maintenance is re-checked inside placeBid).
           await checkAppVersion(socket.data.appVersion);
 
-          const { bid, previousHighBidderId } = await biddingService.placeBid(
+          const { bid, previousHighBidderId, auction } = await biddingService.placeBid(
             userId,
-            { auction_id: data.auctionId, amount: data.amount }
+            { auction_id: data.auctionId, amount: data.amount },
+            { deviceHash: socket.data.deviceHash }
           );
-
-          // Get updated auction
-          const auction = await auctionService.getAuctionById(data.auctionId);
 
           // Emit bid placed to all users in the auction room
           io.to(`auction:${data.auctionId}`).emit('bid:placed', {
@@ -194,8 +231,9 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             },
             amount: data.amount,
             timestamp: new Date(),
-            totalBids: auction?.total_bids || 0,
-            currentPrice: auction?.current_price || data.amount,
+            totalBids: auction.total_bids,
+            currentPrice: auction.current_price,
+            endTime: auction.end_time,
           });
 
           // Notify previous high bidder they've been outbid
@@ -262,6 +300,21 @@ export const getIO = (): Server => {
 export const emitToUser = (userId: string, event: string, data: any): void => {
   if (!io) return;
   io.to(userRoom(userId)).emit(event, data);
+};
+
+/** Emit to the store's staff (every instance). The owner is reached through their own user room. */
+export const emitToStore = (sellerId: string, event: string, data: any): void => {
+  if (!io) return;
+  io.to(storeRoom(sellerId)).emit(event, data);
+};
+
+/**
+ * Close every socket a user has open, on every instance (e.g. store staff just taken off the team,
+ * so they stop getting the store's alerts at once).
+ */
+export const disconnectUser = (userId: string): void => {
+  if (!io) return;
+  io.in(userRoom(userId)).disconnectSockets(true);
 };
 
 /**

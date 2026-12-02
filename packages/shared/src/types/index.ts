@@ -392,6 +392,8 @@ export interface OrderWithDetails extends Order {
   gadget: Gadget;
   buyer: Pick<User, 'id' | 'full_name' | 'phone_number'>;
   seller: Pick<User, 'id' | 'full_name' | 'phone_number'>;
+  /** The buyer won it with buy-now (unpaid goes back to the seller, never to a next bidder). */
+  bought_now?: boolean;
 }
 
 // ============================================================================

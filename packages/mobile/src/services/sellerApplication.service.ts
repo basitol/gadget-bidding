@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import api, { getErrorMessage } from './api';
+import { prepareUploadPhoto } from '../utils/images';
 import { API_BASE_URL, STORAGE_KEYS } from '../constants';
 import type { User } from '../types';
 
@@ -140,11 +141,14 @@ export const pickDocumentPhoto = async (): Promise<PickedFile | null> => {
     preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
   });
   if (res.canceled || !res.assets?.length) return null;
-  const a = res.assets[0];
-  if (tooBig(a.fileSize)) throw new Error(`That photo is over ${DOCUMENT_MAX_MB} MB. Try a smaller one.`);
-  const mimeType = a.mimeType || 'image/jpeg';
-  const ext = mimeType === 'image/png' ? 'png' : mimeType.includes('heic') ? 'heic' : 'jpg';
-  return { uri: a.uri, name: a.fileName || `photo-${Date.now()}.${ext}`, mimeType, size: a.fileSize };
+  return documentPhoto(res.assets[0]);
+};
+
+/** Resized to 2,000 px wide and JPEG before upload, like every photo (utils/images): still sharp enough to read. */
+const documentPhoto = async (a: ImagePicker.ImagePickerAsset): Promise<PickedFile> => {
+  const { uri } = await prepareUploadPhoto({ uri: a.uri, width: a.width });
+  const base = (a.fileName || `photo-${Date.now()}`).replace(/\.[^.]+$/, '');
+  return { uri, name: `${base}.jpg`, mimeType: 'image/jpeg', size: null };
 };
 
 /** Take a photo of the document now (asks for the camera the first time). */
@@ -153,9 +157,7 @@ export const takeDocumentPhoto = async (): Promise<PickedFile | null> => {
   if (!perm.granted) throw new Error('Allow camera access in Settings to take a photo, or choose one instead.');
   const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 });
   if (res.canceled || !res.assets?.length) return null;
-  const a = res.assets[0];
-  if (tooBig(a.fileSize)) throw new Error(`That photo is over ${DOCUMENT_MAX_MB} MB. Try again.`);
-  return { uri: a.uri, name: a.fileName || `photo-${Date.now()}.jpg`, mimeType: a.mimeType || 'image/jpeg', size: a.fileSize };
+  return documentPhoto(res.assets[0]);
 };
 
 /** A PDF from Files. */

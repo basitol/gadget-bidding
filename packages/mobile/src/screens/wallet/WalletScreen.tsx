@@ -1,65 +1,110 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
+  TextInput,
+  Pressable,
   ScrollView,
   RefreshControl,
-  TouchableOpacity,
-  TouchableWithoutFeedback,
   Modal,
-  TextInput,
-  Alert,
-  FlatList,
-  Linking,
-  AppState,
+  StyleSheet,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
+  AppState,
+  Linking,
+  StyleProp,
+  ViewStyle,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import { colors, fonts, spacing, borderRadius } from '../../constants';
 import { Ionicons } from '@expo/vector-icons';
-import { WebView, WebViewNavigation } from 'react-native-webview';
-import { WalletCard, Button, EmptyState, LoadingScreen, BottomSheet } from '../../components';
+import { WebView } from 'react-native-webview';
+import {
+  G,
+  GlassScreen,
+  GlassHeader,
+  GlassCard,
+  SectionLabel,
+  PrimaryButton,
+  SecondaryButton,
+  TextButton,
+} from '../../components/glass';
+import { SkeletonGroup, Bone } from '../../components/glass/Skeleton';
+import { BottomSheet } from '../../components/motion';
+import { fonts } from '../../constants';
 import { useIsTabRoot } from '../../hooks';
 import { useAuthStore, useWalletStore } from '../../store';
-import { walletService, payoutService, PayoutError } from '../../services';
+import { walletService, payoutService, PayoutError, withdrawalService } from '../../services';
 import type { PayoutAccountState } from '../../services';
-import {
-  formatCurrency,
-  formatDateTime,
-  formatRelativeTime,
-  getTransactionTypeLabel,
-  getTransactionStatusLabel,
-} from '../../utils';
-import { WalletTransaction } from '../../types';
+import { formatCurrency, getTransactionTypeLabel, getTransactionStatusLabel } from '../../utils';
+import type { WalletTransaction } from '../../types';
 import { useToastStore } from '../../store/toastStore';
+import { TINT } from '../sell/onboarding/kit';
+
+/**
+ * Wallet (route 'Wallet', buyer and seller stacks): what's available, add money with Paystack,
+ * withdraw to the bank, and every wallet movement.
+ *  - Available = balance − held (₦1,000 per auction bid on, back when it ends).
+ *  - Add money: Paystack in a web view; we verify the reference when Paystack redirects to
+ *    /wallet/verify, on focus and when the app comes back (Paystack can take a few seconds).
+ *  - Withdraw (POST /wallet/withdraw, same call for both): buyers to a bank account in their own
+ *    name (WithdrawalAccount) with 2-step on; sellers to their payout account with 2-step on.
+ * Fund and withdraw go through postOnce (Idempotency-Key) in their services.
+ */
+
+const FUND_MIN = 100;
+const WITHDRAW_MIN = 1000;
+const QUICK_AMOUNTS = [1000, 5000, 10000, 20000, 50000];
+/** Money coming into the wallet (or back to available); everything else goes out. */
+const MONEY_IN = ['deposit', 'sale', 'sale_credit', 'bid_release', 'refund'];
+
+const TX_ICON: Record<string, keyof typeof Ionicons.glyphMap> = {
+  deposit: 'add-circle-outline',
+  withdrawal: 'arrow-up-circle-outline',
+  bid_hold: 'lock-closed-outline',
+  bid_release: 'lock-open-outline',
+  bid_charge: 'trophy-outline',
+  purchase: 'bag-handle-outline',
+  sale: 'storefront-outline',
+  sale_credit: 'storefront-outline',
+  refund: 'return-up-back-outline',
+  fee: 'receipt-outline',
+};
+
+const toast = (msg: string, type: 'success' | 'error' | 'info' = 'success') =>
+  useToastStore.getState().show(msg, type);
+const errText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
+const digitsOnly = (t: string) => t.replace(/\D/g, '').slice(0, 9);
+
+const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+const clock = (d: Date) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+const fullDay = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+/** "Today · 6:00 pm" / "Yesterday · 6:00 pm" / "Nov 24, 2026 · 6:00 pm" (design guide › Dates). */
+const when = (iso?: string | null) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const now = new Date();
+  if (sameDay(d, now)) return `Today · ${clock(d)}`;
+  if (sameDay(d, new Date(now.getTime() - 86_400_000))) return `Yesterday · ${clock(d)}`;
+  return `${fullDay(d)} · ${clock(d)}`;
+};
+
+/** Status chips for anything not finished: tint + dark text. */
+const TX_STATUS: Record<string, { bg: string; text: string }> = {
+  pending: { bg: TINT.blue.bg, text: TINT.blue.text },
+  failed: { bg: TINT.red.bg, text: TINT.red.text },
+};
 
 export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
-  const navigation = useNavigation();
+  const navigation = useNavigation<any>();
   const isTabRoot = useIsTabRoot();
-  const [showFundModal, setShowFundModal] = useState(false);
-  const [showWithdrawModal, setShowWithdrawModal] = useState(false);
-  const [fundAmount, setFundAmount] = useState('');
-  const [withdrawAmount, setWithdrawAmount] = useState('');
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
-  const [paymentReference, setPaymentReference] = useState<string | null>(null);
-  const [showPaymentWebView, setShowPaymentWebView] = useState(false);
-  const [isPaymentLoading, setIsPaymentLoading] = useState(false);
-  const [pendingDeposit, setPendingDeposit] = useState<string | null>(null);
-  const isVerifyingRef = useRef(false);
-  const pendingDepositRef = useRef<string | null>(null);
-  const verifyRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const webViewRef = useRef<WebView>(null);
 
   const {
     wallet,
     transactions,
     isLoading,
     isRefreshing,
+    error: walletError,
     pagination,
     fetchWallet,
     fetchTransactions,
@@ -69,40 +114,78 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
   const userEmail = useAuthStore(state => state.user?.email);
   // Sellers are paid to their saved payout account, once they have one and 2-step sign-in is on.
   const isSeller = useAuthStore(state => state.user?.role === 'seller');
+  // Buyers: to their bank account in their own name, with 2-step sign-in on (same withdraw call).
+  const isBuyer = useAuthStore(state => state.user?.role === 'bidder');
+  const paysOut = isSeller || isBuyer;
+
+  const balance = wallet?.balance || 0;
+  const held = wallet?.held_balance || 0;
+  const available = balance - held;
+
+  const [loaded, setLoaded] = useState(false);
+
+  /* ---------------- Add money ---------------- */
+  const [fundOpen, setFundOpen] = useState(false);
+  const [fundAmount, setFundAmount] = useState('');
+  const [fundError, setFundError] = useState<string | null>(null);
+  const [funding, setFunding] = useState(false);
+  const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
+  const [showPaymentWebView, setShowPaymentWebView] = useState(false);
+  const [isPaymentLoading, setIsPaymentLoading] = useState(false);
+  const isVerifyingRef = useRef(false);
+  const pendingDepositRef = useRef<string | null>(null);
+  const verifyRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Paystack is ready: show it once the Add money sheet has gone (iOS shows one modal at a time). */
+  const checkoutReadyRef = useRef(false);
+
+  /* ---------------- Withdraw ---------------- */
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const [payout, setPayout] = useState<PayoutAccountState | null>(null);
   const [payoutLoadError, setPayoutLoadError] = useState<string | null>(null);
+  const [buyerWithdraw, setBuyerWithdraw] = useState<{ open: boolean; min: number; pausedUntil: string | null } | null>(
+    null
+  );
+  const accountRoute = isSeller ? 'PayoutAccount' : 'WithdrawalAccount';
+  const twoStepRoute = isSeller ? 'TwoStepSetup' : 'Security';
+  const withdrawMin = isBuyer ? (buyerWithdraw?.min ?? WITHDRAW_MIN) : WITHDRAW_MIN;
 
   const loadPayout = useCallback(async () => {
     setPayoutLoadError(null);
     try {
-      setPayout(await payoutService.get());
+      if (isSeller) {
+        setPayout(await payoutService.get());
+      } else {
+        const w = await withdrawalService.get();
+        setPayout({ account: w.account, business_name: null, two_step_enabled: w.two_step_enabled });
+        setBuyerWithdraw({ open: w.open, min: w.min_amount, pausedUntil: w.withdrawals_paused_until });
+      }
     } catch (error) {
       setPayoutLoadError(
-        error instanceof Error && error.message ? error.message : "We couldn't load your payout account."
+        errText(error, isSeller ? "We couldn't load your payout account. Try again." : "We couldn't load your bank account. Try again.")
       );
     }
-  }, []);
-
-  const openWithdraw = () => {
-    setShowWithdrawModal(true);
-    if (isSeller) loadPayout();
-  };
+  }, [isSeller]);
 
   // Back from adding the account or turning on 2-step: show the up-to-date state.
   useFocusEffect(
     useCallback(() => {
-      if (isSeller) loadPayout();
-    }, [isSeller, loadPayout])
+      if (paysOut) loadPayout();
+    }, [paysOut, loadPayout])
   );
 
-  const goFix = (route: 'PayoutAccount' | 'TwoStepSetup') => {
-    setShowWithdrawModal(false);
-    (navigation as any).navigate(route);
-  };
+  const loadData = useCallback(async () => {
+    await Promise.all([fetchWallet(), fetchTransactions()]);
+    setLoaded(true);
+  }, [fetchWallet, fetchTransactions]);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
+
+  /* ---------------- Paystack verification ---------------- */
 
   const clearVerifyRetry = useCallback(() => {
     if (verifyRetryRef.current) {
@@ -119,12 +202,11 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
         const res = await walletService.verifyDeposit(reference);
         if (res.data) {
           pendingDepositRef.current = null;
-          setPendingDeposit(null);
           clearVerifyRetry();
           await refreshWallet();
-          useToastStore.getState().show('Your wallet has been credited.', 'success');
+          toast('Money added to your wallet.');
         }
-      } catch (error) {
+      } catch {
         // Paystack can take a few seconds to finalize. Keep retrying so a
         // premature check never strands a completed payment.
         if (attempt < 8) {
@@ -144,7 +226,6 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
   const startVerification = useCallback(
     (reference: string) => {
       pendingDepositRef.current = reference;
-      setPendingDeposit(reference);
       clearVerifyRetry();
       attemptVerify(reference, 1);
     },
@@ -168,29 +249,21 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
     return () => sub.remove();
   }, [attemptVerify]);
 
+  // Opened from Paystack's redirect (gadgetbid://wallet/verify?reference=…).
   useEffect(() => {
-    const ref = (route?.params as any)?.reference;
-    if (ref) {
-      startVerification(ref);
-    }
+    const ref = route?.params?.reference;
+    if (ref) startVerification(ref);
   }, [route?.params, startVerification]);
 
-  useEffect(() => {
-    return () => clearVerifyRetry();
-  }, [clearVerifyRetry]);
-
-  const loadData = async () => {
-    await Promise.all([fetchWallet(), fetchTransactions()]);
-  };
+  useEffect(() => () => clearVerifyRetry(), [clearVerifyRetry]);
 
   const closePaymentWebView = () => {
     setShowPaymentWebView(false);
     setPaymentUrl(null);
-    setPaymentReference(null);
     setIsPaymentLoading(false);
   };
 
-  const handleShouldStartLoad = (request: any): boolean => {
+  const handleShouldStartLoad = (request: { url?: string }): boolean => {
     const { url } = request;
     if (!url) return true;
 
@@ -204,8 +277,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
 
     if (url.includes('/wallet/verify')) {
       try {
-        const parsedUrl = new URL(url);
-        const reference = parsedUrl.searchParams.get('reference');
+        const reference = new URL(url).searchParams.get('reference');
         if (reference) {
           closePaymentWebView();
           startVerification(reference);
@@ -219,934 +291,649 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
     return true;
   };
 
-  const handleWebViewLoadStart = () => {
-    setIsPaymentLoading(true);
+  const openFund = () => {
+    setFundError(null);
+    setFundOpen(true);
   };
 
-  const handleWebViewLoadEnd = () => {
-    setIsPaymentLoading(false);
+  const fundCheck = (value: string) => {
+    const amount = parseInt(value, 10);
+    return isNaN(amount) || amount < FUND_MIN ? `Add at least ${formatCurrency(FUND_MIN)}.` : null;
   };
 
   const handleFund = async () => {
-    const amount = parseInt(fundAmount, 10);
-    if (isNaN(amount) || amount < 100) {
-      useToastStore.getState().show('Minimum deposit is ₦100', 'error');
+    const problem = fundCheck(fundAmount);
+    if (problem) {
+      setFundError(problem);
       return;
     }
+    if (!userEmail) return; // the sheet says why
+    const amount = parseInt(fundAmount, 10);
 
-    setIsProcessing(true);
+    setFunding(true);
     try {
-      if (!userEmail) {
-        useToastStore.getState().show(
-          'Please add an email to your account before funding your wallet.',
-          'error'
-        );
-        return;
-      }
-
       const response = await walletService.initiateDeposit({
         amount,
         payment_method: 'paystack',
         email: userEmail,
       });
 
-      setShowFundModal(false);
+      setFundOpen(false);
       setFundAmount('');
 
       if (response.data.authorization_url) {
         pendingDepositRef.current = response.data.reference;
-        setPendingDeposit(response.data.reference);
         clearVerifyRetry();
-        setPaymentReference(response.data.reference);
         setPaymentUrl(response.data.authorization_url);
-        setShowPaymentWebView(true);
+        checkoutReadyRef.current = true; // opened by the sheet's onClosed
       }
     } catch (error) {
-      useToastStore.getState().show('Failed to initiate deposit. Please try again.', 'error');
+      toast(errText(error, "We couldn't open Paystack. Try again."), 'error');
     } finally {
-      setIsProcessing(false);
+      setFunding(false);
     }
+  };
+
+  /* ---------------- Withdraw ---------------- */
+
+  const openWithdraw = () => {
+    setWithdrawError(null);
+    setWithdrawOpen(true);
+    if (paysOut) loadPayout();
+  };
+
+  const goFix = (to: string) => {
+    setWithdrawOpen(false);
+    navigation.navigate(to);
+  };
+
+  const withdrawCheck = (value: string) => {
+    const amount = parseInt(value, 10);
+    if (isNaN(amount) || amount < withdrawMin) return `Withdraw at least ${formatCurrency(withdrawMin)}.`;
+    if (amount > available) return `You can withdraw up to ${formatCurrency(available)}.`;
+    return null;
   };
 
   const handleWithdraw = async () => {
+    const problem = withdrawCheck(withdrawAmount);
+    if (problem) {
+      setWithdrawError(problem);
+      return;
+    }
+    if (!paysOut) return;
     const amount = parseInt(withdrawAmount, 10);
-    const availableBalance =
-      (wallet?.balance || 0) - (wallet?.held_balance || 0);
 
-    if (isNaN(amount) || amount < 1000) {
-      useToastStore.getState().show('Minimum withdrawal is ₦1,000', 'error');
-      return;
-    }
-
-    if (amount > availableBalance) {
-      useToastStore.getState().show(`You can only withdraw up to ${formatCurrency(availableBalance)}`, 'error');
-      return;
-    }
-
-    if (isSeller) {
-      setIsProcessing(true);
-      try {
-        const { payout: sent, message } = await payoutService.withdraw(amount);
-        setShowWithdrawModal(false);
-        setWithdrawAmount('');
-        useToastStore.getState().show(
-          message ||
-            `On its way to ${sent.payout_account.bank_name} ••••${sent.payout_account.account_number_last4}.`,
-          'success'
-        );
-        await refreshWallet();
-      } catch (error) {
-        const code = error instanceof PayoutError ? error.code : undefined;
-        if (code === 'PAYOUT_ACCOUNT_REQUIRED' || code === 'TWO_STEP_REQUIRED') {
-          await loadPayout(); // the sheet now shows what's missing
-        } else {
-          useToastStore.getState().show(
-            error instanceof Error && error.message ? error.message : "We couldn't send your payout. Try again.",
-            'error'
-          );
-          if (code === 'PAYOUT_NOT_SENT') refreshWallet();
-        }
-      } finally {
-        setIsProcessing(false);
+    setSending(true);
+    try {
+      const { payout: sent, message } = await payoutService.withdraw(amount);
+      setWithdrawOpen(false);
+      setWithdrawAmount('');
+      toast(
+        message || `On its way to ${sent.payout_account.bank_name} ••••${sent.payout_account.account_number_last4}.`
+      );
+      await refreshWallet();
+    } catch (error) {
+      const code = error instanceof PayoutError ? error.code : undefined;
+      if (code === 'PAYOUT_ACCOUNT_REQUIRED' || code === 'WITHDRAWAL_ACCOUNT_REQUIRED' || code === 'TWO_STEP_REQUIRED') {
+        await loadPayout(); // the sheet now shows what's missing
+      } else {
+        toast(errText(error, "We couldn't send your money. Try again."), 'error');
+        if (code === 'PAYOUT_NOT_SENT') refreshWallet();
       }
-      return;
+    } finally {
+      setSending(false);
     }
-
-    // For now, show a message about withdrawal
-    useToastStore.getState().show(
-      'Withdrawals require bank account verification. Contact support to complete a withdrawal.',
-      'info',
-      { duration: 6000 }
-    );
-    setShowWithdrawModal(false);
   };
 
-  const getTransactionIcon = (type: string): keyof typeof Ionicons.glyphMap => {
-    const icons: Record<string, keyof typeof Ionicons.glyphMap> = {
-      deposit: 'wallet-outline',
-      withdrawal: 'cash-outline',
-      bid_hold: 'lock-closed-outline',
-      bid_release: 'lock-open-outline',
-      bid_charge: 'trophy-outline',
-      sale_credit: 'card-outline',
-      refund: 'return-up-back-outline',
-    };
-    return icons[type] || 'card-outline';
-  };
+  /* ---------------- Render ---------------- */
 
-  const getTransactionColor = (type: string): string => {
-    if (['deposit', 'sale_credit', 'bid_release', 'refund'].includes(type)) {
-      return colors.success;
-    }
-    return colors.error;
-  };
+  const canGoBack = !isTabRoot && navigation.canGoBack();
+  const heroNote = isSeller
+    ? 'Money in your wallet. Withdraw it to your payout account.'
+    : held > 0
+      ? `${formatCurrency(held)} is held for your bids until their auctions end.`
+      : 'Each auction you bid on holds ₦1,000 until it ends.';
 
-  const renderTransaction = ({ item }: { item: WalletTransaction }) => {
-    // const transactionType = item.type || 'transaction';
-    const transactionType = item.transaction_type || item.type || 'deposit';
-    const transactionStatus = item.status || 'pending';
-
+  const renderTransaction = (item: WalletTransaction, last: boolean) => {
+    const type = item.transaction_type || item.type || 'deposit';
+    const status = item.status || 'pending';
+    const into = MONEY_IN.includes(type);
+    const amount = `${into ? '+' : '−'}${formatCurrency(item.amount)}`;
+    const title = getTransactionTypeLabel(type);
+    const chip = TX_STATUS[status];
+    const statusLabel = getTransactionStatusLabel(status);
     return (
-      <TouchableOpacity style={styles.transactionItem} activeOpacity={0.7}>
-        <View style={styles.transactionLeft}>
-          <View style={styles.transactionIcon}>
-            <Ionicons
-              name={getTransactionIcon(transactionType)}
-              size={20}
-              color={colors.text}
-            />
-          </View>
-          <View>
-            <Text style={styles.transactionType}>
-              {getTransactionTypeLabel(transactionType)}
-            </Text>
-            <Text style={styles.transactionTime}>
-              {formatRelativeTime(item.created_at)}
-            </Text>
-          </View>
+      <View
+        key={item.id}
+        style={[styles.row, !last && styles.rowLine]}
+        accessible
+        accessibilityLabel={`${title}, ${amount}, ${when(item.created_at)}${chip ? `, ${statusLabel}` : ''}`}
+      >
+        <View style={styles.txTile}>
+          <Ionicons name={TX_ICON[type] ?? 'swap-horizontal-outline'} size={19} color={G.slate} />
         </View>
-        <View style={styles.transactionRight}>
-          <Text
-            style={[
-              styles.transactionAmount,
-              { color: getTransactionColor(transactionType) },
-            ]}
-          >
-            {[
-              'deposit',
-              'sale',
-              'sale_credit',
-              'bid_release',
-              'refund',
-            ].includes(transactionType)
-              ? '+'
-              : '-'}
-            {formatCurrency(item.amount)}
+        <View style={styles.flex}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {title}
           </Text>
-          <Text style={styles.transactionStatus}>
-            {getTransactionStatusLabel(transactionStatus)}
-          </Text>
+          <Text style={styles.caption}>{when(item.created_at)}</Text>
         </View>
-      </TouchableOpacity>
+        <View style={styles.rowRight}>
+          <Text style={styles.amount}>{amount}</Text>
+          {chip ? (
+            <View style={[styles.chip, { backgroundColor: chip.bg }]}>
+              <Text style={[styles.chipText, { color: chip.text }]}>{statusLabel}</Text>
+            </View>
+          ) : null}
+        </View>
+      </View>
     );
   };
-
-  if (isLoading && !wallet) {
-    return <LoadingScreen message="Loading wallet..." />;
-  }
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+    <GlassScreen>
+      <GlassHeader title="Wallet" onBack={canGoBack ? () => navigation.goBack() : undefined} />
       <ScrollView
+        contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={refreshWallet}
-            tintColor={colors.primary}
-          />
-        }
+        refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={refreshWallet} tintColor={G.blue} />}
       >
-        {/* Header */}
-        <View style={styles.header}>
-          {!isTabRoot && navigation.canGoBack() ? (
-            <TouchableOpacity
-              onPress={() => navigation.goBack()}
-              style={styles.backButton}
-            >
-              <Ionicons name="chevron-back" size={20} color={colors.text} />
-            </TouchableOpacity>
-          ) : null}
-          <Text style={styles.title}>Wallet</Text>
-        </View>
-
-        {/* Wallet Card */}
-        <View style={styles.walletCardContainer}>
-          <WalletCard
-            balance={wallet?.balance || 0}
-            heldBalance={wallet?.held_balance || 0}
-            onFund={() => setShowFundModal(true)}
-            onWithdraw={openWithdraw}
-          />
-        </View>
-
-        {/* Quick Stats */}
-        <View style={styles.statsContainer}>
-          <View style={styles.statItem}>
-            <Text style={styles.statValue}>
-              {formatCurrency(
-                (wallet?.balance || 0) - (wallet?.held_balance || 0)
-              )}
-            </Text>
-            <Text style={styles.statLabel}>Available</Text>
-          </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statItem}>
-            <Text style={styles.statValue}>
-              {formatCurrency(wallet?.held_balance || 0)}
-            </Text>
-            <Text style={styles.statLabel}>In Bids</Text>
-          </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statItem}>
-            <Text style={styles.statValue}>{transactions.length}</Text>
-            <Text style={styles.statLabel}>Transactions</Text>
-          </View>
-        </View>
-
-        {/* Transactions */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Recent Transactions</Text>
-          </View>
-
-          {transactions.length === 0 ? (
-            <EmptyState
-              icon="card-outline"
-              title="No Transactions"
-              message="Your transaction history will appear here once you fund your wallet or place bids."
-              actionLabel="Fund Wallet"
-              onAction={() => setShowFundModal(true)}
-            />
+        {!wallet ? (
+          walletError && !isLoading ? (
+            <GlassCard style={styles.hero}>
+              <Text style={styles.body}>We couldn't load your wallet.</Text>
+              <SecondaryButton label="Try again" onPress={loadData} style={styles.heroActionsTop} />
+            </GlassCard>
           ) : (
-            <FlatList
-              data={transactions}
-              keyExtractor={item => item.id}
-              renderItem={renderTransaction}
-              scrollEnabled={false}
-              onEndReached={loadMoreTransactions}
-              onEndReachedThreshold={0.5}
-            />
-          )}
-        </View>
+            <WalletSkeleton />
+          )
+        ) : (
+          <>
+            <GlassCard style={styles.hero}>
+              <Text style={styles.heroLabel}>{isSeller ? 'Available' : 'Available to bid'}</Text>
+              <Text style={styles.heroAmount} accessibilityLabel={`Available ${formatCurrency(available)}`}>
+                {formatCurrency(available)}
+              </Text>
+              <Text style={styles.body}>{heroNote}</Text>
+              <View style={[styles.heroActions, styles.heroActionsTop]}>
+                <PrimaryButton label="Add money" onPress={openFund} style={styles.heroButton} />
+                <SecondaryButton label="Withdraw" onPress={openWithdraw} style={styles.heroButton} />
+              </View>
+            </GlassCard>
 
-        <View style={styles.bottomPadding} />
+            <View style={styles.section}>
+              <SectionLabel>Transactions</SectionLabel>
+            </View>
+            <GlassCard style={styles.list}>
+              {transactions.length ? (
+                transactions.map((t, i) => renderTransaction(t, i === transactions.length - 1))
+              ) : !loaded ? (
+                <SkeletonGroup>
+                  <TxSkeletonRow />
+                  <TxSkeletonRow />
+                </SkeletonGroup>
+              ) : walletError ? (
+                <View style={styles.empty}>
+                  <Text style={styles.rowTitle}>We couldn't load your transactions</Text>
+                  <TextButton label="Try again" onPress={() => fetchTransactions()} />
+                </View>
+              ) : (
+                <View style={styles.empty}>
+                  <Text style={styles.rowTitle}>No transactions yet</Text>
+                  <Text style={styles.caption}>Money you add, bid holds, refunds and withdrawals show here.</Text>
+                </View>
+              )}
+            </GlassCard>
+            {pagination.hasMore ? (
+              <TextButton label={isLoading ? 'Loading…' : 'Show more'} onPress={loadMoreTransactions} />
+            ) : null}
+          </>
+        )}
       </ScrollView>
 
-      {/* Fund sheet */}
+      {/* Add money */}
       <BottomSheet
-        visible={showFundModal}
-        onClose={() => setShowFundModal(false)}
-        style={styles.modalContent}
+        visible={fundOpen}
+        onClose={() => setFundOpen(false)}
+        onClosed={() => {
+          if (!checkoutReadyRef.current) return;
+          checkoutReadyRef.current = false;
+          setShowPaymentWebView(true);
+        }}
       >
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Fund Wallet</Text>
-              <TouchableOpacity onPress={() => setShowFundModal(false)}>
-                <Ionicons
-                  name="close"
-                  size={22}
-                  color={colors.textSecondary}
-                />
-              </TouchableOpacity>
-            </View>
+        <Text style={styles.sheetTitle}>Add money</Text>
+        <Text style={styles.sheetSub}>Pay by card or bank transfer on Paystack. Your wallet updates once it's paid.</Text>
 
-            <View style={styles.modalBody}>
-              <Text style={styles.modalLabel}>Amount (₦)</Text>
-              <TextInput
-                style={styles.amountInput}
-                value={fundAmount}
-                onChangeText={setFundAmount}
-                keyboardType="number-pad"
-                placeholder="Enter amount"
-                placeholderTextColor={colors.textMuted}
-              />
+        <Text style={styles.label}>Amount</Text>
+        <AmountField
+          value={fundAmount}
+          error={!!fundError}
+          label="Amount to add"
+          onChange={t => {
+            setFundAmount(t);
+            if (fundError) setFundError(null);
+          }}
+          onBlur={() => setFundError(fundAmount ? fundCheck(fundAmount) : null)}
+        />
+        {fundError ? <Text style={styles.errorText}>{fundError}</Text> : null}
+        <View style={styles.quick}>
+          {QUICK_AMOUNTS.map(a => {
+            const on = fundAmount === String(a);
+            return (
+              <Pressable
+                key={a}
+                onPress={() => {
+                  setFundAmount(String(a));
+                  setFundError(null);
+                }}
+                hitSlop={4}
+                style={({ pressed }) => [styles.preset, on && styles.presetOn, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+              >
+                <Text style={[styles.presetText, on && styles.presetTextOn]}>{formatCurrency(a)}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
 
-              <View style={styles.quickAmounts}>
-                {[1000, 5000, 10000, 20000, 50000].map(amount => (
-                  <TouchableOpacity
-                    key={amount}
-                    style={styles.quickAmountButton}
-                    onPress={() => setFundAmount(amount.toString())}
-                  >
-                    <Text style={styles.quickAmountText}>
-                      {formatCurrency(amount)}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+        {!userEmail ? (
+          <SheetNote tone="amber" style={styles.noteGap}>
+            Add an email to your account first. Paystack sends your receipt there.
+          </SheetNote>
+        ) : null}
 
-              <View style={styles.paymentMethods}>
-                <Text style={styles.paymentLabel}>Payment Method</Text>
-                <View style={styles.paymentOption}>
-                  <Ionicons
-                    name="card-outline"
-                    size={22}
-                    color={colors.primary}
-                    style={styles.paymentIcon}
-                  />
-                  <Text style={styles.paymentName}>Paystack (Card/Bank)</Text>
-                  <View style={styles.paymentSelected} />
-                </View>
-              </View>
-
-              <Button
-                title="Continue to Payment"
-                onPress={handleFund}
-                loading={isProcessing}
-                fullWidth
-                size="lg"
-              />
-            </View>
+        <PrimaryButton
+          label={funding ? 'Opening Paystack…' : 'Continue to Paystack'}
+          onPress={handleFund}
+          disabled={funding || !userEmail}
+          style={styles.sheetAction}
+        />
       </BottomSheet>
 
-      {/* Withdraw sheet */}
-      <BottomSheet
-        visible={showWithdrawModal}
-        onClose={() => setShowWithdrawModal(false)}
-        style={styles.modalContent}
-      >
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Withdraw Funds</Text>
-            <TouchableOpacity onPress={() => setShowWithdrawModal(false)}>
-              <Ionicons
-                name="close"
-                size={22}
-                color={colors.textSecondary}
+      {/* Withdraw */}
+      <BottomSheet visible={withdrawOpen} onClose={() => setWithdrawOpen(false)}>
+        <Text style={styles.sheetTitle}>Withdraw</Text>
+        {!paysOut ? (
+          <>
+            <Text style={styles.sheetSub}>This account can't withdraw from the app. Contact support to withdraw.</Text>
+            <SecondaryButton
+              label="Close"
+              onPress={() => setWithdrawOpen(false)}
+              style={[styles.secondaryOutline, styles.sheetAction]}
+            />
+          </>
+        ) : !payout ? (
+          payoutLoadError ? (
+            <>
+              <Text style={[styles.errorText, styles.sheetLead]}>{payoutLoadError}</Text>
+              <SecondaryButton
+                label="Try again"
+                onPress={loadPayout}
+                style={[styles.secondaryOutline, styles.sheetAction]}
               />
-            </TouchableOpacity>
-          </View>
-
-          {isSeller ? (
-            <View style={styles.modalBody}>
-              {!payout ? (
-                payoutLoadError ? (
-                  <>
-                    <Text style={styles.payoutError}>{payoutLoadError}</Text>
-                    <Button title="Try again" onPress={loadPayout} variant="outline" fullWidth size="lg" />
-                  </>
-                ) : (
-                  <ActivityIndicator color={colors.primary} style={styles.payoutLoader} />
-                )
-              ) : !payout.account || !payout.two_step_enabled ? (
-                <>
-                  <Text style={styles.payoutLead}>Before your first payout</Text>
-                  {!payout.account ? (
-                    <View style={styles.payoutStep}>
-                      <Ionicons name="business-outline" size={20} color={colors.text} />
-                      <View style={styles.payoutStepText}>
-                        <Text style={styles.payoutStepTitle}>Add your payout account</Text>
-                        <Text style={styles.payoutStepSub}>Must be in your registered business name.</Text>
-                      </View>
-                    </View>
-                  ) : null}
-                  {!payout.two_step_enabled ? (
-                    <View style={styles.payoutStep}>
-                      <Ionicons name="shield-checkmark-outline" size={20} color={colors.text} />
-                      <View style={styles.payoutStepText}>
-                        <Text style={styles.payoutStepTitle}>Turn on 2-step sign-in</Text>
-                        <Text style={styles.payoutStepSub}>Required before your first payout.</Text>
-                      </View>
-                    </View>
-                  ) : null}
-                  {!payout.account ? (
-                    <Button title="Add payout account" onPress={() => goFix('PayoutAccount')} fullWidth size="lg" />
-                  ) : null}
-                  {!payout.two_step_enabled ? (
-                    <Button
-                      title="Turn on 2-step sign-in"
-                      onPress={() => goFix('TwoStepSetup')}
-                      variant={payout.account ? 'primary' : 'outline'}
-                      fullWidth
-                      size="lg"
-                      style={!payout.account ? styles.payoutSecondButton : undefined}
-                    />
-                  ) : null}
-                </>
+            </>
+          ) : (
+            <ActivityIndicator color={G.blue} style={styles.loader} />
+          )
+        ) : !payout.account || !payout.two_step_enabled ? (
+          <>
+            <Text style={styles.sheetSub}>{isSeller ? 'Before your first payout:' : 'Before you withdraw:'}</Text>
+            <GateRow
+              icon="business-outline"
+              title={isSeller ? 'Add your payout account' : 'Add your bank account'}
+              sub={isSeller ? 'Must be in your registered business name.' : 'Must be in your name.'}
+              done={!!payout.account}
+            />
+            <GateRow
+              icon="shield-checkmark-outline"
+              title="Turn on 2-step sign-in"
+              sub="Keeps your money safe if someone gets your password."
+              done={payout.two_step_enabled}
+            />
+            {!payout.account ? (
+              <PrimaryButton
+                label={isSeller ? 'Add payout account' : 'Add bank account'}
+                onPress={() => goFix(accountRoute)}
+                style={styles.sheetAction}
+              />
+            ) : null}
+            {!payout.two_step_enabled ? (
+              payout.account ? (
+                <PrimaryButton label="Turn on 2-step sign-in" onPress={() => goFix(twoStepRoute)} style={styles.sheetAction} />
               ) : (
-                <>
-                  <View style={styles.availableBalance}>
-                    <Text style={styles.availableLabel}>Available Balance</Text>
-                    <Text style={styles.availableAmount}>
-                      {formatCurrency((wallet?.balance || 0) - (wallet?.held_balance || 0))}
+                <SecondaryButton
+                  label="Turn on 2-step sign-in"
+                  onPress={() => goFix(twoStepRoute)}
+                  style={[styles.secondaryOutline, styles.buttonGap]}
+                />
+              )
+            ) : null}
+          </>
+        ) : (
+          (() => {
+            const closed = isBuyer && !!buyerWithdraw && !buyerWithdraw.open;
+            const paused = isBuyer && !!buyerWithdraw?.pausedUntil;
+            const n = parseInt(withdrawAmount, 10);
+            return (
+              <>
+                <Text style={styles.sheetSub}>{formatCurrency(available)} available</Text>
+
+                <Text style={styles.label}>Paid to</Text>
+                <View style={styles.accountRow}>
+                  <View style={[styles.bankTile, { backgroundColor: TINT.green.bg }]}>
+                    <Ionicons name="business-outline" size={20} color={TINT.green.text} />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {payout.account.account_name}
+                    </Text>
+                    <Text
+                      style={styles.caption}
+                      accessibilityLabel={`${payout.account.bank_name}, account ending ${payout.account.account_number_last4}`}
+                    >
+                      {payout.account.bank_name} ••••{payout.account.account_number_last4}
                     </Text>
                   </View>
+                  <Pressable onPress={() => goFix(accountRoute)} hitSlop={12} accessibilityRole="button">
+                    <Text style={styles.link}>Change</Text>
+                  </Pressable>
+                </View>
 
-                  <Text style={styles.modalLabel}>Paid to</Text>
-                  <View style={styles.payoutTo}>
-                    <View style={styles.payoutStepText}>
-                      <Text style={styles.payoutStepTitle}>
-                        {payout.account.bank_name} ••••{payout.account.account_number_last4}
-                      </Text>
-                      <Text style={styles.payoutStepSub}>{payout.account.account_name}</Text>
-                    </View>
-                    <TouchableOpacity onPress={() => goFix('PayoutAccount')} hitSlop={8} accessibilityRole="button">
-                      <Text style={styles.payoutChange}>Change</Text>
-                    </TouchableOpacity>
-                  </View>
+                <Text style={styles.label}>Amount</Text>
+                <AmountField
+                  value={withdrawAmount}
+                  error={!!withdrawError}
+                  label="Amount to withdraw"
+                  onChange={t => {
+                    setWithdrawAmount(t);
+                    if (withdrawError) setWithdrawError(null);
+                  }}
+                  onBlur={() => setWithdrawError(withdrawAmount ? withdrawCheck(withdrawAmount) : null)}
+                />
+                {withdrawError ? <Text style={styles.errorText}>{withdrawError}</Text> : null}
 
-                  <Text style={styles.modalLabel}>Amount (₦)</Text>
-                  <TextInput
-                    style={styles.amountInput}
-                    value={withdrawAmount}
-                    onChangeText={t => setWithdrawAmount(t.replace(/\D/g, ''))}
-                    keyboardType="number-pad"
-                    placeholder="Enter amount"
-                    placeholderTextColor={colors.textMuted}
-                    accessibilityLabel="Amount to withdraw"
-                  />
+                <SheetNote tone={closed || paused ? 'amber' : 'neutral'} style={styles.noteGap}>
+                  {closed
+                    ? "Withdrawals aren't open yet. Your money stays safe in your wallet."
+                    : paused && buyerWithdraw?.pausedUntil
+                      ? `Withdrawals resume ${when(buyerWithdraw.pausedUntil)}: your bank account changed recently.`
+                      : isSeller
+                        ? `Payouts only go to your payout account. Minimum ${formatCurrency(withdrawMin)}.`
+                        : `Withdrawals only go to your bank account in your name. Minimum ${formatCurrency(withdrawMin)}.`}
+                </SheetNote>
 
-                  <View style={styles.withdrawInfo}>
-                    <Ionicons name="information-circle-outline" size={20} color={colors.primary} />
-                    <Text style={styles.withdrawInfoText}>
-                      Payouts only go to your payout account. Minimum withdrawal is ₦1,000.
-                    </Text>
-                  </View>
-
-                  <Button
-                    title={
-                      parseInt(withdrawAmount, 10) > 0
-                        ? `Send ${formatCurrency(parseInt(withdrawAmount, 10))} to my bank`
-                        : 'Send to my bank'
-                    }
-                    onPress={handleWithdraw}
-                    loading={isProcessing}
-                    fullWidth
-                    size="lg"
-                  />
-                </>
-              )}
-            </View>
-          ) : (
-          <View style={styles.modalBody}>
-            <View style={styles.availableBalance}>
-              <Text style={styles.availableLabel}>Available Balance</Text>
-              <Text style={styles.availableAmount}>
-                {formatCurrency(
-                  (wallet?.balance || 0) - (wallet?.held_balance || 0)
-                )}
-              </Text>
-            </View>
-
-            <Text style={styles.modalLabel}>Amount (₦)</Text>
-            <TextInput
-              style={styles.amountInput}
-              value={withdrawAmount}
-              onChangeText={setWithdrawAmount}
-              keyboardType="number-pad"
-              placeholder="Enter amount"
-              placeholderTextColor={colors.textMuted}
-            />
-
-            <View style={styles.withdrawInfo}>
-              <Ionicons
-                name="information-circle-outline"
-                size={20}
-                color={colors.primary}
-              />
-              <Text style={styles.withdrawInfoText}>
-                Withdrawals are processed within 24 hours. Minimum
-                withdrawal is ₦1,000.
-              </Text>
-            </View>
-
-            <Button
-              title="Request Withdrawal"
-              onPress={handleWithdraw}
-              loading={isProcessing}
-              fullWidth
-              size="lg"
-            />
-          </View>
-          )}
+                <PrimaryButton
+                  label={sending ? 'Sending…' : n > 0 ? `Send ${formatCurrency(n)} to my bank` : 'Send to my bank'}
+                  onPress={handleWithdraw}
+                  disabled={sending || closed || paused}
+                  style={styles.sheetAction}
+                />
+              </>
+            );
+          })()
+        )}
       </BottomSheet>
 
+      {/* Paystack */}
       <Modal
         visible={showPaymentWebView}
         animationType="slide"
+        presentationStyle="fullScreen"
         onRequestClose={closePaymentWebView}
       >
-        <SafeAreaView style={styles.webViewContainer} edges={['top', 'left', 'right']}>
-          <View style={styles.paymentHeader}>
-            <TouchableOpacity onPress={closePaymentWebView} style={styles.backButton}>
-              <Ionicons name="chevron-back" size={20} color={colors.text} />
-            </TouchableOpacity>
-            <Text style={styles.paymentTitle}>Paystack Checkout</Text>
-            <View style={styles.placeholder} />
-          </View>
-          {paymentUrl ? (
-            <WebView
-              ref={webViewRef}
-              source={{ uri: paymentUrl }}
-              style={styles.webView}
-              onShouldStartLoadWithRequest={handleShouldStartLoad}
-              onLoadStart={handleWebViewLoadStart}
-              onLoadEnd={handleWebViewLoadEnd}
-              startInLoadingState
-              javaScriptEnabled
-              domStorageEnabled
-            />
-          ) : (
-            <View style={styles.webViewLoading}>
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={styles.loadingText}>Preparing payment...</Text>
-            </View>
-          )}
-          {isPaymentLoading && (
-            <View style={styles.paymentLoadingOverlay}>
-              <ActivityIndicator size="large" color={colors.primary} />
-            </View>
-          )}
-        </SafeAreaView>
-      </Modal>
-
-      <Modal
-        visible={showPaymentWebView}
-        animationType="slide"
-        onRequestClose={closePaymentWebView}
-      >
-        <SafeAreaView style={styles.webViewContainer} edges={['top', 'left', 'right']}>
-          <View style={styles.paymentHeader}>
-            <TouchableOpacity
-              onPress={closePaymentWebView}
-              style={styles.backButton}
-            >
-              <Ionicons name="chevron-back" size={20} color={colors.text} />
-            </TouchableOpacity>
-            <Text style={styles.paymentTitle}>Paystack Checkout</Text>
-            <View style={styles.placeholder} />
-          </View>
-
-          {paymentUrl ? (
-            <WebView
-              ref={webViewRef}
-              source={{ uri: paymentUrl }}
-              style={styles.webView}
-              onShouldStartLoadWithRequest={handleShouldStartLoad}
-              onLoadStart={handleWebViewLoadStart}
-              onLoadEnd={handleWebViewLoadEnd}
-              startInLoadingState
-              renderLoading={() => (
-                <View style={styles.webViewLoading}>
-                  <ActivityIndicator size="large" color={colors.primary} />
-                  <Text style={styles.loadingText}>Loading payment page...</Text>
+        {/* A Modal is its own native root: give it safe-area insets so the header clears the status bar. */}
+        <SafeAreaProvider>
+          <GlassScreen edges={['top', 'bottom']}>
+            <GlassHeader title="Add money" onBack={closePaymentWebView} />
+            <View style={styles.webWrap}>
+              {paymentUrl ? (
+                <WebView
+                  source={{ uri: paymentUrl }}
+                  style={styles.web}
+                  onShouldStartLoadWithRequest={handleShouldStartLoad}
+                  onLoadStart={() => setIsPaymentLoading(true)}
+                  onLoadEnd={() => setIsPaymentLoading(false)}
+                  startInLoadingState
+                  renderLoading={() => (
+                    <View style={styles.webLoading}>
+                      <ActivityIndicator color={G.blue} />
+                    </View>
+                  )}
+                  javaScriptEnabled
+                  domStorageEnabled
+                  thirdPartyCookiesEnabled
+                  sharedCookiesEnabled
+                />
+              ) : (
+                <View style={styles.webLoading}>
+                  <ActivityIndicator color={G.blue} />
                 </View>
               )}
-              javaScriptEnabled
-              domStorageEnabled
-              thirdPartyCookiesEnabled
-              sharedCookiesEnabled
-            />
-          ) : (
-            <View style={styles.webViewLoading}>
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={styles.loadingText}>Preparing payment...</Text>
+              {isPaymentLoading ? (
+                <View style={[styles.webLoading, styles.webOverlay]} pointerEvents="none">
+                  <ActivityIndicator color={G.blue} />
+                </View>
+              ) : null}
             </View>
-          )}
-
-          {isPaymentLoading && (
-            <View style={styles.paymentLoadingOverlay}>
-              <ActivityIndicator size="large" color={colors.primary} />
-            </View>
-          )}
-        </SafeAreaView>
+          </GlassScreen>
+        </SafeAreaProvider>
       </Modal>
-    </SafeAreaView>
+    </GlassScreen>
   );
 };
 
+/** ₦ + whole naira with commas, 52px input (design guide › Inputs). */
+const AmountField: React.FC<{
+  value: string;
+  error: boolean;
+  label: string;
+  onChange: (t: string) => void;
+  onBlur: () => void;
+}> = ({ value, error, label, onChange, onBlur }) => {
+  const [focused, setFocused] = useState(false);
+  return (
+    <View style={[styles.input, focused && styles.inputFocused, error && styles.inputError]}>
+      <Text style={styles.naira}>₦</Text>
+      <TextInput
+        // Shown with commas (design guide › Money); the state keeps digits only.
+        value={value ? Number(value).toLocaleString('en-NG') : ''}
+        onChangeText={t => onChange(digitsOnly(t))}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          onBlur();
+        }}
+        keyboardType="number-pad"
+        placeholder="0"
+        placeholderTextColor={G.faint}
+        style={styles.amountText}
+        accessibilityLabel={label}
+      />
+    </View>
+  );
+};
+
+/** One thing needed before a withdrawal; done ones show a green "Done" (the buttons below fix the rest). */
+const GateRow: React.FC<{
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  sub: string;
+  done: boolean;
+}> = ({ icon, title, sub, done }) => (
+  <View style={styles.gateRow} accessible accessibilityLabel={`${title}. ${done ? 'Done' : sub}`}>
+    <View style={[styles.bankTile, done && { backgroundColor: TINT.green.bg }]}>
+      <Ionicons name={done ? 'checkmark' : icon} size={20} color={done ? TINT.green.text : G.slate} />
+    </View>
+    <View style={styles.flex}>
+      <Text style={styles.rowTitle}>{title}</Text>
+      <Text style={styles.caption}>{sub}</Text>
+    </View>
+    {done ? (
+      <View style={[styles.chip, styles.chipInline, { backgroundColor: TINT.green.bg }]}>
+        <Text style={[styles.chipText, { color: TINT.green.text }]}>Done</Text>
+      </View>
+    ) : null}
+  </View>
+);
+
+/** Note on a white sheet: neutral Fill for info, amber tint for a heads-up (design guide › Feedback). */
+const SheetNote: React.FC<{ tone: 'neutral' | 'amber'; children: string; style?: StyleProp<ViewStyle> }> = ({
+  tone,
+  children,
+  style,
+}) => (
+  <View style={[styles.note, { backgroundColor: tone === 'amber' ? TINT.amber.bg : TINT.fill }, style]}>
+    <Text style={[styles.noteText, { color: tone === 'amber' ? TINT.amber.text : G.slate }]}>{children}</Text>
+  </View>
+);
+
+const TxSkeletonRow: React.FC = () => (
+  <View style={styles.row}>
+    <Bone w={40} h={40} r={12} tone="card" />
+    <View style={[styles.flex, styles.boneLines]}>
+      <Bone w="50%" h={14} r={7} tone="card" />
+      <Bone w="35%" h={12} r={6} tone="card" />
+    </View>
+    <Bone w={64} h={14} r={7} tone="card" />
+  </View>
+);
+
+const WalletSkeleton: React.FC = () => (
+  <SkeletonGroup>
+    <GlassCard style={styles.hero}>
+      <Bone w={110} h={13} r={6} tone="card" />
+      <Bone w={180} h={32} r={10} tone="card" style={styles.boneGap} />
+      <Bone w="85%" h={14} r={7} tone="card" style={styles.boneGap} />
+      <View style={[styles.heroActions, styles.heroActionsTop]}>
+        <Bone w="48%" h={50} r={14} tone="card" />
+        <Bone w="48%" h={50} r={14} tone="card" />
+      </View>
+    </GlassCard>
+    <View style={styles.section}>
+      <Bone w={110} h={12} r={6} />
+    </View>
+    <GlassCard style={styles.list}>
+      <TxSkeletonRow />
+      <TxSkeletonRow />
+    </GlassCard>
+  </SkeletonGroup>
+);
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  header: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.lg,
-  },
-  backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.sm,
-  },
-  title: {
-    fontSize: fonts.sizes.xxxl,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  walletCardContainer: {
-    paddingHorizontal: spacing.lg,
-    marginBottom: spacing.lg,
-  },
-  statsContainer: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface,
-    marginHorizontal: spacing.lg,
-    borderRadius: borderRadius.lg,
-    padding: spacing.lg,
-    marginBottom: spacing.xl,
-  },
-  statItem: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  statValue: {
-    color: colors.text,
-    fontSize: fonts.sizes.lg,
-    fontWeight: '700',
-  },
-  statLabel: {
-    color: colors.textSecondary,
-    fontSize: fonts.sizes.xs,
-    marginTop: spacing.xs,
-  },
-  statDivider: {
-    width: 1,
-    backgroundColor: colors.border,
-    marginHorizontal: spacing.md,
-  },
-  section: {
-    paddingHorizontal: spacing.lg,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.md,
-  },
-  sectionTitle: {
-    fontSize: fonts.sizes.xl,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  transactionItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: colors.surface,
-    padding: spacing.md,
-    borderRadius: borderRadius.lg,
-    marginBottom: spacing.sm,
-  },
-  transactionLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  transactionIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: colors.surfaceLight,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  transactionType: {
-    color: colors.text,
-    fontSize: fonts.sizes.md,
-    fontWeight: '500',
-  },
-  transactionTime: {
-    color: colors.textMuted,
-    fontSize: fonts.sizes.xs,
-    marginTop: 2,
-  },
-  transactionRight: {
-    alignItems: 'flex-end',
-  },
-  transactionAmount: {
-    fontSize: fonts.sizes.md,
-    fontWeight: '700',
-  },
-  transactionStatus: {
-    color: colors.textMuted,
-    fontSize: fonts.sizes.xs,
-    marginTop: 2,
-    textTransform: 'capitalize',
-  },
-  bottomPadding: {
-    height: 100,
-  },
-  modalOverlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  modalBackground: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-  },
-  modalContent: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: borderRadius.xxl,
-    borderTopRightRadius: borderRadius.xxl,
-    paddingBottom: spacing.xxl,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: spacing.lg,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  modalTitle: {
-    color: colors.text,
-    fontSize: fonts.sizes.xl,
-    fontWeight: '700',
-  },
-  modalWrapper: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  webViewContainer: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  paymentHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  paymentTitle: {
-    color: colors.text,
-    fontSize: fonts.sizes.lg,
-    fontWeight: '700',
-  },
-  webView: {
-    flex: 1,
-  },
-  webViewLoading: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: spacing.lg,
-  },
-  paymentLoadingOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.15)',
-  },
-  placeholder: {
-    width: 40,
-  },
-  loadingText: {
-    marginTop: spacing.sm,
-    color: colors.textSecondary,
-    fontSize: fonts.sizes.sm,
-  },
-  modalBody: {
-    padding: spacing.lg,
-  },
-  modalLabel: {
-    color: colors.textSecondary,
-    fontSize: fonts.sizes.sm,
-    marginBottom: spacing.sm,
-  },
-  amountInput: {
-    backgroundColor: colors.surfaceLight,
-    borderRadius: borderRadius.lg,
-    padding: spacing.lg,
-    fontSize: fonts.sizes.xxl,
-    fontWeight: '700',
-    color: colors.text,
-    textAlign: 'center',
-    marginBottom: spacing.md,
-  },
-  quickAmounts: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-    marginBottom: spacing.lg,
-  },
-  quickAmountButton: {
-    backgroundColor: colors.surfaceLight,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: borderRadius.md,
-  },
-  quickAmountText: {
-    color: colors.primary,
-    fontSize: fonts.sizes.sm,
-    fontWeight: '600',
-  },
-  paymentMethods: {
-    marginBottom: spacing.lg,
-  },
-  paymentLabel: {
-    color: colors.textSecondary,
-    fontSize: fonts.sizes.sm,
-    marginBottom: spacing.sm,
-  },
-  paymentOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surfaceLight,
-    padding: spacing.md,
-    borderRadius: borderRadius.lg,
-    borderWidth: 2,
-    borderColor: colors.primary,
-  },
-  paymentIcon: {
-    marginRight: spacing.md,
-  },
-  paymentName: {
-    flex: 1,
-    color: colors.text,
-    fontSize: fonts.sizes.md,
-  },
-  paymentSelected: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: colors.primary,
-  },
-  availableBalance: {
-    backgroundColor: colors.primary + '20',
-    padding: spacing.lg,
-    borderRadius: borderRadius.lg,
-    marginBottom: spacing.lg,
-    alignItems: 'center',
-  },
-  availableLabel: {
-    color: colors.textSecondary,
-    fontSize: fonts.sizes.sm,
-  },
-  availableAmount: {
-    color: colors.primary,
-    fontSize: fonts.sizes.xxl,
-    fontWeight: '700',
-  },
-  withdrawInfo: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: colors.surfaceLight,
-    padding: spacing.md,
-    borderRadius: borderRadius.md,
-    marginBottom: spacing.lg,
-    gap: spacing.sm,
-  },
-  withdrawInfoText: {
-    flex: 1,
-    color: colors.textSecondary,
-    fontSize: fonts.sizes.sm,
-    lineHeight: 20,
-  },
-  // Seller payouts: what's missing, and where the money goes.
-  payoutLoader: {
-    marginVertical: spacing.xxxl,
-  },
-  payoutError: {
-    color: colors.error,
-    fontSize: fonts.sizes.md,
-    lineHeight: 20,
-    marginBottom: spacing.lg,
-  },
-  payoutLead: {
-    color: colors.text,
-    fontSize: fonts.sizes.lg,
+  flex: { flex: 1 },
+  pressed: { opacity: 0.75 },
+  content: { paddingHorizontal: 20, paddingTop: 4, paddingBottom: 40 },
+  loader: { marginVertical: 32 },
+
+  hero: { padding: 20 },
+  heroLabel: { color: G.slate, fontSize: 13, fontFamily: fonts.regular },
+  heroAmount: {
+    color: G.ink,
+    fontSize: 32,
+    lineHeight: 40,
+    letterSpacing: -0.64,
     fontFamily: fonts.medium,
-    marginBottom: spacing.md,
+    fontVariant: ['tabular-nums'],
+    marginTop: 4,
   },
-  payoutStep: {
+  body: { color: G.slate, fontSize: 14, lineHeight: 20, fontFamily: fonts.regular, marginTop: 8 },
+  heroActions: { flexDirection: 'row', gap: 12 },
+  heroActionsTop: { marginTop: 16 },
+  // Same padding on both so `flex: 1` gives two equal halves.
+  heroButton: { flex: 1, paddingHorizontal: 16 },
+
+  section: { marginTop: 32 },
+  list: { overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 14 },
+  rowLine: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(28,31,42,0.08)' },
+  txTile: { width: 40, height: 40, borderRadius: 12, backgroundColor: TINT.fill, alignItems: 'center', justifyContent: 'center' },
+  rowTitle: { color: G.ink, fontSize: 15, fontFamily: fonts.medium },
+  caption: { color: G.muted, fontSize: 13, lineHeight: 18, fontFamily: fonts.regular, marginTop: 2 },
+  rowRight: { alignItems: 'flex-end' },
+  amount: { color: G.ink, fontSize: 15, fontFamily: fonts.medium, fontVariant: ['tabular-nums'] },
+  chip: { alignSelf: 'flex-end', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, marginTop: 6 },
+  chipInline: { marginTop: 0, alignSelf: 'center' },
+  chipText: { fontSize: 12, fontFamily: fonts.medium },
+  empty: { paddingHorizontal: 16, paddingVertical: 16 },
+
+  sheetTitle: { color: G.ink, fontSize: 19, letterSpacing: -0.19, fontFamily: fonts.medium },
+  sheetSub: { color: G.slate, fontSize: 14, lineHeight: 20, fontFamily: fonts.regular, marginTop: 4 },
+  sheetLead: { marginTop: 12 },
+  sheetAction: { marginTop: 20 },
+  buttonGap: { marginTop: 12 },
+  secondaryOutline: { borderWidth: 1, borderColor: '#EDEFF4' },
+  label: { color: G.slate, fontSize: 14, fontFamily: fonts.medium, marginTop: 20, marginBottom: 8 },
+  link: { color: G.blue600, fontSize: 14, fontFamily: fonts.medium },
+
+  input: {
+    height: 52,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#EDEFF4',
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    backgroundColor: colors.surfaceLight,
-    padding: spacing.lg,
-    borderRadius: borderRadius.lg,
-    marginBottom: spacing.md,
+    gap: 4,
   },
-  payoutStepText: {
+  inputFocused: { borderColor: G.blue },
+  inputError: { borderColor: G.red },
+  naira: { color: G.slate, fontSize: 19, fontFamily: fonts.medium },
+  amountText: {
     flex: 1,
-  },
-  payoutStepTitle: {
-    color: colors.text,
-    fontSize: fonts.sizes.lg,
+    height: '100%',
+    color: G.ink,
+    fontSize: 19,
     fontFamily: fonts.medium,
+    fontVariant: ['tabular-nums'],
   },
-  payoutStepSub: {
-    color: colors.textSecondary,
-    fontSize: fonts.sizes.sm,
-    marginTop: spacing.xs,
+  errorText: { color: G.red, fontSize: 13, lineHeight: 19, fontFamily: fonts.regular, marginTop: 8 },
+  quick: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  // Amount presets: quiet Fill chips; the picked one is Blue 50 with Blue 600 text.
+  preset: {
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    backgroundColor: TINT.fill,
+    borderWidth: 1,
+    borderColor: TINT.fill,
+    justifyContent: 'center',
   },
-  payoutSecondButton: {
-    marginTop: spacing.md,
-  },
-  payoutTo: {
+  presetOn: { backgroundColor: TINT.blue.bg, borderColor: G.blue },
+  presetText: { color: G.ink, fontSize: 14, fontFamily: fonts.medium, fontVariant: ['tabular-nums'] },
+  presetTextOn: { color: TINT.blue.text },
+
+  note: { paddingHorizontal: 16, paddingVertical: 12, borderRadius: 14 },
+  noteText: { fontSize: 14, lineHeight: 20, fontFamily: fonts.regular },
+  noteGap: { marginTop: 16 },
+
+  accountRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    backgroundColor: colors.surfaceLight,
-    padding: spacing.lg,
-    borderRadius: borderRadius.lg,
-    marginBottom: spacing.lg,
+    gap: 12,
+    padding: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#EDEFF4',
   },
-  payoutChange: {
-    color: colors.primary,
-    fontSize: fonts.sizes.md,
-    fontFamily: fonts.medium,
+  gateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#EDEFF4',
+    marginTop: 12,
   },
+  bankTile: { width: 40, height: 40, borderRadius: 12, backgroundColor: TINT.fill, alignItems: 'center', justifyContent: 'center' },
+
+  webWrap: { flex: 1, marginHorizontal: 20, marginBottom: 12, borderRadius: 18, overflow: 'hidden', backgroundColor: '#FFFFFF' },
+  web: { flex: 1, backgroundColor: '#FFFFFF' },
+  webLoading: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
+  webOverlay: { backgroundColor: G.card },
+
+  boneGap: { marginTop: 10 },
+  boneLines: { gap: 6 },
 });

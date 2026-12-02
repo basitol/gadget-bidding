@@ -16,6 +16,7 @@ import {
   pausedForSlot,
 } from '../seller/payoutSchedule';
 import { Page, Paged, slicePage } from './paging';
+import { ordersWithOpenChargeback } from '../payment/paystackDisputes.service';
 import {
   BatchFact,
   LedgerEntry,
@@ -311,7 +312,10 @@ const dueAndHeld = async (now = new Date()) => {
       orderBy: [{ scheduledFor: 'asc' }, { createdAt: 'asc' }],
     }),
   ]);
-  const sellers = await loadSellers(orders.map(o => o.sellerId ?? ''));
+  const [sellers, chargebacks] = await Promise.all([
+    loadSellers(orders.map(o => o.sellerId ?? '')),
+    ordersWithOpenChargeback(orders.filter(o => o.payoutStatus === 'held').map(o => o.id)),
+  ]);
   const slot = nextPayoutTime(now);
   const due: PayoutRow[] = sending.map(b => batchRow(b, now));
   const held: PayoutRow[] = [];
@@ -321,12 +325,15 @@ const dueAndHeld = async (now = new Date()) => {
     const open = openCase(o);
     const refund = refundCase(o);
     if (o.payoutStatus === 'held') {
+      const chargeback = chargebacks.has(o.id);
       const why = open
         ? `Case ${caseLabel(open.caseNumber)} open`
         : refund
           ? `Refund decided · case ${caseLabel(refund.caseNumber)}`
-          : 'Held by our team';
-      held.push({ ...orderRow(o, seller, 'held', why), can_release: !open && !refund });
+          : chargeback
+            ? 'Chargeback open at the bank'
+            : 'Held by our team';
+      held.push({ ...orderRow(o, seller, 'held', why), can_release: !open && !refund && !chargeback });
       continue;
     }
     // Ready: the run takes it unless something below keeps it out.
@@ -748,6 +755,7 @@ type FactRow = {
   wallet_paid_at: Date | null;
   return_reference: string | null;
   return_destination: string | null;
+  card_refund_ref: string | null;
   return_refunded_at: Date | null;
   wallet_refund_at: Date | null;
 };
@@ -773,6 +781,7 @@ const loadLedgerFacts = async () => {
     ) ev ON ev.order_id = o.id
     LEFT JOIN (
       SELECT DISTINCT ON (metadata->>'order_id') metadata->>'order_id' AS order_id, gateway_reference,
+        metadata->'card_refund'->>'reference' AS card_refund_ref,
         COALESCE(gateway_response->>'channel', payment_method) AS channel, ${UTC_UPDATED_AT} AS updated_at
       FROM payment_transactions
       WHERE status = 'success' AND metadata->>'order_id' IS NOT NULL
@@ -811,7 +820,7 @@ const loadLedgerFacts = async () => {
       method,
       payReference: r.gateway_reference ?? (r.wallet_paid_at ? 'Wallet' : null),
       refundedAt: refunded ? (r.refunded_event ?? r.return_refunded_at ?? r.wallet_refund_at ?? r.created_at) : null,
-      refundReference: refunded ? (r.return_reference ?? refundCode(r.order_number)) : null,
+      refundReference: refunded ? (r.return_reference ?? r.card_refund_ref ?? refundCode(r.order_number)) : null,
       refundTo,
       payoutStatus: r.payout_status,
       payoutBatchId: r.payout_batch_id,

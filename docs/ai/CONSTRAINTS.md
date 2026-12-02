@@ -44,10 +44,12 @@ Changing any of these needs the user's sign-off and an entry in [DECISIONS.md](D
 - Order payment state changes only after `lockOrderRow(tx, id)`; settle with a conditional update from `pending`. A charge that can't apply goes through `handleOrphanCharge` (refund + admin alert), never a silent return.
 - `placeBid` locks the auction, then the bidder's wallet (that order, always) before reading holds.
 - Escrow release: only buyer confirm or `autoConfirmDeliveries` after 48 h releases payout, never while a case is open or `refund_pending` is set.
+- A payout marked `paid` is final in `adminUpdateOrder`. A payout held for an open chargeback (`payment_transactions.metadata.chargeback.outcome = 'open'`) is never released by hand or by closing a case. Paystack refund/chargeback webhooks never move money; a decided chargeback only changes order/payout status by the rule in DECISIONS › Money.
+- Card or bank payers are refunded to the card (`startOrderCardRefund`: claim the payment row, start the Paystack refund before the DB transaction); never credit their wallet instead.
 
 ### Auctions and bidding
-- `placeBid`, `buyNow` and `endAuction` each stay one interactive transaction that starts with `lockAuction(tx, id)` (row lock) — `placeBid`/`buyNow` after `assertBiddingOpen(tx)`. Auto-bids go through `placeBid`. Anything else that changes an auction's price, end time or status must take the same lock.
-- Buy-now's order is created inside the buy-now transaction (`createOrderFromAuctionInTx`); hold releases inside `endAuction` pass its `tx`.
+- `placeBid`, `buyNow` and `endAuction` each stay one interactive transaction that starts with `lockAuction(tx, id)` (row lock) — `placeBid`/`buyNow` after `assertBiddingOpen(tx)`. Auto-bids go through `placeBid`. Anything else that changes an auction's price, end time or status must take the same lock (`cancelAuction` does, and releases holds in its transaction). Admin cancels go through `auctionCancel.service` (reason, second admin with bids).
+- Buy-now's order is created inside the buy-now transaction (`createOrderFromAuctionInTx`), and the auction job's winner order inside `endAuction`'s (`onWinner`); hold releases inside `endAuction` pass its `tx`.
 - ₦1,000 commitment hold rules (shared `BID_COMMITMENT_AMOUNT`).
 - One open (scheduled/active) auction per gadget — partial unique index `auctions_one_open_per_gadget`.
 - Maintenance time give-back stays a single conditional SQL update.

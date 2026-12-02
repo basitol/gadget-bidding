@@ -16,8 +16,11 @@ export const validateFundWallet: ValidationChain[] = [
     .withMessage('Gateway must be paystack or monnify'),
 ];
 
-/** Sellers are always paid to their saved payout account, so they send only an amount. */
-const sendsBankDetails = (_value: unknown, { req }: Meta) => req.user?.role !== 'seller';
+/**
+ * Sellers and buyers are always paid to their saved account (payout account / withdrawal account),
+ * so they send only an amount. Bank details in the body are ignored.
+ */
+const sendsBankDetails = (_value: unknown, { req }: Meta) => req.user?.role !== 'seller' && req.user?.role !== 'bidder';
 
 /**
  * Validate withdraw request

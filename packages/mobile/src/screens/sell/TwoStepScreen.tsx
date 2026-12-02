@@ -3,6 +3,7 @@ import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, type NavigationAction } from '@react-navigation/native';
 import { A, AuthButton, AuthShell, AuthTitle } from '../../components/auth/GlassAuthKit';
 import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
+import { LinkedSignIns } from '../../components/auth/LinkedSignIns';
 import { GlassCard, MenuRow, PrimaryButton } from '../../components/glass';
 import { fonts } from '../../constants';
 import { authService } from '../../services';
@@ -200,6 +201,8 @@ export const TwoStepScreen: React.FC<{ navigation: Nav }> = ({ navigation }) => 
               Each time you sign in on a new phone, we'll ask for a code too. You need it on before your first payout.
             </Text>
           )}
+
+          <LinkedSignIns confirm={confirmItsYou} />
         </>
       )}
       {sheet}

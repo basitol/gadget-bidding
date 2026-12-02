@@ -19,6 +19,8 @@ import * as emailService from '../notification/email.service';
 import * as riskService from '../risk/risk.service';
 import { applyBalanceDelta } from '../../utils/wallet-balance';
 import logger from '../../utils/logger';
+import { hasOpenChargeback } from '../payment/paystackDisputes.service';
+import { startOrderCardRefund } from './buyerRefund.service';
 
 // Helper to convert Prisma Decimal to number
 const toNumber = (value: any): number => {
@@ -363,6 +365,8 @@ export const getOrderById = async (
       auction: {
         include: {
           gadget: true,
+          // Was it bought with buy-now (checkout wording: unpaid goes back to the seller, not a next bidder).
+          bids: { where: { isBuyNow: true }, select: { bidderId: true }, take: 1 },
         },
       },
       buyer: {
@@ -405,6 +409,8 @@ export const getOrderByNumber = async (
       auction: {
         include: {
           gadget: true,
+          // Was it bought with buy-now (checkout wording: unpaid goes back to the seller, not a next bidder).
+          bids: { where: { isBuyNow: true }, select: { bidderId: true }, take: 1 },
         },
       },
       buyer: {
@@ -879,6 +885,16 @@ export const updateFulfillmentStatus = async (
     cancelled: [],
   };
 
+  // Cancelling a paid order: card and bank payers get it back on the card (started first).
+  let cardRefund: { reference: string } | null = null;
+  if (status === 'cancelled') {
+    const current = await prisma.order.findFirst({ where: { id: orderId, sellerId } });
+    const from = current?.fulfillmentStatus as FulfillmentStatus | undefined;
+    if (current?.paymentStatus === 'paid' && from && validTransitions[from]?.includes('cancelled')) {
+      cardRefund = await startOrderCardRefund(orderId, `Gadgets Bidding refund (${current.orderNumber})`);
+    }
+  }
+
   const updated = await prisma.$transaction(async tx => {
     // Get order
     const order = await tx.order.findFirst({
@@ -904,15 +920,19 @@ export const updateFulfillmentStatus = async (
 
     // If cancelled, refund buyer
     if (status === 'cancelled' && order.paymentStatus === 'paid') {
-      await refundBuyer(tx, order);
+      await refundBuyer(tx, order, cardRefund?.reference);
     }
 
     logger.info(`Order ${order.orderNumber} status updated to: ${status}`);
 
     return transformOrder(updatedOrder);
+  }).catch(err => {
+    if (cardRefund) cardRefundStranded(orderId, cardRefund.reference, err);
+    throw err;
   });
 
   void buyerAlerts.notifyBuyerFulfillment(updated.id, status);
+  if (cardRefund) afterCardRefund(updated, cardRefund.reference);
 
   if (status === 'sent_to_backoffice') {
     notificationService
@@ -978,6 +998,25 @@ export const adminUpdateOrder = async (
     throw new Error('Invalid payout status');
   }
 
+  // Cancelling a paid order or marking it refunded: card and bank payers get it back on the card,
+  // started at Paystack before the transaction. So first refuse anything the transaction would.
+  let cardRefund: { reference: string } | null = null;
+  if (updates.payment_status === 'refunded' || updates.fulfillment_status === 'cancelled') {
+    const current = await prisma.order.findUnique({ where: { id: orderId } });
+    const refunding =
+      current?.paymentStatus === 'paid' &&
+      (updates.payment_status === 'refunded' || current.fulfillmentStatus !== 'cancelled');
+    if (current && refunding) {
+      if (updates.payout_status !== undefined || updates.payout_reference !== undefined) {
+        throw new Error('Refund the buyer on its own first, then change the payout.');
+      }
+      if (current.payoutStatus === 'paid' || current.payoutStatus === 'sending' || current.payoutBatchId) {
+        throw new Error("The seller's payout for this order has gone or is on its way, so the buyer can't be refunded here.");
+      }
+      cardRefund = await startOrderCardRefund(orderId, `Gadgets Bidding refund (${current.orderNumber})`);
+    }
+  }
+
   return prisma.$transaction(async tx => {
     const order = await tx.order.findUnique({ where: { id: orderId } });
     if (!order) {
@@ -1010,6 +1049,23 @@ export const adminUpdateOrder = async (
     }
     if (nextPayout === 'sending' && prevPayout !== 'sending') {
       throw new Error('Payouts are sent by the 6 pm run. Mark the order ready instead.');
+    }
+    // Paid out is final here: the seller's wallet was already credited, so moving it back to
+    // ready/pending/held would let the 6 pm run pay the same order a second time.
+    if (prevPayout === 'paid' && nextPayout !== 'paid') {
+      throw new Error(
+        "This order was already paid out to the seller. It can't be moved back, or the next payout would pay it again."
+      );
+    }
+    // A buyer's bank is disputing the charge: the seller's money stays until the bank decides.
+    if (
+      prevPayout === 'held' &&
+      ['ready', 'paid'].includes(nextPayout) &&
+      (await hasOpenChargeback(tx, orderId))
+    ) {
+      throw new Error(
+        "A chargeback is open on this order's payment. Release the payout once the bank has decided."
+      );
     }
     let nextFulfillment =
       (updates.fulfillment_status as FulfillmentStatus) ?? prevFulfillment;
@@ -1062,12 +1118,6 @@ export const adminUpdateOrder = async (
       if (!updates.payout_reference) {
         data.payoutReference = `MANUAL-${order.orderNumber}`;
       }
-    } else if (
-      updates.payout_status &&
-      updates.payout_status !== 'paid' &&
-      prevPayout === 'paid'
-    ) {
-      data.payoutPaidAt = null;
     }
 
     await tx.order.update({
@@ -1155,7 +1205,7 @@ export const adminUpdateOrder = async (
         },
       });
       if (!existingRefund) {
-        await refundBuyer(tx, order);
+        await refundBuyer(tx, order, cardRefund?.reference);
       } else if (markedRefunded) {
         await tx.order.update({
           where: { id: orderId },
@@ -1173,13 +1223,56 @@ export const adminUpdateOrder = async (
     );
 
     return transformOrder(finalOrder);
+  }).catch(err => {
+    if (cardRefund) cardRefundStranded(orderId, cardRefund.reference, err);
+    throw err;
   }).then(result => {
     // Marked paid by our team: the seller hears it sold, same as any payment.
     if (updates.payment_status === 'paid' && result.payment_status === 'paid') {
       import('../seller/sellerAlerts').then(a => a.notifySellerSold(orderId)).catch(() => {});
     }
+    if (cardRefund) afterCardRefund(result, cardRefund.reference);
     return result;
   });
+};
+
+/** A card refund started but the order change then failed: the team must look (a retry reuses the refund). */
+const cardRefundStranded = (orderId: string, reference: string, err: unknown) => {
+  logger.error(`Card refund ${reference} started but order ${orderId} wasn't updated:`, err);
+  notificationService
+    .notifyAdmins(
+      'payment_failed',
+      'Card refund started, order not updated',
+      `A card refund (${reference}) went to Paystack, but the order change failed. Try the change again: it won't refund twice.`,
+      { orderId, reference, route: '/refunds' }
+    )
+    .catch(e => logger.error('Card refund alert failed:', e));
+};
+
+/** After a card refund: tell the buyer it's on its way (or the team, if the order didn't take it). */
+const afterCardRefund = (order: Order, reference: string) => {
+  if (order.payment_status !== 'refunded') {
+    notificationService
+      .notifyAdmins(
+        'payment_failed',
+        'Card refund without a refunded order',
+        `A card refund (${reference}) was started for order ${order.order_number}, but the order wasn't marked refunded. Check it.`,
+        { orderId: order.id, orderNumber: order.order_number, reference, route: '/refunds' }
+      )
+      .catch(err => logger.error('Card refund alert failed:', err));
+    return;
+  }
+  if (!order.buyer_id) return;
+  notificationService
+    .createNotification(
+      order.buyer_id,
+      'fulfillment_updated',
+      'Your order was refunded',
+      `₦${Number(order.total_amount).toLocaleString('en-NG')} for order ${order.order_number} is going back to the card or account you paid with. Banks usually take 3–5 working days.`,
+      { orderId: order.id, orderNumber: order.order_number, kind: 'card_refund' },
+      ['push']
+    )
+    .catch(err => logger.error('Card refund buyer alert failed:', err));
 };
 
 /**
@@ -1240,6 +1333,14 @@ export const confirmDelivery = async (
   return updated;
 };
 
+/** A buyer's case outside the window (the controller answers 409 with this message). */
+export class CaseWindowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CaseWindowError';
+  }
+}
+
 export const createDispute = async (
   orderId: string,
   userId: string,
@@ -1271,6 +1372,30 @@ export const createDispute = async (
 
     if (!['paid', 'completed'].includes(order.paymentStatus || '')) {
       throw new Error('Only paid orders can be disputed');
+    }
+
+    // The buyer reports a problem within the confirm window (owner's rule, 2026-12-02): up to
+    // CONFIRM_WINDOW_HOURS after delivery, and not after they confirmed it was all good. After that
+    // the seller is paid; support still helps.
+    if (order.buyerId === userId && order.fulfillmentStatus === 'delivered') {
+      const delivered = await tx.orderEvent.findFirst({
+        where: { orderId, kind: 'fulfillment', status: 'delivered' },
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      });
+      // No event (older rows): the last update stands in, which only ever gives the buyer more time.
+      const deliveredAt = delivered?.createdAt ?? order.updatedAt;
+      const closesAt = deliveredAt ? deliveredAt.getTime() + CONFIRM_WINDOW_HOURS * HOUR : null;
+      if (closesAt !== null && Date.now() > closesAt) {
+        throw new CaseWindowError(
+          `Problems can be reported within ${CONFIRM_WINDOW_HOURS} hours of delivery, and that time has passed. Contact support and we'll help.`
+        );
+      }
+      if (order.buyerConfirmedAt) {
+        throw new CaseWindowError(
+          "You confirmed this order was all good, so the seller has been paid. Contact support if something's wrong."
+        );
+      }
     }
 
     const dispute = await tx.dispute.create({
@@ -1389,7 +1514,14 @@ const creditSeller = async (tx: any, order: any): Promise<void> => {
 /**
  * Refund buyer for cancelled order
  */
-const refundBuyer = async (tx: any, order: any): Promise<void> => {
+const refundBuyer = async (tx: any, order: any, cardReference?: string | null): Promise<void> => {
+  // Paid by card or bank: the money is already on its way back there (startOrderCardRefund).
+  if (cardReference) {
+    await tx.order.update({ where: { id: order.id }, data: { paymentStatus: 'refunded' } });
+    logger.info(`Buyer refunded ₦${toNumber(order.totalAmount)} to their card for order ${order.orderNumber} (${cardReference})`);
+    return;
+  }
+
   // Get buyer wallet
   const wallet = await tx.wallet.findUnique({
     where: { userId: order.buyerId },
@@ -1745,6 +1877,48 @@ const lockOrderRow = async (tx: Prisma.TransactionClient, orderId: string) => {
   await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
 };
 
+/**
+ * Nobody left to offer an unpaid sale to (no other bidder, everyone passed, or it was bought with
+ * buy-now): the listing goes back to the seller to relist (owner, 2026-12-02). The auction keeps
+ * its 'ended' status but loses its winner, and the gadget is 'approved' again, so the seller's
+ * Relist (and createAuction) accept it. Inside the caller's transaction, after the order is
+ * cancelled. Returns the seller to tell (and the listing's title), or null.
+ */
+const returnToSeller = async (
+  tx: Prisma.TransactionClient,
+  auctionId: string | null
+): Promise<{ sellerId: string | null; title: string } | null> => {
+  if (!auctionId) return null;
+  const a = await tx.auction.update({
+    where: { id: auctionId },
+    data: { winnerId: null, updatedAt: new Date() },
+    select: { gadgetId: true, sellerId: true, gadget: { select: { sellerId: true, title: true } } },
+  });
+  if (a.gadgetId) {
+    // Only a sold one (buy-nows from before 2026-12-06 were left 'listed'): a gadget an admin took
+    // down meanwhile stays down.
+    await tx.gadget.updateMany({
+      where: { id: a.gadgetId, status: { in: ['sold', 'listed'] } },
+      data: { status: 'approved' },
+    });
+  }
+  return { sellerId: a.gadget?.sellerId ?? a.sellerId ?? null, title: a.gadget?.title || 'Your listing' };
+};
+
+/** "The buyer didn't pay": the seller's listing is back with them, ready to relist. Never throws. */
+const notifySellerBackToRelist = (sellerId: string, auctionId: string, title: string) => {
+  notificationService
+    .createNotification(
+      sellerId,
+      'auction_lost',
+      "The buyer didn't pay",
+      `${title} is back with you. You can relist it from My listings.`,
+      { kind: 'unsold', auctionId },
+      ['push']
+    )
+    .catch(error => logger.error('Failed to tell the seller their listing is back:', error));
+};
+
 type OrphanCharge = {
   reference: string;
   orderId: string;
@@ -1861,6 +2035,8 @@ export const expirePendingOrders = async (): Promise<number> => {
 
         let forfeitedAmount = 0;
         let winningAmount = toNumber(freshOrder.totalAmount) - toNumber(freshOrder.deliveryFee);
+        // Bought with buy-now: nobody bid after it, so there's no one to offer it to.
+        let boughtNow = false;
 
         if (order.auctionId) {
           const winningBid = await tx.bid.findFirst({
@@ -1868,6 +2044,7 @@ export const expirePendingOrders = async (): Promise<number> => {
             include: { bidHold: true },
           });
           if (winningBid) winningAmount = toNumber(winningBid.amount);
+          boughtNow = winningBid?.isBuyNow === true;
 
           // Keep the bid commitment (the deterrent the buyer agreed to when bidding).
           if (winningBid?.bidHold?.status === 'held') {
@@ -1936,14 +2113,17 @@ export const expirePendingOrders = async (): Promise<number> => {
           await tx.user.update({ where: { id: order.buyerId }, data: { biddingPausedUntil: pausedUntil } });
         }
 
-        // Nobody else bid: the order ends here.
-        const nextBid = order.auctionId
-          ? await tx.bid.findFirst({
-              where: { auctionId: order.auctionId, bidderId: { not: order.buyerId }, status: { not: 'withdrawn' } },
-              select: { id: true },
-            })
-          : null;
+        // Nobody else bid, or it was bought with buy-now (earlier bids never reached that price):
+        // the order ends here and the listing goes back to the seller.
+        const nextBid =
+          order.auctionId && !boughtNow
+            ? await tx.bid.findFirst({
+                where: { auctionId: order.auctionId, bidderId: { not: order.buyerId }, status: { not: 'withdrawn' } },
+                select: { id: true },
+              })
+            : null;
         let offer: NextBidderOffer | null = null;
+        let backWithSeller: string | null = null;
         if (nextBid) {
           offer = await reassignToNextBidder(tx, order.id);
         } else {
@@ -1951,6 +2131,7 @@ export const expirePendingOrders = async (): Promise<number> => {
             where: { id: order.id },
             data: { fulfillmentStatus: 'cancelled', updatedAt: new Date() },
           });
+          backWithSeller = (await returnToSeller(tx, order.auctionId))?.sellerId ?? null;
         }
 
         return {
@@ -1960,6 +2141,8 @@ export const expirePendingOrders = async (): Promise<number> => {
           strikes,
           pausedUntil,
           hasNextBidder: !!nextBid,
+          boughtNow,
+          backWithSeller,
           offer,
         };
       });
@@ -1994,11 +2177,17 @@ export const expirePendingOrders = async (): Promise<number> => {
           'bid_defaulted',
           'Winning bidder missed payment',
           `Order #${order.orderNumber} wasn't paid in time. ₦${result.forfeitedAmount.toLocaleString()} commitment kept. ${
-            result.hasNextBidder ? 'Offering it to the next bidder.' : 'No other bidder, so the order is cancelled.'
+            result.hasNextBidder
+              ? 'Offering it to the next bidder.'
+              : `${result.boughtNow ? 'Bought with buy-now' : 'No other bidder'}, so the order is cancelled and the listing is back with the seller to relist.`
           }`,
           { orderId: order.id, orderNumber: order.orderNumber, auctionId: order.auctionId, route: '/orders' }
         )
         .catch(error => logger.error('Failed to notify admins about bid default:', error));
+
+      if (result.backWithSeller && order.auctionId) {
+        notifySellerBackToRelist(result.backWithSeller, order.auctionId, result.gadgetTitle);
+      }
 
       if (result.offer) {
         notifySecondChance(result.offer).catch(error => {
@@ -2071,6 +2260,7 @@ const formatOrderWithDetails = (order: any): OrderWithDetails => {
     total_amount: toNumber(order.totalAmount),
     delivery_fee: toNumber(order.deliveryFee),
     item_amount: toNumber(order.totalAmount) - toNumber(order.deliveryFee),
+    bought_now: !!order.auction?.bids?.some((b: { bidderId: string | null }) => b.bidderId === order.buyerId),
     delivery_method: order.deliveryMethod ?? 'delivery',
     platform_fee: toNumber(order.platformFee),
     seller_payout: toNumber(order.sellerPayout),
@@ -2396,17 +2586,27 @@ const passOnOffer = async (orderId: string, buyerId: string, reason: 'declined' 
       where: { id: orderId },
       data: { fulfillmentStatus: 'cancelled', offerExpiresAt: null, updatedAt: new Date() },
     });
-    return 'cancelled' as const;
+    // Nobody left: back to the seller to relist (same as a missed payment with no next bidder).
+    const back = await returnToSeller(tx, order.auctionId);
+    return {
+      cancelled: true as const,
+      sellerId: back?.sellerId ?? null,
+      auctionId: order.auctionId,
+      title: back?.title ?? 'Your listing',
+    };
   });
   if (!offer) return false;
   logger.info(`Second-chance offer ${reason} for order ${orderId}`);
-  if (offer === 'cancelled') {
+  if ('cancelled' in offer) {
     notificationService
-      .notifyAdmins('bid_defaulted', 'No bidder left', `Every remaining bidder passed on order ${orderId}; it was cancelled.`, {
-        orderId,
-        route: '/orders',
-      })
+      .notifyAdmins(
+        'bid_defaulted',
+        'No bidder left',
+        `Every remaining bidder passed on order ${orderId}; it was cancelled and the listing is back with the seller to relist.`,
+        { orderId, route: '/orders' }
+      )
       .catch(() => {});
+    if (offer.sellerId && offer.auctionId) notifySellerBackToRelist(offer.sellerId, offer.auctionId, offer.title);
   } else {
     notifySecondChance(offer).catch(err => logger.error('Failed to send second-place offer alerts:', err));
   }

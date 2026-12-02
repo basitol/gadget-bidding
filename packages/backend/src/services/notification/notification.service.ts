@@ -8,6 +8,7 @@ import * as smsService from './sms.service';
 import * as pushService from './push.service';
 import * as socketService from '../socket/socket.service';
 import logger from '../../utils/logger';
+import { isStoreWorkAlert } from './sellerAlertKinds';
 
 /** Shown with iOS "time-sensitive" priority: they matter within minutes. */
 const URGENT_TYPES = new Set<NotificationType>([
@@ -320,9 +321,44 @@ export const createNotification = async (
     }
   }
 
+  // The store's staff get its sales, orders, hub and listing alerts too: live, and on their phones
+  // when the store's switches allow it (never payouts or the owner's own account).
+  if (role === 'seller' && channels.includes('push') && isStoreWorkAlert(type, data ?? {})) {
+    void alertStoreStaff(userId, { id: notification.id, type, title, message, data }, !switchedOff && !quiet).catch(e =>
+      logger.error('Store staff alert failed:', e)
+    );
+  }
+
   logger.info(`Notification created: ${type} for user ${userId}`);
 
   return notification;
+};
+
+/**
+ * One of the store's alerts, to everyone on its team who has signed in: their sockets sit in the
+ * store's room (socket.service), and their phones get the push when `push` is true.
+ */
+const alertStoreStaff = async (
+  sellerId: string,
+  n: { id: string; type: NotificationType; title: string; message: string; data?: Record<string, any> },
+  push: boolean
+) => {
+  socketService.emitToStore(sellerId, 'notification', { ...n, timestamp: new Date() });
+  if (!push) return;
+  const staff: { user_id: string }[] = await query(
+    'SELECT user_id FROM store_staff WHERE seller_id = $1 AND user_id IS NOT NULL',
+    [sellerId]
+  );
+  if (!staff.length) return;
+  await pushService.sendToUsers(
+    staff.map(s => s.user_id),
+    {
+      title: n.title,
+      body: n.message,
+      data: { ...(n.data || {}), type: n.type, notificationId: n.id },
+      urgent: URGENT_TYPES.has(n.type),
+    }
+  );
 };
 
 /**
