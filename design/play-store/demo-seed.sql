@@ -1,5 +1,5 @@
 -- Local dev DB only. Temporary demo auctions for the Google Play screenshots. Marker: gadgets.specifications->>'demo' = 'store'.
--- Remove with store-demo-clean.sql.
+-- Remove with design/play-store/demo-clean.sql.
 BEGIN;
 WITH seller AS (SELECT 'a64f859b-e7cf-4967-b9f1-4b53221353a6'::uuid AS id),
 rows(title, brand, model, cat, cond, specs, imgs, start_p, cur_p, bids, ends, views) AS (VALUES
