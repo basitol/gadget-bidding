@@ -38,7 +38,14 @@ const run =
 
 const uid = (req: Request) => req.user!.user_id;
 
-router.get('/', run(req => store.overview(uid(req))));
+router.get(
+  '/',
+  run(async req => {
+    const overview = await store.overview(uid(req));
+    // Store staff: the payout account is the owner's (the row shows "Only the store owner…").
+    return req.staff ? { ...overview, payout_account: null } : overview;
+  })
+);
 
 router.get('/details', run(req => store.getDetails(uid(req))));
 router.put(

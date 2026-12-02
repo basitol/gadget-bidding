@@ -4,6 +4,8 @@ import { verifyAccessToken } from '../../utils/jwt';
 import { sendError } from '../../utils/response';
 import prisma from '../../config/prisma';
 import { AdminAccess, checkAdminRequest, toAdminAccess } from '../../services/admin/permissions';
+import { StaffActor, staffAccessFor, staffDenialFor } from '../../services/seller/staffPermissions';
+import type { JwtPayload } from '../../utils/jwt';
 
 // Extend Express Request to include user data
 declare global {
@@ -18,6 +20,11 @@ declare global {
       };
       /** Team members: their role's areas and whether 2-step is on (Settings › Roles & permissions). */
       admin?: AdminAccess;
+      /**
+       * Store staff acting for their store: req.user is then the store owner's seller account and
+       * this is who actually made the request (services/seller/staffPermissions.ts).
+       */
+      staff?: StaffActor;
     }
   }
 }
@@ -25,8 +32,99 @@ declare global {
 /** Session "last seen" and the person's "last active" are written at most this often. */
 const SEEN_EVERY_MS = 5 * 60_000;
 
-/** What a store staff session may call: its own app, sign-in/account, push token, app config. */
-const STAFF_PATHS = /^\/api\/v\d+\/(staff|auth|app-config|notifications\/push-token)(\/|\?|$)/;
+const NOT_ON_TEAM = "You're no longer on a store team. Ask the store owner to add you again.";
+
+type StaffTeam = {
+  id: string;
+  fullName: string;
+  sellerId: string;
+  seller: { storeClosedAt: Date | null; isActive: boolean | null; role: string; phoneNumber: string };
+};
+
+const loadStaffTeam = (userId: string): Promise<StaffTeam | null> =>
+  prisma.storeStaff.findUnique({
+    where: { userId },
+    select: {
+      id: true,
+      fullName: true,
+      sellerId: true,
+      seller: { select: { storeClosedAt: true, isActive: true, role: true, phoneNumber: true } },
+    },
+  });
+
+/** Run the rest of this request as the store, remembering which staff member it was. */
+const actAsStore = (req: Request, decoded: JwtPayload, team: StaffTeam) => {
+  req.staff = { user_id: decoded.user_id, staff_id: team.id, full_name: team.fullName, store_id: team.sellerId };
+  req.user = { user_id: team.sellerId, phone_number: team.seller.phoneNumber, role: team.seller.role, sid: decoded.sid };
+};
+
+/**
+ * Every change a staff member makes for the store goes in the audit log under their own account,
+ * once the response is sent (so it says whether it worked).
+ */
+const auditStaffRequest = (req: Request, res: Response, refused?: { code: string }) => {
+  const mutation = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  if (!mutation && !refused) return;
+  const path = req.originalUrl.split('?')[0];
+  const write = (status: number) =>
+    void import('../../services/audit/audit.service').then(audit =>
+      audit.recordAuditEventSafe({
+        req,
+        userId: req.staff?.user_id ?? req.user?.user_id,
+        action: refused ? 'store_staff_refused' : 'store_staff_action',
+        resourceType: 'store',
+        resourceId: req.staff?.store_id ?? null,
+        changes: {
+          method: req.method,
+          path,
+          status,
+          ...(req.staff ? { staff_id: req.staff.staff_id, staff_name: req.staff.full_name } : {}),
+          ...(refused ? { code: refused.code } : {}),
+        },
+      })
+    );
+  if (refused) return write(403);
+  res.once('finish', () => write(res.statusCode));
+};
+
+/**
+ * A store staff session: refuse owner-only and non-store requests, then run the request either as
+ * the store (listings, orders, hub, store details, cases) or as the staff account itself.
+ * Returns false when it has already answered.
+ */
+const applyStaffAccess = async (req: Request, res: Response, decoded: JwtPayload): Promise<boolean> => {
+  const access = staffAccessFor(req.method, req.originalUrl);
+  const denial = staffDenialFor(access);
+  if (denial) {
+    req.user = decoded;
+    auditStaffRequest(req, res, denial);
+    res.status(denial.status).json({ success: false, error: denial.error, code: denial.code });
+    return false;
+  }
+  const team = await loadStaffTeam(decoded.user_id);
+  if (!team) {
+    // Removed from the team: their sessions are gone too, so the app's refresh fails and it signs out.
+    res.status(401).json({ success: false, error: NOT_ON_TEAM, code: 'NOT_ON_TEAM' });
+    return false;
+  }
+  if (team.seller.storeClosedAt) {
+    sendError(res, 'This store is closed, so staff sign-in is off.', 403);
+    return false;
+  }
+  if (access === 'self') {
+    req.user = decoded;
+    return true;
+  }
+  if (team.seller.isActive === false) {
+    sendError(res, 'This store is suspended. The store owner can contact support.', 403);
+    return false;
+  }
+  // authenticate() can run twice on one request (router-level and route-level): log it once.
+  const first = !req.staff;
+  actAsStore(req, decoded, team);
+  if (first) auditStaffRequest(req, res);
+  return true;
+};
 
 /**
  * Authenticate user via JWT
@@ -113,9 +211,10 @@ const authenticateUser = async (
       req.admin = toAdminAccess(user as unknown as Parameters<typeof toAdminAccess>[0]);
     }
 
-    // Store staff accounts only work in the staff app: no bidding, buying or seller tools.
-    if (decoded.role === 'staff' && !STAFF_PATHS.test(req.originalUrl)) {
-      return sendError(res, 'Store staff accounts can only use the staff app.', 403);
+    // Store staff run the store (as the owner's seller account) but never its money, security or team.
+    if (decoded.role === 'staff') {
+      if (await applyStaffAccess(req, res, decoded)) next();
+      return;
     }
 
     // Attach user to request
@@ -246,6 +345,17 @@ export const optionalAuth = (
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.substring(7);
       const decoded = verifyAccessToken(token);
+      if (decoded.role === 'staff') {
+        // Staff see what their store sees (its pending listings); anything else, as a visitor.
+        if (staffAccessFor(req.method, req.originalUrl) !== 'store') return next();
+        void loadStaffTeam(decoded.user_id)
+          .then(team => {
+            if (team && !team.seller.storeClosedAt && team.seller.isActive !== false) actAsStore(req, decoded, team);
+          })
+          .catch(() => {})
+          .finally(() => next());
+        return;
+      }
       req.user = decoded;
     }
 

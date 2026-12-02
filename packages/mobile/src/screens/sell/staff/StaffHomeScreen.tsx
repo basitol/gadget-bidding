@@ -25,10 +25,10 @@ const TONE: Record<Tone, { bg: string; text: string }> = {
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
- * The staff app: one screen for someone a store added to its team. Their hub code, what to drop
- * off and collect at the hub, and what's on its way. No money, buyers or store settings.
+ * Store staff › Your hub pass (Store tab): their own hub code, what to drop off and collect at the
+ * hub, and what's on its way. Staff run the rest of the store from the seller app.
  */
-export const StaffHomeScreen: React.FC = () => {
+export const StaffHomeScreen: React.FC<{ navigation?: { goBack: () => void } }> = ({ navigation }) => {
   const now = useNow(30_000);
   const logout = useAuthStore(s => s.logout);
   const [data, setData] = useState<StaffHome | null>(null);
@@ -86,7 +86,9 @@ export const StaffHomeScreen: React.FC = () => {
       },
     ]);
 
-  const signOutButton = (
+  // Opened from the Store tab: back, not sign out (that's on the Store tab).
+  const onBack = navigation ? () => navigation.goBack() : undefined;
+  const signOutButton = onBack ? undefined : (
     <Pressable onPress={signOut} hitSlop={8} accessibilityRole="button" style={({ pressed }) => pressed && styles.pressed}>
       <Text style={styles.signOut}>Sign out</Text>
     </Pressable>
@@ -95,7 +97,7 @@ export const StaffHomeScreen: React.FC = () => {
   if (!data) {
     return (
       <GlassScreen>
-        <GlassHeader title="Store staff" right={signOutButton} />
+        <GlassHeader title="Your hub pass" onBack={onBack} right={signOutButton} />
         <View style={styles.center}>
           {failed ? (
             <GlassCard style={styles.problem}>
@@ -119,7 +121,7 @@ export const StaffHomeScreen: React.FC = () => {
 
   return (
     <GlassScreen>
-      <GlassHeader title={data.store.name} right={signOutButton} />
+      <GlassHeader title={onBack ? 'Your hub pass' : data.store.name} onBack={onBack} right={signOutButton} />
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
@@ -248,8 +250,8 @@ export const StaffHomeScreen: React.FC = () => {
         ) : null}
 
         <Note style={styles.note}>
-          You're on the {data.store.name} team as {data.me.email ?? data.me.full_name}. You can't see the store's payouts or change its
-          settings.
+          You're on the {data.store.name} team as {data.me.email ?? data.me.full_name}. Payouts, the payout account and
+          the team stay with the store owner.
         </Note>
       </ScrollView>
     </GlassScreen>

@@ -2,7 +2,7 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-02_
 
 ## Where things are
 
@@ -11,6 +11,35 @@ _Last updated: 2026-12-01_
 - **Tests + CI (2026-11-30, ROADMAP #11, merged to `main` in PR #6, 2026-12-01):** backend jest (111 unit tests, `pnpm --filter @gadget-bidding/backend test`), payment E2E harness 27/27 (5 new `runDuePayouts` checks incl. the live Paystack branch faked, 1 for 3 misses → pause), `.github/workflows/ci.yml` green on its first GitHub run (1m42s, 111 tests + harness). The check is required on `main` (branch protection, 2026-12-01). See CHECKLIST §1, DECISIONS › Platform.
 - **iPhone Duo (2026-11-29, in `HEAD`):** screens pad the left/right safe-area insets (status bar sits down the right edge), and the tab-bar pill is placed with a 0-duration native animation. Checked closed, half-open and open. See DECISIONS › Mobile and BUGS › Patterns #8.
 - **Checks (2026-11-28, with the fixes):** `pnpm -r type-check` passes for all 5 packages; backend lint clean; payment E2E harness 15/15 on a throwaway DB; socket auth + `order:updated` checked with a real socket client. Local dev DB has every migration applied through `20261130100000_idempotency_keys`. Not checked: the app on a device (fee screen, reconnect behaviour).
+
+## Just finished: store staff run the store, not its money (2026-12-02, committed)
+
+- Owner's rule: staff list and do every store action except money. Staff already had their own sign-in (owner adds them by email → emailed code → password), so no new sign-in was needed.
+- Backend: `services/seller/staffPermissions.ts` maps every staff request: `store` (runs as the owner's seller account, `req.staff` = who), `self`, `owner` (403 `OWNER_ONLY`) or refused (`NOT_FOR_STAFF`, also anything unmapped). Applied in `authenticate`/`optionalAuth` (`auth.middleware.ts`), replacing `STAFF_PATHS`. Staff changes are audited as `store_staff_action` under the staff account; removed staff get 401 `NOT_ON_TEAM`. Payout alerts are hidden from staff (feed, unread count, "Read all"); Store overview drops the payout account for staff. Invite email copy updated. No migration.
+- App: role `staff` now gets `SellerNavigator` (no Payouts tab, no payout card on Home); Store tab greys Payout account, Store staff, Sales insights, Business documents, Notifications and Close the store ("Only the store owner can do this", `MenuRow disabled`), adds "Your hub pass" (old staff home). Case: no "Accept the return and refund" for staff; order: no "See payout". `StaffNavigator.tsx` deleted. Owner's Store staff screen and Help copy say what staff can and can't do.
+- Checked: backend jest 494 (144 new: `staffPermissions.test.ts`, `api/middlewares/staffAuth.test.ts`), backend lint + type-check, mobile type-check. HTTP walk on a throwaway backend (port 3100, SMS/email blanked): QA seller invited `qa-staff4@example.com` (password = `QA_STAFF1_PASSWORD`), staff joined with the emailed code, logged in, relisted / edited / ended a QA listing as the store (audited under the staff name), 12 owner-only calls refused with 403, bids refused, owner still sees payouts.
+- Simulator walk (iPhone 17 Pro, main checkout's backend on :3000 + Metro): owner (QA seller) sees Ngozi "Signed in" on Store staff with the new copy, payout card and 5 tabs unchanged. Staff `qa-staff4@example.com` (password = `QA_STAFF1_PASSWORD`, store QA Gadgets Ltd): 4 tabs, no payout card, owner-only Store rows greyed with a lock (tapping does nothing), Your hub pass (code + on the way), the listing wizard opens, relisted then ended QA Manage A, an order opens without "See payout", Store details saved (the QA store's "About your shop" now has a test sentence), notifications show All/Sales/Listings only. The app made no owner-only call (no `store_staff_refused` rows during the walk). Owner removing the staff member signed the app out at once; Ngozi was re-invited and rejoined afterwards.
+- Follow-ups in BUGS › Open (no live updates/pushes for staff; owner can't see staff activity in the app).
+
+## Just finished: sellers manage 2-step after it's on (2026-12-02, branch `claude/happy-shaw-fc710d` on top of `claude/zealous-driscoll-0ecd66` `6e4e9f1`)
+
+- Backend: `POST /auth/2fa/backup-codes { reauth_token }` → `{ codes }` (`twoFactor.service.newBackupCodes`): authenticator 2-step only (email/SMS/off refused first), "Confirm it's you", old set replaced (`makeBackupCodes`), audited `backup_codes_made` like the admin route. `GET /auth/2fa` adds `backup_codes_left` / `backup_codes_total` (0 unless authenticator).
+- Mobile: Store › Account › **2-step sign-in** row ("On · authenticator app", "On · only 1 backup code left", "Off · needed before your first payout") → `TwoStepScreen` (route `TwoStep`): method + On/Off chip, "Backup codes 7 of 8 left", amber note at 2 or fewer, Manage › "Move to a new phone" (re-runs `TwoStepSetupScreen`; its step 1 now says "Set up on your new phone" when 2-step is already on) and "Make new backup codes" (Confirm it's you → codes once → tick → Done). The step-4 UI is now shared: `screens/sell/BackupCodesPanel.tsx` (`BackupCodesPanel` + `useKeepCodesGuard`). Email/SMS accounts get "Switch to an authenticator app"; off → footer "Turn on 2-step sign-in".
+- Checked: backend `pnpm type-check`, eslint on changed files, jest 359/359 (9 new in `authCodes.test.ts` › new backup codes for an app user); mobile `tsc --noEmit`. Walked on iPhone 17 Pro against this branch's backend (local DB) with throwaway local seller `qa-2step-manage@gadgetbid.test` (`+999000000197`; password and key kept only in this session's scratchpad): seller log-in with a backup code → Store row → 2-step screen → Make new backup codes (password + another backup code) → 8 codes, Copy all (8 lines), leave guard, tick, Done → 8 of 8; DB: first set gone, one `backup_codes_made` audit row → Move to a new phone (password + new-set code) → new key → app code → third set → 8 of 8; 7 marked used → amber note and Store subtitle. Seller logged out, simulator back on main's Metro (8081).
+- Open: admin "Reset 2-step" for sellers — asked the owner, not built (BUGS › Open). Both 2-step branches are merged into `feat/buyer-app-revamp` (backup codes cleared on move to email included).
+- Worktree tip: a fresh `pnpm install` in a worktree under `.claude/worktrees/` can leave watchman blind to the new `node_modules` (Metro: `Unable to resolve "@ide/backoff"`); `watchman debug-recrawl <repo root>` fixes it.
+
+## Earlier: seller backup codes in the app (2026-12-02, branch `claude/zealous-driscoll-0ecd66` on top of `feat/buyer-app-revamp` `47419e8`)
+
+- `TwoStepSetupScreen`: authenticator confirms send `backup_codes: true`; new step 4 "Save your backup codes" (8 codes in a glass card, Copy all codes, "Keep them somewhere other than this phone" note, tick "I've saved these somewhere safe" before Continue), then "2-step sign-in is on" (step 5).
+- Methods (owner, "App + email code"): Authenticator app (Recommended) or Email code (`PUT /auth/2fa` after "Confirm it's you", 2 steps, no backup codes). SMS hidden. Backend `setTwoFactor` now clears backup codes when the method changes or 2-step goes off (jest 351/351). Back or swipe on step 4 asks "Leave without saving your codes?" (`usePreventRemove`). `authService.confirmTwoFactor` now returns `{ user, backupCodes }` and strips the codes from the saved user; an older server without codes skips step 4.
+- Log in's code sheet and `ConfirmItsYou` offer "Use a backup code" / "Use the app instead" for authenticator accounts (`BackupCodeField` + `isBackupCode` in `GlassAuthKit`); the code is sent as its 10 letters and digits.
+- Checked: mobile and backend type-check, backend lint, jest 351/351. Walked on the iPhone 17 Pro simulator against the local backend with a throwaway local seller `qa-2step-seller@gadgetbid.test` (`+999000000199`; password not kept anywhere):
+  - app path: set-up → codes → Copy all (8 lines) → guard on swipe and header back → tick → done; sign-in with a wrong backup code → plain error; sign-in with a backup code typed in capitals with spaces; "Confirm it's you" with a backup code.
+  - email path: app → email via "Confirm it's you" with a backup code → done screen; the sign-in sheet for the email account shows the emailed-code copy and no backup link.
+  - The seller is now on email 2-step. Its 5 old app codes are still in the local DB, because the running backend was main's code without the clean-up fix.
+  - Mobile has no ESLint config. The "Leave without saving" body was shortened after the walk (string only).
+- Simulator: signed in as the throwaway seller, pointed back at main's Metro on 8081 (the QA seller was logged out).
 
 ## Just finished: test database on Neon (2026-12-02, owner's call)
 
@@ -50,7 +79,15 @@ Seller hub screens on mobile (`screens/sell/hub/*`, `services/sellerHub.service.
 
 - Seller (QA) listed an iPhone 13 (8-step wizard, 6 photos) → admin approved → buyer bid → auction ended → order (₦250,100 + ₦3,500 delivery = ₦253,600; seller ₦235,094 after 6%) → paid with Paystack test card 4081 → seller "Send to hub" (drop-off QR) → admin Inspection hub: check in, 7/7 checks, ship (tracking), mark delivered → buyer "Yes, it's all good" → payout `ready`, in Payouts › Order escrow for the 6 pm run (run itself covered by the payment harness). Also seen working: missed-payment fee gate before bidding, declined saved card ("No money was taken").
 - Fixed (uncommitted): photo picker error was raw ("Failed to read picked image…") → plain message; "1 bids" → "1 bid" (order page, auction cards); "Bidding is back on" showed a red lock → green tick; DB pool pinned to `TimeZone=UTC` (a Mac's local Postgres in Africa/Lagos put raw-SQL times an hour off, e.g. approved auctions ended an hour late locally; production is already GMT).
-- Not walked: seller listing manage (edit/end/pause), failed hub check path, seller payout account + 2-step set-up, the 6 pm run in the app.
+- Not walked: the 6 pm run in the app.
+
+## Walked on screen: seller manage, failed hub check, payout account + 2-step (2026-12-02, uncommitted fixes)
+
+- **Manage listing:** edit price/description ("Changes saved"), end (reason picked → Didn't sell + Relist), pause = Store details › Away mode (server blocks new listings). Fixed: seller home "Live now" rows and new-bid/approved notifications opened the buyer's auction page → now `ManageListing`.
+- **Failed hub check** (wallet-paid GB-MX60KXGQ-EBF7): seller "Send to hub" → counter check-in (3 ID ticks, shelf A-03) → 5/7 with a note → seller saw "Didn't pass · choose", picked Collect → buyer wallet +₦53,600 (bid + delivery), `refunded`/`cancelled`, both handovers logged. Fixed: the counter couldn't find collection codes (`CL-MX60KXGQ-EBF7`; parser only took digits, real order numbers are `GB-<time>-<4>`) — `parseCounterCode` + exact-suffix lookup, tests added; buyer title "being refunded" → "was refunded" for wallet refunds.
+- **Payout account + 2-step:** name mismatch refused in plain words ("TEST ACCOUNT … — payouts can only go to QA Gadgets Ltd"); 2-step by authenticator (password → key → code → on), banner gone; save with password → "Payout account added". Paystack test bank only resolves to "TEST ACCOUNT <number>", so the save path needed the QA seller's business name set to match for the walk (restored after).
+- **Switches:** off state was white on white; every switch now uses Faint `#A9AEBB` off (themed screens: `textMuted`), per the guide's "grey when off".
+- Local QA seller now has 2-step (authenticator) on and a Test Bank payout account.
 
 ## Just finished: ready for more than one server (2026-12-02, ROADMAP #14)
 

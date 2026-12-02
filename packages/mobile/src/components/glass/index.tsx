@@ -320,30 +320,39 @@ export const MenuRow: React.FC<{
   onPress: () => void;
   danger?: boolean;
   last?: boolean;
-}> = ({ icon, title, subtitle, onPress, danger, last }) => (
+  /** Stays visible, greyed, with the reason as its subtitle (design guide › Buttons). */
+  disabled?: boolean;
+}> = ({ icon, title, subtitle, onPress, danger, last, disabled }) => (
   <Pressable
     onPress={onPress}
-    style={({ pressed }) => [styles.menuRow, !last && styles.menuDivider, pressed && styles.menuPressed]}
+    disabled={disabled}
+    style={({ pressed }) => [styles.menuRow, !last && styles.menuDivider, pressed && !disabled && styles.menuPressed]}
     accessibilityRole="button"
+    accessibilityState={{ disabled: !!disabled }}
+    accessibilityLabel={subtitle ? `${title}, ${subtitle}` : title}
   >
     <View style={styles.menuIconTile}>
       <Ionicons
         name={icon}
         size={19}
-        color={danger ? G.dangerSoft : '#4B5163'}
+        color={disabled ? G.faint : danger ? G.dangerSoft : '#4B5163'}
         // Log out: arrow leaves the door to the left, as in the design.
         style={danger && icon === 'log-out-outline' ? styles.flipX : undefined}
       />
     </View>
     <View style={styles.flex}>
-      <Text style={[styles.menuTitle, danger && { color: G.dangerSoft }]}>{title}</Text>
+      <Text style={[styles.menuTitle, danger && { color: G.dangerSoft }, disabled && { color: G.faint }]}>{title}</Text>
       {subtitle ? (
         <Text style={styles.menuSub} numberOfLines={1}>
           {subtitle}
         </Text>
       ) : null}
     </View>
-    <Ionicons name="chevron-forward" size={18} color={G.faint} />
+    {disabled ? (
+      <Ionicons name="lock-closed-outline" size={16} color={G.faint} />
+    ) : (
+      <Ionicons name="chevron-forward" size={18} color={G.faint} />
+    )}
   </Pressable>
 );
 

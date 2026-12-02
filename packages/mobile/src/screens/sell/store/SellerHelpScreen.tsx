@@ -54,9 +54,10 @@ const TOPICS: { key: string; title: string; body: string[] }[] = [
   },
   {
     key: 'staff',
-    title: 'Can someone else drop off or collect?',
+    title: 'Can someone else help run my store?',
     body: [
-      'Yes. Add up to 5 people under Store › Store staff, with their full name and phone number. Our hub team sees the list.',
+      'Yes. Add up to 5 people under Store › Store staff, with their full name, email and phone number. They sign in with their own email and can list gadgets, manage listings and orders, send sales to the hub, update store details and reply to cases. Our hub team sees the list.',
+      'Money stays with you: staff can’t see payouts or the wallet, change the payout account, accept refunds, change 2-step, your email or password, the team, or close the store.',
     ],
   },
 ];

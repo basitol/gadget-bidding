@@ -67,16 +67,19 @@ export const ListGadgetScreen: React.FC<{ navigation: any; route: any }> = ({ na
 
   /* ---------- load ---------- */
 
+  // Store staff list for the owner's store: the server checks the store's approval when they send it.
+  const staff = user?.role === 'staff';
+
   // New listings need an approved seller (editing stays open, as before).
   useEffect(() => {
-    if (!editing && user && user.seller_kyb_status !== 'approved' && user.role !== 'admin') {
+    if (!editing && user && !staff && user.seller_kyb_status !== 'approved' && user.role !== 'admin') {
       navigation.replace(user.seller_kyb_status === 'not_started' ? 'SellerApply' : 'SellerStatus', { resume: true });
     }
-  }, [editing, user, navigation]);
+  }, [editing, user, staff, navigation]);
 
   // New listings paused (failed hub checks, or our team): explain why instead of letting them fill it in.
   // The draft prompt waits for this check so it never shows over the paused screen.
-  const needsPauseCheck = !editing && user?.seller_kyb_status === 'approved';
+  const needsPauseCheck = !editing && (staff || user?.seller_kyb_status === 'approved');
   const [pauseChecked, setPauseChecked] = useState(!needsPauseCheck);
   useEffect(() => {
     if (!needsPauseCheck) return;

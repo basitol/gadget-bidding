@@ -71,7 +71,7 @@ trust proxy (deployed) → helmet → cors → **`/api/v1/webhooks` with `expres
 | `/cases` | Dispute thread, video, return, seller reply/files/second review |
 | `/addresses`, `/notifications`, `/support`, `/stores` | Address CRUD; notifications, push token, prefs; support chat; public store page + follow |
 | `/seller/*` | Application, payouts, store, insights, close, tabs (home/listings/orders/notifications/drop-off codes), payout account, manage listing, listing pause, hub |
-| `/staff` | Store staff app (home, mark dropped off) |
+| `/staff` | Store staff's own hub pass (hub code, drop-offs, collections, mark dropped off) |
 | `/admin/*` | Overview, queues, search, people & restrictions, seller applications, gadgets/listing review, listing additions, auctions, orders & inspection, disputes, payments, seller payouts, listing reports, device models, audit logs, support, data requests, app config, hub |
 | `/files/private` | Signed links for private seller documents |
 | `/app-config` | Public min/latest app version and maintenance state |
@@ -82,7 +82,7 @@ Route files live in `api/routes/*.routes.ts`; mount order in `app.ts` matters (e
 ### Auth
 - Roles: `bidder` (buyer) · `seller` · `admin` · `staff` (`shared/src/roles.ts`).
 - JWT access (`JWT_SECRET`) + refresh (`JWT_REFRESH_SECRET`, stored in `refresh_tokens`, not rotated on refresh). `utils/jwt.ts`, `services/auth/auth.service.ts`.
-- `authenticate` loads the user on every request (blocks inactive; `ACCOUNT_PAUSED` for paused admins; staff limited to `STAFF_PATHS`). Guards: `authorize`, `sellerOnly`, `requireSellerKyb` (→ `whyCantList`), `adminOnly`, `optionalAuth`.
+- `authenticate` loads the user on every request (blocks inactive; `ACCOUNT_PAUSED` for paused admins; store staff go through `services/seller/staffPermissions.ts`: store routes run as the owner's seller account with `req.staff` set, owner-only routes get 403 `OWNER_ONLY`, unmapped routes 403 `NOT_FOR_STAFF`). Guards: `authorize`, `sellerOnly`, `requireSellerKyb` (→ `whyCantList`), `adminOnly`, `optionalAuth`.
 - 2-step: email / TOTP / SMS (`twoFactor.service.ts`, `totp.ts`), trusted devices (max 10).
 - Every typed code (sign-up, password reset, 2-step challenge incl. app and backup codes, 2-step set-up, email/phone change, "Confirm it's you") gets 5 guesses: `codeAttempts.ts` counts each guess on its `user_verifications` row (`attempts`) in one `UPDATE … WHERE attempts < 5 RETURNING` before comparing.
 - Sensitive changes (email/phone change, 2-step on/off/set-up, backup codes, member 2-step reset, account delete) need a `reauth_token` from `POST /auth/reauth` (password, plus the 2-step code when on; Google/Apple accounts may use an emailed code instead): `reauth.service.ts` `requireReauth`. Tokens are `user_verifications` rows, 5 min, bound to the user and session (`sid`).
@@ -144,7 +144,7 @@ Money is `Decimal(15,2)` naira; timestamps are `TIMESTAMP(6)` without time zone 
 
 - **Config:** real `app.json` / `eas.json` are in `packages/mobile/` (scheme `gadgetbid`, bundle/package `com.gadgetbid.app`, new architecture on). Profiles: `development` (dev client), `preview` (internal APK), `production` (sets `EXPO_PUBLIC_API_URL`/`SOCKET_URL`). `expo-updates` is configured but not called. Native folders are generated; plugin `plugins/withIosSceneLifecycle.js`.
 - **Entry:** `index.ts` → `initSentry()` → `App.tsx` (fonts, `AppGates`, `OfflineOverlay`, `Sentry.wrap`).
-- **Navigation (`src/navigation`):** `RootNavigator` runs `checkAuth()` then picks: `AuthNavigator` (signed out) · `StaffNavigator` (role staff, one screen) · `SellerNavigator` (tabs Home/Listings/Orders/Payouts/Store) · `BuyerNavigator` (tabs Home/Explore/Watchlist/Bids/Profile, ~60 stack screens). Buyer vs seller mode is chosen at sign-in (`interfaceType`, stored in SecureStore); switching = sign out and back in. Deep links: `gadgetbid://wallet/verify`, `gadgetbid://auction/:id`; push taps route via `navigationRef`.
+- **Navigation (`src/navigation`):** `RootNavigator` runs `checkAuth()` then picks: `AuthNavigator` (signed out) · `SellerNavigator` (tabs Home/Listings/Orders/Payouts/Store; role staff gets it too, without Payouts and with owner-only rows greyed via `useIsStoreStaff`) · `BuyerNavigator` (tabs Home/Explore/Watchlist/Bids/Profile, ~60 stack screens). Buyer vs seller mode is chosen at sign-in (`interfaceType`, stored in SecureStore); switching = sign out and back in. Deep links: `gadgetbid://wallet/verify`, `gadgetbid://auction/:id`; push taps route via `navigationRef`.
 - **State (`src/store`, zustand):** `authStore`, `auctionStore` (+ socket room join), `walletStore`, `watchStore`, `sellerDashboardStore`, `appGateStore` (update/maintenance gates), `networkStore` (offline), `toastStore`, `errorLogStore`.
 - **API (`src/services/api.ts`, axios, 30 s):** money POSTs go through `postOnce` (`src/services/idempotency.ts`: `Idempotency-Key`, reused while a try's outcome is unknown); adds `X-App-Version` + Bearer; on 401 refreshes once with a queue, else signs out; maps body codes `MAINTENANCE` / `APP_UPDATE_REQUIRED` to full-screen gates; tracks online/offline. Base URL from `src/constants/config.ts` (`EXPO_PUBLIC_API_HOST` in dev, `EXPO_PUBLIC_API_URL` in prod).
 - **Socket (`src/services/socket.service.ts`):** websocket only, token auth, reconnects with a fresh token.

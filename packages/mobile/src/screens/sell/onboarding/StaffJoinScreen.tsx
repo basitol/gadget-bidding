@@ -27,7 +27,7 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : "That didn't work.
 
 /**
  * Store staff set up their sign-in from the owner's invite: the email they were added with → the
- * emailed code → a password. Then they're in the staff app; next time they log in with the seller log in.
+ * emailed code → a password. Then they're in the seller app for that store; next time they log in with the seller log in.
  */
 export const StaffJoinScreen: React.FC<{ navigation: any; route: any }> = ({ navigation, route }) => {
   const { setUser, setInterfaceType } = useAuthStore();
@@ -107,7 +107,7 @@ export const StaffJoinScreen: React.FC<{ navigation: any; route: any }> = ({ nav
     try {
       const user = await staffService.joinComplete(verificationId, password);
       setPassword('');
-      // Into the staff app.
+      // Into the seller app, as store staff.
       setInterfaceType('seller');
       setUser(user);
       toast("You're in. Next time, log in with your email and password.", 'success');

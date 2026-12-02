@@ -800,7 +800,8 @@ export const chooseAfterFailedCheck = async (
     createNotification(
       o.buyerId,
       'fulfillment_updated',
-      'Your order is being refunded',
+      // A wallet refund is already done; a card refund takes days.
+      destination === 'card' ? 'Your order is being refunded' : 'Your order was refunded',
       destination === 'card'
         ? `${o.auction?.gadget?.title ?? 'Your item'} didn't pass our hub check, so we didn't send it. ${naira(amount)} is going back to your card; banks usually take 3–5 working days.`
         : `${o.auction?.gadget?.title ?? 'Your item'} didn't pass our hub check, so we didn't send it. ${naira(amount)} is back in your wallet.`,

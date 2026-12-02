@@ -7,7 +7,6 @@ import { registerForPush, routeForNotification } from '../services/pushNotificat
 import { AuthNavigator } from './AuthNavigator';
 import { BuyerNavigator } from './BuyerNavigator';
 import { SellerNavigator } from './SellerNavigator';
-import { StaffNavigator } from './StaffNavigator';
 import { useAuthStore } from '../store';
 import { colors } from '../constants';
 import { isSellerRole } from '../utils/roles';
@@ -92,9 +91,8 @@ export const RootNavigator: React.FC = () => {
   return (
     <NavigationContainer ref={navigationRef} linking={linking} onReady={openPending}>
       {isAuthenticated ? (
-        user?.role === 'staff' ? (
-          <StaffNavigator />
-        ) : resolvedInterface === 'seller' ? (
+        // Store staff run the store in the seller app; owner-only items are greyed for them.
+        user?.role === 'staff' || resolvedInterface === 'seller' ? (
           <SellerNavigator />
         ) : (
           <BuyerNavigator />

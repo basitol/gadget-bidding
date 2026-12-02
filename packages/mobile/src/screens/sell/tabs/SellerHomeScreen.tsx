@@ -13,6 +13,7 @@ import { sellerTabsService, SellerHome, SellerTodo, byWhen, hoursLeft, timeLeftL
 import { listingPauseService, type ListingPause } from '../../../services/listingPause.service';
 import { initialsOf } from '../../buyer/categories';
 import { TINT } from '../onboarding/kit';
+import { useIsStoreStaff } from '../../../hooks';
 
 type PayoutSummary = {
   ready: number;
@@ -45,6 +46,8 @@ const isSoon = (iso: string | null, now: number) => !!iso && new Date(iso).getTi
 /** Seller home: what's waiting for payout, what needs doing, what's live, and how the store is doing. */
 export const SellerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const now = useNow(1000);
+  // Store staff don't see the store's payouts: no payout card, and it isn't asked for.
+  const staff = useIsStoreStaff();
   const [home, setHome] = useState<SellerHome | null>(null);
   const [payouts, setPayouts] = useState<PayoutSummary | null>(null);
   const [pause, setPause] = useState<ListingPause | null>(null);
@@ -56,10 +59,12 @@ export const SellerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) 
     } catch (e) {
       if (!home) useToastStore.getState().show(e instanceof Error ? e.message : "Couldn't load your home");
     }
-    api
-      .get('/seller/payouts')
-      .then(r => setPayouts(r.data?.data ?? null))
-      .catch(() => setPayouts(null));
+    if (!staff) {
+      api
+        .get('/seller/payouts')
+        .then(r => setPayouts(r.data?.data ?? null))
+        .catch(() => setPayouts(null));
+    }
     listingPauseService
       .get()
       .then(setPause)
@@ -144,33 +149,35 @@ export const SellerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) 
           </Pressable>
         </View>
 
-        <LinearGradient colors={['#5B84FF', '#4F7BFF', '#6F8DFF']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.payout}>
-          <View style={styles.payoutTop}>
-            <Text style={styles.payoutLabel}>Ready for payout</Text>
-            <Pressable onPress={() => navigation.navigate('Payouts')} hitSlop={8} accessibilityRole="link">
-              <Text style={styles.payoutLink}>Payouts ›</Text>
-            </Pressable>
-          </View>
-          <Text style={styles.payoutAmount}>{payouts ? formatCurrency(payouts.ready) : '–'}</Text>
-          <View style={styles.payoutTiles}>
-            <View style={styles.payoutTile}>
-              <Text style={styles.tileLabel}>In escrow</Text>
-              <Text style={styles.tileValue}>{payouts ? formatCurrency(payouts.in_escrow) : '–'}</Text>
+        {staff ? null : (
+          <LinearGradient colors={['#5B84FF', '#4F7BFF', '#6F8DFF']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.payout}>
+            <View style={styles.payoutTop}>
+              <Text style={styles.payoutLabel}>Ready for payout</Text>
+              <Pressable onPress={() => navigation.navigate('Payouts')} hitSlop={8} accessibilityRole="link">
+                <Text style={styles.payoutLink}>Payouts ›</Text>
+              </Pressable>
             </View>
-            <View style={styles.payoutTile}>
-              <Text style={styles.tileLabel}>Next payout</Text>
-              <Text style={styles.tileValue} numberOfLines={1}>
-                {!payouts
-                  ? '–'
-                  : payouts.blocked && payouts.ready > 0
-                    ? payouts.blocked.code === 'TWO_STEP_REQUIRED'
-                      ? 'Turn on 2-step'
-                      : 'Add payout account'
-                    : payoutWhen(payouts.next_payout_at)}
-              </Text>
+            <Text style={styles.payoutAmount}>{payouts ? formatCurrency(payouts.ready) : '–'}</Text>
+            <View style={styles.payoutTiles}>
+              <View style={styles.payoutTile}>
+                <Text style={styles.tileLabel}>In escrow</Text>
+                <Text style={styles.tileValue}>{payouts ? formatCurrency(payouts.in_escrow) : '–'}</Text>
+              </View>
+              <View style={styles.payoutTile}>
+                <Text style={styles.tileLabel}>Next payout</Text>
+                <Text style={styles.tileValue} numberOfLines={1}>
+                  {!payouts
+                    ? '–'
+                    : payouts.blocked && payouts.ready > 0
+                      ? payouts.blocked.code === 'TWO_STEP_REQUIRED'
+                        ? 'Turn on 2-step'
+                        : 'Add payout account'
+                      : payoutWhen(payouts.next_payout_at)}
+                </Text>
+              </View>
             </View>
-          </View>
-        </LinearGradient>
+          </LinearGradient>
+        )}
 
         <View style={styles.sectionRow}>
           <Text style={styles.section}>Needs your attention</Text>
@@ -252,7 +259,8 @@ export const SellerHomeScreen: React.FC<{ navigation: any }> = ({ navigation }) 
           {home?.live.map((a, i) => (
             <Pressable
               key={a.id}
-              onPress={() => navigation.navigate('AuctionDetail', { auctionId: a.id })}
+              // Their own listing: Manage listing (edit, end, pause), not the buyer's auction page.
+              onPress={() => navigation.navigate('ManageListing', { auctionId: a.id })}
               style={({ pressed }) => [styles.liveRow, i < home.live.length - 1 && styles.rowLine, pressed && styles.pressed]}
               accessibilityRole="button"
             >

@@ -23,14 +23,17 @@ import { pausedScreens } from '../screens/sell/paused';
 import {
   SellScreen,
   TwoStepSetupScreen,
+  TwoStepScreen,
   PayoutAccountScreen,
 } from '../screens/sell';
 import { ListGadgetScreen } from '../screens/sell/listing/ListGadgetScreen';
 import { ListingSubmittedScreen } from '../screens/sell/listing/ListingSubmittedScreen';
 import { SellerSignUpScreen } from '../screens/sell/onboarding/SellerSignUpScreen';
 import { SellerStatusScreen } from '../screens/sell/onboarding/SellerStatusScreen';
+import { StaffHomeScreen } from '../screens/sell/staff/StaffHomeScreen';
 import { sellerApplicationService } from '../services/sellerApplication.service';
 import { useAuthStore } from '../store';
+import { useIsStoreStaff } from '../hooks';
 import {
   ProfileScreen,
   OrdersScreen,
@@ -70,16 +73,19 @@ const SellerTabBar: React.FC<BottomTabBarProps> = props => {
   );
 };
 
-/** Home · Listings · Orders · Payouts · Store */
-const SellerTabs: React.FC = () => (
-  <Tab.Navigator screenOptions={{ headerShown: false }} tabBar={props => <SellerTabBar {...props} />}>
-    <Tab.Screen name="Home" component={SellerHomeScreen as any} />
-    <Tab.Screen name="Listings" component={MyListingsScreen as any} />
-    <Tab.Screen name="Orders" component={SellerOrdersScreen as any} />
-    <Tab.Screen name="Payouts" component={PayoutsScreen as any} />
-    <Tab.Screen name="Store" component={SellerStoreScreen as any} />
-  </Tab.Navigator>
-);
+/** Home · Listings · Orders · Payouts · Store (store staff: no Payouts, that's the owner's). */
+const SellerTabs: React.FC = () => {
+  const staff = useIsStoreStaff();
+  return (
+    <Tab.Navigator screenOptions={{ headerShown: false }} tabBar={props => <SellerTabBar {...props} />}>
+      <Tab.Screen name="Home" component={SellerHomeScreen as any} />
+      <Tab.Screen name="Listings" component={MyListingsScreen as any} />
+      <Tab.Screen name="Orders" component={SellerOrdersScreen as any} />
+      {staff ? null : <Tab.Screen name="Payouts" component={PayoutsScreen as any} />}
+      <Tab.Screen name="Store" component={SellerStoreScreen as any} />
+    </Tab.Navigator>
+  );
+};
 
 /**
  * Where a seller lands: their application until it's sent, then where it stands
@@ -87,7 +93,10 @@ const SellerTabs: React.FC = () => (
  */
 const useInitialRoute = () => {
   const { user, setUser } = useAuthStore();
-  const [initial, setInitial] = useState<string | null>(user?.role === 'admin' ? 'MainTabs' : null);
+  // Store staff join an approved store: the application is the owner's.
+  const [initial, setInitial] = useState<string | null>(
+    user?.role === 'admin' || user?.role === 'staff' ? 'MainTabs' : null
+  );
   useEffect(() => {
     if (initial) return;
     let alive = true;
@@ -141,10 +150,13 @@ export const SellerNavigator: React.FC = () => {
       />
       <RootStack.Screen name="SellerStatus" component={SellerStatusScreen as any} options={{ gestureEnabled: false }} />
       <RootStack.Screen name="TwoStepSetup" component={TwoStepSetupScreen as any} />
+      <RootStack.Screen name="TwoStep" component={TwoStepScreen as any} />
       {[...storeScreens, ...storeExtraScreens, ...moneyScreens, ...caseScreens, ...manageScreens, ...hubScreens, ...pausedScreens].map(sc => (
         <RootStack.Screen key={sc.name} name={sc.name} component={sc.component as any} />
       ))}
       <RootStack.Screen name="PayoutAccount" component={PayoutAccountScreen as any} />
+      {/* Store staff: their own hub code, and what to drop off and collect. */}
+      <RootStack.Screen name="StaffHubPass" component={StaffHomeScreen as any} />
       {/* "List a gadget" (also opens a listing that needs changes, with { gadget }). Back steps through it. */}
       <RootStack.Screen name="CreateGadget" component={ListGadgetScreen as any} options={{ gestureEnabled: false }} />
       <RootStack.Screen name="ListingSubmitted" component={ListingSubmittedScreen as any} options={{ gestureEnabled: false }} />

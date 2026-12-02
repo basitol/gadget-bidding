@@ -53,12 +53,7 @@ export const getUnreadCount = async (req: Request, res: Response) => {
       return sendError(res, 'User not authenticated', 401);
     }
 
-    const { unreadCount } = await notificationService.getUserNotifications(
-      req.user.user_id,
-      1,
-      1,
-      true
-    );
+    const unreadCount = await notificationService.countUnread(req.user.user_id, { skipMoney: !!req.staff });
 
     sendSuccess(res, { unread_count: unreadCount });
   } catch (error: any) {
@@ -105,7 +100,7 @@ export const markAllAsRead = async (req: Request, res: Response) => {
       return sendError(res, 'User not authenticated', 401);
     }
 
-    const count = await notificationService.markAllAsRead(req.user.user_id);
+    const count = await notificationService.markAllAsRead(req.user.user_id, { skipMoney: !!req.staff });
 
     sendSuccess(
       res,

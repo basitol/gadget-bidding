@@ -161,9 +161,8 @@ export const StoreStaffScreen: React.FC<{ navigation: any }> = ({ navigation }) 
           Store staff
         </Text>
         <Text style={styles.sub}>
-          People who can drop off and collect gadgets at the hub
-          {data.business_name ? ` for ${data.business_name}` : ''}. They sign in with their own email, and hub staff
-          check their ID.
+          People who help run {data.business_name || 'your store'}: they list gadgets, handle orders and the hub, and
+          reply to cases. They sign in with their own email, and hub staff check their ID.
         </Text>
 
         <GlassCard style={styles.person}>
@@ -246,8 +245,8 @@ export const StoreStaffScreen: React.FC<{ navigation: any }> = ({ navigation }) 
         ) : null}
 
         <Note style={styles.note}>
-          Staff sign in with their own email and see only what to drop off and collect. They can't see your payouts or
-          change your store.
+          Money stays with you. Staff can't see payouts or the wallet, change the payout account, accept refunds, turn
+          off 2-step, change the team or close the store. What each person does is kept in our records.
         </Note>
       </ScrollView>
 
@@ -255,8 +254,8 @@ export const StoreStaffScreen: React.FC<{ navigation: any }> = ({ navigation }) 
         <ScrollView style={styles.sheetScroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <Text style={styles.sheetTitle}>Add a staff member</Text>
           <Text style={styles.sheetSub}>
-            We'll email them an invite to set up their sign-in. They can then drop off and collect at the hub for your
-            store.
+            We'll email them an invite to set up their sign-in. They can then list, manage orders and the hub, and reply to
+            cases for your store.
           </Text>
           <Field label="Full name" error={errors.name}>
             <TextField

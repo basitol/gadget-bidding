@@ -213,7 +213,8 @@ export const AlertsScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                   <Switch
                     value={s.enabled}
                     onValueChange={v => toggle(s, v)}
-                    trackColor={{ false: '#EDEFF4', true: G.blue }}
+                    trackColor={{ false: G.faint, true: G.blue }}
+                    ios_backgroundColor={G.faint}
                     thumbColor="#FFFFFF"
                     accessibilityLabel={`${alertTitle(s)} alert`}
                   />
@@ -842,7 +843,8 @@ export const NotificationSettingsScreen: React.FC<{ navigation: any }> = ({ navi
                   <Switch
                     value={prefs[r.key]}
                     onValueChange={v => change({ [r.key]: v }, { ...prefs, [r.key]: v })}
-                    trackColor={{ false: '#EDEFF4', true: G.blue }}
+                    trackColor={{ false: G.faint, true: G.blue }}
+                    ios_backgroundColor={G.faint}
                     thumbColor="#FFFFFF"
                     accessibilityLabel={r.title}
                   />
@@ -885,7 +887,8 @@ export const NotificationSettingsScreen: React.FC<{ navigation: any }> = ({ navi
           <Switch
             value={prefs.quiet_hours}
             onValueChange={v => change({ quiet_hours: v }, { ...prefs, quiet_hours: v })}
-            trackColor={{ false: '#EDEFF4', true: G.blue }}
+            trackColor={{ false: G.faint, true: G.blue }}
+            ios_backgroundColor={G.faint}
             thumbColor="#FFFFFF"
             accessibilityLabel="Quiet hours"
           />
@@ -940,7 +943,8 @@ export const SecurityScreen: React.FC<{ navigation: any }> = ({ navigation }) =>
             <Switch
               value={enabled}
               onValueChange={change}
-              trackColor={{ false: '#EDEFF4', true: G.blue }}
+              trackColor={{ false: G.faint, true: G.blue }}
+              ios_backgroundColor={G.faint}
               thumbColor="#FFFFFF"
               accessibilityLabel="2-step sign-in"
             />

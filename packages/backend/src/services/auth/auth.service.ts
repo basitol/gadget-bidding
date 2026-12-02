@@ -662,7 +662,8 @@ export const setTwoFactor = async (userId: string, enabled: boolean, reauth: Rea
       },
     }),
     ...(reset ? [forgetTrustedDevices(userId)] : []),
-    ...(enabled ? [] : [clearBackupCodes(userId)]),
+    // Backup codes belong to the authenticator app: they go when 2-step goes off or moves to email.
+    ...(reset ? [clearBackupCodes(userId)] : []),
   ]);
   return { two_factor_enabled: enabled, two_factor_method: next };
 };

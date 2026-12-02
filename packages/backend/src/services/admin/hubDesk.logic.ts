@@ -132,7 +132,8 @@ export const parseCounterCode = (raw: unknown): CounterCode | null => {
   const v = raw.trim().toUpperCase().replace(/\s+/g, '');
   if (!v || v.length > 30) return null;
   if (/^RT-[A-Z0-9]{3,10}$/.test(v)) return { kind: 'return', value: v };
-  const cl = v.match(/^CL-?(\d{3,12})$/);
+  // Real order numbers are "GB-MX60KXGQ-EBF7", so the collection code is "CL-MX60KXGQ-EBF7".
+  const cl = v.match(/^CL-?([A-Z0-9]{3,}(?:-[A-Z0-9]{2,})*)$/);
   if (cl) return { kind: 'collect', value: cl[1] };
   if (/^\d{3,12}$/.test(v)) return { kind: 'order', value: `GV-${v}` };
   if (/^[A-Z]{2,4}-[A-Z0-9-]{3,20}$/.test(v)) return { kind: 'order', value: v };

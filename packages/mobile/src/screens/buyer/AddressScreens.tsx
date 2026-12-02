@@ -376,8 +376,8 @@ export const AddressFormScreen: React.FC<{ navigation: any; route: { params?: Fo
               value={isDefault}
               onValueChange={setIsDefault}
               disabled={wasDefault}
-              trackColor={{ false: '#E4E7EE', true: G.blue }}
-              ios_backgroundColor="#E4E7EE"
+              trackColor={{ false: G.faint, true: G.blue }}
+              ios_backgroundColor={G.faint}
               accessibilityLabel="Use as my default"
             />
           </GlassCard>

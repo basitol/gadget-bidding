@@ -19,7 +19,7 @@ const run = (fn: (req: Request) => Promise<unknown>) => async (req: Request, res
   }
 };
 
-router.get('/home', authenticate, sellerOnly, run(req => tabs.getSellerHome(req.user!.user_id)));
+router.get('/home', authenticate, sellerOnly, run(req => tabs.getSellerHome(req.user!.user_id, { forStaff: !!req.staff })));
 
 router.get(
   '/listings',
@@ -45,7 +45,11 @@ router.get(
   sellerOnly,
   [query('filter').optional().isIn(['all', 'sales', 'listings', 'money'])],
   handleValidationErrors,
-  run(req => listSellerNotifications(req.user!.user_id, ((req.query.filter as string) || 'all') as FeedFilter))
+  run(req =>
+    listSellerNotifications(req.user!.user_id, ((req.query.filter as string) || 'all') as FeedFilter, {
+      hideMoney: !!req.staff,
+    })
+  )
 );
 
 router.get('/dropoff-codes', authenticate, sellerOnly, run(req => tabs.getDropoffCodes(req.user!.user_id)));

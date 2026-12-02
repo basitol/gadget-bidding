@@ -45,7 +45,7 @@ jest.mock('../notification/sms.service', () => ({
 jest.mock('../notification/notification.service', () => ({ createNotification: async () => undefined }));
 jest.mock('../audit/audit.service', () => ({
   recordAuditEvent: async () => undefined,
-  recordAuditEventSafe: () => undefined,
+  recordAuditEventSafe: jest.fn(),
 }));
 jest.mock('../../utils/password', () => ({
   hashPassword: async (pw: string) => `hash:${pw}`,
@@ -70,7 +70,7 @@ import {
   verifyOTP,
   verifyPasswordReset,
 } from './auth.service';
-import { confirmTwoFactorSetup, startTwoFactorSetup } from './twoFactor.service';
+import { confirmTwoFactorSetup, getTwoFactorStatus, newBackupCodes, startTwoFactorSetup } from './twoFactor.service';
 import { confirmItsYou, reauthOptions } from './reauth.service';
 import { makeBackupCodes } from './backupCodes';
 import { currentStep, totpCode, writeTotpStore, generateTotpSecret } from './totp';
@@ -78,6 +78,7 @@ import { MAX_CODE_ATTEMPTS } from './codeAttempts';
 import { finishContactChange, resendContactCode, startContactChange } from '../buyer/contact.service';
 import * as team from '../admin/team.service';
 import * as authController from '../../api/controllers/auth.controller';
+import { recordAuditEventSafe } from '../audit/audit.service';
 
 /* ---------------- In-memory database ---------------- */
 
@@ -653,6 +654,18 @@ describe('"Confirm it\'s you" before sensitive changes (ROADMAP #22)', () => {
     await expect(confirmItsYou(user.id, SID, { reauth_id: again.reauth_id, code: backup })).resolves.toHaveProperty('reauth_token');
   });
 
+  it('moving from the authenticator app to emailed codes removes the old backup codes', async () => {
+    const { user, secret } = totpUser();
+    await makeBackupCodes(user.id);
+    const r: any = await confirmItsYou(user.id, SID, { password: PASSWORD });
+    const ok: any = await confirmItsYou(user.id, SID, { reauth_id: r.reauth_id, code: totpCode(secret) });
+    await expect(setTwoFactor(user.id, true, { token: ok.reauth_token, sid: SID })).resolves.toMatchObject({
+      two_factor_enabled: true,
+      two_factor_method: 'email',
+    });
+    expect(mockDb.twoFactorBackupCode.rows.filter((c: Row) => c.userId === user.id)).toHaveLength(0);
+  });
+
   it('someone else\'s token is refused', async () => {
     const a = addUser();
     const b = addUser();
@@ -719,5 +732,110 @@ describe('"Confirm it\'s you" before sensitive changes (ROADMAP #22)', () => {
     expect(res.statusCode).toBe(400);
     expect(res.body).toMatchObject({ success: false, error: 'Update the app to change this.' });
     expect(user.twoFactorEnabled).toBe(true);
+  });
+});
+
+/* ================= New backup codes outside the admin dashboard ================= */
+
+describe('new backup codes for an app user (POST /auth/2fa/backup-codes)', () => {
+  /** An approved seller with 2-step by authenticator app on and their first 8 codes. */
+  const seller = async () => {
+    const { user, secret } = totpUser({ role: 'seller' });
+    const first = await makeBackupCodes(user.id);
+    return { user, secret, first };
+  };
+  const unused = (userId: string) => mockDb.twoFactorBackupCode.rows.filter((c: Row) => c.userId === userId && !c.usedAt);
+  const fakeRes = () => ({
+    statusCode: 0,
+    body: null as any,
+    status(c: number) { this.statusCode = c; return this; },
+    json(b: unknown) { this.body = b; return this; },
+  });
+
+  it('password + app code → 8 new codes; the old ones stop working, the new ones confirm', async () => {
+    const { user, secret, first } = await seller();
+    const proof = await tokenFor(user, SID, () => totpCode(secret));
+    const { codes } = await newBackupCodes(user.id, proof);
+    expect(codes).toHaveLength(8);
+    expect(new Set(codes).size).toBe(8);
+    codes.forEach(c => expect(c).toMatch(/^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{2}$/));
+    expect(unused(user.id)).toHaveLength(8);
+    // Nothing kept in plain text.
+    expect(mockDb.twoFactorBackupCode.rows.some((c: Row) => codes.includes(c.codeHash))).toBe(false);
+
+    const again: any = await confirmItsYou(user.id, SID, { password: PASSWORD });
+    await rejectsWith(confirmItsYou(user.id, SID, { reauth_id: again.reauth_id, code: first[0] }), "That backup code didn't work");
+    await expect(confirmItsYou(user.id, SID, { reauth_id: again.reauth_id, code: codes[0] })).resolves.toHaveProperty('reauth_token');
+    expect(unused(user.id)).toHaveLength(7);
+  });
+
+  it('a lost phone: confirming with a backup code is enough to make a new set', async () => {
+    const { user, first } = await seller();
+    const r: any = await confirmItsYou(user.id, SID, { password: PASSWORD });
+    const ok: any = await confirmItsYou(user.id, SID, { reauth_id: r.reauth_id, code: first[3].toUpperCase().replace(/-/g, ' ') });
+    await expect(newBackupCodes(user.id, { token: ok.reauth_token, sid: SID })).resolves.toMatchObject({ codes: expect.any(Array) });
+    expect(unused(user.id)).toHaveLength(8);
+  });
+
+  it('refuses an old app (no token) and the password alone; the old codes still work', async () => {
+    const { user, first } = await seller();
+    await rejectsWith(newBackupCodes(user.id, { token: undefined, sid: SID }), 'Update the app to change this.');
+    const r: any = await confirmItsYou(user.id, SID, { password: PASSWORD });
+    expect(r).toMatchObject({ code_required: true, method: 'totp' });
+    await rejectsWith(newBackupCodes(user.id, { token: r.reauth_id, sid: SID }), 'Confirm it’s you again.');
+    expect(unused(user.id)).toHaveLength(8);
+    const ok: any = await confirmItsYou(user.id, SID, { reauth_id: r.reauth_id, code: first[0] });
+    expect(ok.reauth_token).toBeTruthy();
+  });
+
+  it('refuses a token from another session, an expired one, or someone else\'s', async () => {
+    const { user, secret } = await seller();
+    const proof = await tokenFor(user, SID, () => totpCode(secret));
+    await rejectsWith(newBackupCodes(user.id, { ...proof, sid: OTHER_SID }), 'Confirm it’s you again.');
+    const { user: other } = await seller();
+    await rejectsWith(newBackupCodes(other.id, proof), 'Confirm it’s you again.');
+    mockDb.userVerification.rows.find((r: Row) => r.id === proof.token)!.expiresAt = new Date(Date.now() - 1000);
+    await rejectsWith(newBackupCodes(user.id, proof), 'Confirm it’s you again.');
+  });
+
+  it.each([
+    ['2-step off', { twoFactorEnabled: false, twoFactorMethod: null }],
+    ['emailed codes', { twoFactorEnabled: true, twoFactorMethod: 'email' }],
+    ['texted codes', { twoFactorEnabled: true, twoFactorMethod: 'sms', twoFactorPhone: '+2348030000055' }],
+  ])('%s: refused before anything is checked, no codes made', async (_name, over) => {
+    const user = addUser({ role: 'seller', ...over });
+    await rejectsWith(newBackupCodes(user.id, { token: randomUUID(), sid: SID }), 'Backup codes come with 2-step sign-in by authenticator app');
+    expect(mockDb.twoFactorBackupCode.rows).toHaveLength(0);
+  });
+
+  it('GET /auth/2fa says how many are left (authenticator only)', async () => {
+    const { user, first } = await seller();
+    const r: any = await confirmItsYou(user.id, SID, { password: PASSWORD });
+    await confirmItsYou(user.id, SID, { reauth_id: r.reauth_id, code: first[0] });
+    await expect(getTwoFactorStatus(user.id)).resolves.toMatchObject({ method: 'totp', backup_codes_left: 7, backup_codes_total: 8 });
+    const emailUser = addUser({ twoFactorEnabled: true, twoFactorMethod: 'email' });
+    await expect(getTwoFactorStatus(emailUser.id)).resolves.toMatchObject({ method: 'email', backup_codes_left: 0, backup_codes_total: 0 });
+  });
+
+  it('over HTTP: 200 with the codes, logged as backup_codes_made; refusals are 400 with nothing logged', async () => {
+    const { user, secret } = await seller();
+    const proof = await tokenFor(user, SID, () => totpCode(secret));
+    const req = (body: Row) => ({ user: { user_id: user.id, sid: SID }, body }) as unknown as Request;
+
+    const old = fakeRes();
+    await authController.newBackupCodes(req({}), old as unknown as Response);
+    expect(old.statusCode).toBe(400);
+    expect(old.body).toMatchObject({ success: false, error: 'Update the app to change this.' });
+    expect(recordAuditEventSafe).not.toHaveBeenCalled();
+
+    const res = fakeRes();
+    await authController.newBackupCodes(req({ reauth_token: proof.token }), res as unknown as Response);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({ success: true, message: 'New backup codes made' });
+    expect(res.body.data.codes).toHaveLength(8);
+    expect(recordAuditEventSafe).toHaveBeenCalledTimes(1);
+    expect(recordAuditEventSafe).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'backup_codes_made', resourceType: 'user', resourceId: user.id, userId: user.id, changes: { count: 8 } })
+    );
   });
 });

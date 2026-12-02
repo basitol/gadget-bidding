@@ -756,7 +756,8 @@ export const AuctionDetailScreen: React.FC<AuctionDetailScreenProps> = ({
               <Switch
                 value={autoMode}
                 onValueChange={setAutoMode}
-                trackColor={{ false: colors.border, true: colors.primary }}
+                trackColor={{ false: colors.textMuted, true: colors.primary }}
+                ios_backgroundColor={colors.textMuted}
                 thumbColor="#FFFFFF"
                 accessibilityLabel="Auto-bid"
               />

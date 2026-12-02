@@ -20,6 +20,7 @@ import { useReloadOnReconnect } from '../../../store/networkStore';
 import { Label, Timeline, TimelineStep, TINT } from '../onboarding/kit';
 import { moneyService, SellerOrderDetail, STEP_KEYS, atWhen, longDay, naira, shortDay, shortWhen } from './api';
 import { SoldView } from '../hub/SoldScreen';
+import { useIsStoreStaff } from '../../../hooks';
 
 /**
  * One sold order, for the seller (route 'SellerOrder', { orderId }): where it is in the six steps,
@@ -183,6 +184,8 @@ const timelineOf = (o: SellerOrderDetail): TimelineStep[] => {
 export const SellerOrderScreen: React.FC<{ navigation: any; route: { params?: { orderId?: string } } }> = ({ navigation, route }) => {
   const orderId = route.params?.orderId ?? '';
   const now = useNow(30_000);
+  // Store staff see the order, not the store's payouts.
+  const staff = useIsStoreStaff();
   const [order, setOrder] = useState<SellerOrderDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -259,7 +262,7 @@ export const SellerOrderScreen: React.FC<{ navigation: any; route: { params?: { 
     <PrimaryButton label="Show collection code" onPress={() => go('HubCollect')} />
   ) : failed ? (
     <PrimaryButton label="See what the hub found" onPress={() => go('HubInspection')} />
-  ) : order.payout.batch ? (
+  ) : order.payout.batch && !staff ? (
     <SecondaryButton label="See payout" onPress={() => navigation.navigate('PayoutDetail', { payoutId: order.payout.batch!.id })} />
   ) : order.case ? (
     <SecondaryButton
