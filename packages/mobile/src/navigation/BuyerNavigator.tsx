@@ -15,6 +15,7 @@ import {
   PaymentMethodsScreen,
   PersonalDetailsScreen,
   SecurityScreen,
+  WithdrawalAccountScreen,
   BuyerNotificationsScreen,
   AuctionScreen,
   PlaceBidScreen,
@@ -169,6 +170,7 @@ export const BuyerNavigator: React.FC = () => {
       />
       {/* Also available above tabs so detail flows can open wallet full-screen */}
       <RootStack.Screen name="Wallet" component={WalletScreen as any} />
+      <RootStack.Screen name="WithdrawalAccount" component={WithdrawalAccountScreen as any} />
     </RootStack.Navigator>
   );
 };

@@ -1459,15 +1459,36 @@ const testIdempotentWithdraw = async () => {
     const later = await apiPost('/wallet/withdraw', as, { key: both, body: { amount: 5000 } });
     assert(later.replayed && later.text === ran.text, 'A retry after the simultaneous pair did not get the stored answer');
 
-    // Buyers' withdraw is still off (503): the same route, so the answer is kept and replayed too.
+    // Buyers (owner's rule): their own-name withdrawal account first; the answer is kept and replayed too.
     const buyer = await createUser('bidder', 15102, 9000);
     const buyerKey = newKey();
     const body = { amount: 5000, bank_code: '001', account_number: '0000000002', account_name: 'Payment E2E Buyer' };
     const off = await apiPost('/wallet/withdraw', buyer, { key: buyerKey, body });
     const offAgain = await apiPost('/wallet/withdraw', buyer, { key: buyerKey, body });
-    assert(off.status === 503, `Buyer withdraw should be off (503), got ${off.status}`);
+    assert(off.status === 403 && off.body?.code === 'WITHDRAWAL_ACCOUNT_REQUIRED', `Buyer without an account: ${off.status} ${off.text}`);
     assertReplay(off, offAgain, 'Buyer withdraw');
     assert((await walletBalance(buyer.id)) === 9000, 'Buyer withdraw moved money');
+
+    // With an account in their name but 2-step off: refused.
+    await prisma.user.update({
+      where: { id: buyer.id },
+      data: { payoutBankCode: '001', payoutBankName: 'E2E Test Bank', payoutAccountNumber: '0000000002', payoutAccountName: 'Payment E2E Bidder 15102' },
+    });
+    const noTwoStep = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 5000 } });
+    assert(noTwoStep.status === 403 && noTwoStep.body?.code === 'TWO_STEP_REQUIRED', `Buyer without 2-step: ${noTwoStep.status} ${noTwoStep.text}`);
+    await prisma.user.update({ where: { id: buyer.id }, data: { twoFactorEnabled: true } });
+
+    const tooSmall = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 500 } });
+    assert(tooSmall.status === 400 && tooSmall.body?.code === 'BELOW_MINIMUM', `Below ₦1,000: ${tooSmall.status}`);
+
+    const ok = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 5000 } });
+    assert(ok.status === 200 && ok.body?.data?.reference, `Buyer withdrawal failed: ${ok.status} ${ok.text}`);
+    assert((await walletBalance(buyer.id)) === 4000, 'Buyer withdrawal took the wrong amount');
+
+    // A recent account change pauses it.
+    await prisma.user.update({ where: { id: buyer.id }, data: { payoutsPausedUntil: new Date(Date.now() + 3600_000) } });
+    const paused = await apiPost('/wallet/withdraw', buyer, { key: newKey(), body: { amount: 1000 } });
+    assert(paused.status === 403 && paused.body?.code === 'WITHDRAWALS_PAUSED', `Paused buyer withdrawal: ${paused.status}`);
   } finally {
     (walletService as any).sellerPayoutsOpen = payoutsOpen;
   }

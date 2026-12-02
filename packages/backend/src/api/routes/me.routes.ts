@@ -23,6 +23,11 @@ import { uploadGadgetImages } from '../middlewares/upload.middleware';
 import { uploadRateLimiter } from '../middlewares/security.middleware';
 import { biddingGate } from '../middlewares/appGate.middleware';
 import { idempotent } from '../middlewares/idempotency.middleware';
+import rateLimit from 'express-rate-limit';
+import { sharedRateLimitStore } from '../middlewares/rateLimitStore';
+import { authRateLimiter } from '../middlewares/security.middleware';
+import * as withdrawalAccount from '../../services/buyer/withdrawalAccount.service';
+import { ReauthError } from '../../services/auth/reauth.service';
 
 /**
  * /api/v1/me — the signed-in buyer's own things: profile, watchlist, auto-bids, alerts,
@@ -53,6 +58,71 @@ router.get('/auction-result/:auctionId', [uuid('auctionId')], handleValidationEr
 
 /** The "Confirm it's you" token (POST /auth/reauth) a sensitive change carries. */
 const reauthOf = (req: Request) => ({ token: req.body?.reauth_token, sid: req.user?.sid });
+
+/* ---- Withdrawal account (buyers): a bank account in their own name ---- */
+
+/** Errors keep their status and code (the app shows the message; REAUTH_* reopens "Confirm it's you"). */
+const withdrawalHandle =
+  (fn: (req: Request, userId: string) => Promise<unknown>, okMessage?: string) =>
+  async (req: Request, res: Response) => {
+    try {
+      if (!req.user) return sendError(res, 'User not authenticated', 401);
+      sendSuccess(res, await fn(req, req.user.user_id), okMessage);
+    } catch (error: any) {
+      if (error instanceof withdrawalAccount.WithdrawalAccountError || error instanceof ReauthError) {
+        const status = error instanceof ReauthError ? 403 : error.status;
+        return res.status(status).json({ success: false, error: error.message, code: (error as any).code });
+      }
+      logger.error(`${req.method} ${req.originalUrl}:`, error);
+      sendError(res, 'Something went wrong. Try again.', 500);
+    }
+  };
+
+/** Each check is a call to the bank. */
+const withdrawalCheckLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  store: sharedRateLimitStore('withdrawal_account_check'),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: 'Too many account checks. Wait a few minutes and try again.' },
+});
+
+router.get('/withdrawal-account', withdrawalHandle((_req, uid) => withdrawalAccount.getWithdrawalAccount(uid)));
+router.get(
+  '/withdrawal-account/check',
+  withdrawalCheckLimiter,
+  [
+    query('bank_code').isString().trim().notEmpty().withMessage('Pick your bank.'),
+    query('account_number').isString().trim().matches(/^\d{10}$/).withMessage('Account numbers are 10 digits.'),
+  ],
+  handleValidationErrors,
+  withdrawalHandle((req, uid) =>
+    withdrawalAccount.checkWithdrawalAccount(uid, {
+      bankCode: String(req.query.bank_code),
+      accountNumber: String(req.query.account_number),
+    })
+  )
+);
+router.put(
+  '/withdrawal-account',
+  authRateLimiter,
+  [
+    body('bank_code').isString().trim().notEmpty().withMessage('Pick your bank.'),
+    body('account_number').isString().trim().matches(/^\d{10}$/).withMessage('Account numbers are 10 digits.'),
+  ],
+  handleValidationErrors,
+  withdrawalHandle(
+    (req, uid) =>
+      withdrawalAccount.setWithdrawalAccount(
+        uid,
+        { bankCode: String(req.body.bank_code).trim(), accountNumber: String(req.body.account_number).trim() },
+        { token: req.body?.reauth_token, sid: req.user?.sid },
+        req
+      ),
+    'Withdrawal account saved'
+  )
+);
 
 /* ---- Change email or phone with a code (sent to the new one); starting needs reauth_token ---- */
 router.post('/contact/start', codeSendRateLimiter,

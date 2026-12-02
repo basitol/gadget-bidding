@@ -9,6 +9,7 @@ import * as savedCardService from '../../services/buyer/savedCard.service';
 import * as riskService from '../../services/risk/risk.service';
 import * as auditService from '../../services/audit/audit.service';
 import * as payoutAccountService from '../../services/seller/payoutAccount.service';
+import * as withdrawalAccountService from '../../services/buyer/withdrawalAccount.service';
 import { query } from '../../config/database';
 import logger from '../../utils/logger';
 import { safeErrorMessage, USER_ERRORS } from '../../utils/errors';
@@ -231,9 +232,11 @@ const refuse = (res: Response, status: number, error: string, code: string, extr
  * POST /api/v1/wallet/withdraw { amount }
  *
  * Sellers: always paid to their saved payout account (bank details in the body are ignored),
- * and only once they have one and 2-step sign-in is on. Everyone else: still disabled.
+ * and only once they have one and 2-step sign-in is on. Buyers: the same, to their withdrawal
+ * account in their own name (withdrawBuyer). Everyone else: disabled.
  */
 export const withdraw = async (req: Request, res: Response) => {
+  if (req.user?.role === 'bidder') return withdrawBuyer(req, res);
   if (req.user?.role !== 'seller') {
     return sendError(res, USER_ERRORS.WITHDRAWALS_DISABLED, 503);
   }
@@ -305,6 +308,78 @@ export const withdraw = async (req: Request, res: Response) => {
     }
     logger.error('Seller withdraw error:', error);
     sendError(res, "We couldn't start your payout. Try again.", 500);
+  }
+};
+
+/**
+ * A buyer's withdrawal (owner's rule, 2026-12-02): to their withdrawal account in their own name
+ * (/me/withdrawal-account), 2-step sign-in on, at least ₦1,000, not while a recent account change
+ * pauses it. Sent like a seller's (Paystack transfer, same live switch).
+ */
+const withdrawBuyer = async (req: Request, res: Response) => {
+  const userId = req.user!.user_id;
+  try {
+    const { account, twoStepEnabled, pausedUntil } = await withdrawalAccountService.getWithdrawalReadiness(userId);
+    const missing = [!account && 'withdrawal_account', !twoStepEnabled && 'two_step'].filter(Boolean);
+    if (!account) {
+      return refuse(res, 403, 'Add your bank account first.', 'WITHDRAWAL_ACCOUNT_REQUIRED', { missing });
+    }
+    if (!twoStepEnabled) {
+      return refuse(res, 403, 'Turn on 2-step sign-in before you withdraw.', 'TWO_STEP_REQUIRED', { missing });
+    }
+    if (pausedUntil) {
+      const day = pausedUntil.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Africa/Lagos' });
+      return refuse(res, 403, `Withdrawals resume on ${day}: your bank account changed recently.`, 'WITHDRAWALS_PAUSED', {
+        resumes_at: pausedUntil.toISOString(),
+      });
+    }
+    const amount = Number(req.body.amount);
+    if (!Number.isInteger(amount)) {
+      return refuse(res, 400, 'Enter a whole naira amount, like 25000.', 'INVALID_AMOUNT');
+    }
+    if (amount < withdrawalAccountService.MIN_WITHDRAWAL) {
+      return refuse(res, 400, `The least you can withdraw is ₦${withdrawalAccountService.MIN_WITHDRAWAL.toLocaleString('en-NG')}.`, 'BELOW_MINIMUM');
+    }
+    if (!walletService.sellerPayoutsOpen()) {
+      return sendError(res, USER_ERRORS.WITHDRAWALS_DISABLED, 503);
+    }
+
+    const sent = await walletService.withdrawToPayoutAccount(userId, amount, account);
+    const to = payoutAccountService.maskAccount(account);
+    auditService.recordAuditEventSafe({
+      req,
+      action: 'buyer_withdrawal_requested',
+      resourceType: 'wallet_transaction',
+      resourceId: sent.id,
+      changes: { amount, reference: sent.reference, bank_name: to.bank_name, account_last4: to.account_number_last4 },
+    });
+    sendSuccess(
+      res,
+      { transaction_id: sent.id, reference: sent.reference, amount, status: sent.status, payout_account: to },
+      `On its way to ${to.bank_name} ••••${to.account_number_last4}.`
+    );
+  } catch (error: unknown) {
+    if (error instanceof walletService.PayoutSendError) {
+      return refuse(res, 502, error.message.replace('payout', 'withdrawal'), 'PAYOUT_NOT_SENT');
+    }
+    if (error instanceof withdrawalAccountService.WithdrawalAccountError) {
+      return refuse(res, error.status, error.message, error.code ?? 'WITHDRAWAL_REFUSED');
+    }
+    const message = error instanceof Error ? error.message : '';
+    if (message.startsWith('Insufficient available balance')) {
+      const available = Math.max(0, Math.floor(await walletService.getAvailableBalance(userId).catch(() => 0)));
+      return refuse(
+        res,
+        400,
+        `That's more than you can withdraw. You can withdraw up to ₦${available.toLocaleString('en-NG')}.`,
+        'INSUFFICIENT_BALANCE'
+      );
+    }
+    if (message.startsWith('Wallet is locked')) {
+      return refuse(res, 403, 'Your wallet is locked. Contact support.', 'WALLET_LOCKED');
+    }
+    logger.error('Buyer withdraw error:', error);
+    sendError(res, "We couldn't start your withdrawal. Try again.", 500);
   }
 };
 

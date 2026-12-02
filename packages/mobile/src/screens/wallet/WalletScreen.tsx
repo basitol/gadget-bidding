@@ -25,7 +25,7 @@ import { WebView, WebViewNavigation } from 'react-native-webview';
 import { WalletCard, Button, EmptyState, LoadingScreen, BottomSheet } from '../../components';
 import { useIsTabRoot } from '../../hooks';
 import { useAuthStore, useWalletStore } from '../../store';
-import { walletService, payoutService, PayoutError } from '../../services';
+import { walletService, payoutService, PayoutError, withdrawalService } from '../../services';
 import type { PayoutAccountState } from '../../services';
 import {
   formatCurrency,
@@ -69,33 +69,45 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
   const userEmail = useAuthStore(state => state.user?.email);
   // Sellers are paid to their saved payout account, once they have one and 2-step sign-in is on.
   const isSeller = useAuthStore(state => state.user?.role === 'seller');
+  // Buyers: to their bank account in their own name, with 2-step sign-in on (same withdraw call).
+  const isBuyer = useAuthStore(state => state.user?.role === 'bidder');
+  const paysOut = isSeller || isBuyer;
   const [payout, setPayout] = useState<PayoutAccountState | null>(null);
   const [payoutLoadError, setPayoutLoadError] = useState<string | null>(null);
+  const [buyerWithdraw, setBuyerWithdraw] = useState<{ open: boolean; min: number; pausedUntil: string | null } | null>(null);
+  const accountRoute = isSeller ? 'PayoutAccount' : 'WithdrawalAccount';
+  const twoStepRoute = isSeller ? 'TwoStepSetup' : 'Security';
 
   const loadPayout = useCallback(async () => {
     setPayoutLoadError(null);
     try {
-      setPayout(await payoutService.get());
+      if (isSeller) {
+        setPayout(await payoutService.get());
+      } else {
+        const w = await withdrawalService.get();
+        setPayout({ account: w.account, business_name: null, two_step_enabled: w.two_step_enabled });
+        setBuyerWithdraw({ open: w.open, min: w.min_amount, pausedUntil: w.withdrawals_paused_until });
+      }
     } catch (error) {
       setPayoutLoadError(
         error instanceof Error && error.message ? error.message : "We couldn't load your payout account."
       );
     }
-  }, []);
+  }, [isSeller]);
 
   const openWithdraw = () => {
     setShowWithdrawModal(true);
-    if (isSeller) loadPayout();
+    if (paysOut) loadPayout();
   };
 
   // Back from adding the account or turning on 2-step: show the up-to-date state.
   useFocusEffect(
     useCallback(() => {
-      if (isSeller) loadPayout();
-    }, [isSeller, loadPayout])
+      if (paysOut) loadPayout();
+    }, [paysOut, loadPayout])
   );
 
-  const goFix = (route: 'PayoutAccount' | 'TwoStepSetup') => {
+  const goFix = (route: string) => {
     setShowWithdrawModal(false);
     (navigation as any).navigate(route);
   };
@@ -283,7 +295,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
       return;
     }
 
-    if (isSeller) {
+    if (paysOut) {
       setIsProcessing(true);
       try {
         const { payout: sent, message } = await payoutService.withdraw(amount);
@@ -297,7 +309,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
         await refreshWallet();
       } catch (error) {
         const code = error instanceof PayoutError ? error.code : undefined;
-        if (code === 'PAYOUT_ACCOUNT_REQUIRED' || code === 'TWO_STEP_REQUIRED') {
+        if (code === 'PAYOUT_ACCOUNT_REQUIRED' || code === 'WITHDRAWAL_ACCOUNT_REQUIRED' || code === 'TWO_STEP_REQUIRED') {
           await loadPayout(); // the sheet now shows what's missing
         } else {
           useToastStore.getState().show(
@@ -566,7 +578,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
             </TouchableOpacity>
           </View>
 
-          {isSeller ? (
+          {paysOut ? (
             <View style={styles.modalBody}>
               {!payout ? (
                 payoutLoadError ? (
@@ -579,13 +591,15 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
                 )
               ) : !payout.account || !payout.two_step_enabled ? (
                 <>
-                  <Text style={styles.payoutLead}>Before your first payout</Text>
+                  <Text style={styles.payoutLead}>{isSeller ? 'Before your first payout' : 'Before you withdraw'}</Text>
                   {!payout.account ? (
                     <View style={styles.payoutStep}>
                       <Ionicons name="business-outline" size={20} color={colors.text} />
                       <View style={styles.payoutStepText}>
-                        <Text style={styles.payoutStepTitle}>Add your payout account</Text>
-                        <Text style={styles.payoutStepSub}>Must be in your registered business name.</Text>
+                        <Text style={styles.payoutStepTitle}>{isSeller ? 'Add your payout account' : 'Add your bank account'}</Text>
+                        <Text style={styles.payoutStepSub}>
+                          {isSeller ? 'Must be in your registered business name.' : 'Must be in your name.'}
+                        </Text>
                       </View>
                     </View>
                   ) : null}
@@ -594,17 +608,24 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
                       <Ionicons name="shield-checkmark-outline" size={20} color={colors.text} />
                       <View style={styles.payoutStepText}>
                         <Text style={styles.payoutStepTitle}>Turn on 2-step sign-in</Text>
-                        <Text style={styles.payoutStepSub}>Required before your first payout.</Text>
+                        <Text style={styles.payoutStepSub}>
+                          {isSeller ? 'Required before your first payout.' : 'Required before you withdraw.'}
+                        </Text>
                       </View>
                     </View>
                   ) : null}
                   {!payout.account ? (
-                    <Button title="Add payout account" onPress={() => goFix('PayoutAccount')} fullWidth size="lg" />
+                    <Button
+                      title={isSeller ? 'Add payout account' : 'Add bank account'}
+                      onPress={() => goFix(accountRoute)}
+                      fullWidth
+                      size="lg"
+                    />
                   ) : null}
                   {!payout.two_step_enabled ? (
                     <Button
                       title="Turn on 2-step sign-in"
-                      onPress={() => goFix('TwoStepSetup')}
+                      onPress={() => goFix(twoStepRoute)}
                       variant={payout.account ? 'primary' : 'outline'}
                       fullWidth
                       size="lg"
@@ -629,7 +650,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
                       </Text>
                       <Text style={styles.payoutStepSub}>{payout.account.account_name}</Text>
                     </View>
-                    <TouchableOpacity onPress={() => goFix('PayoutAccount')} hitSlop={8} accessibilityRole="button">
+                    <TouchableOpacity onPress={() => goFix(accountRoute)} hitSlop={8} accessibilityRole="button">
                       <Text style={styles.payoutChange}>Change</Text>
                     </TouchableOpacity>
                   </View>
@@ -648,7 +669,13 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
                   <View style={styles.withdrawInfo}>
                     <Ionicons name="information-circle-outline" size={20} color={colors.primary} />
                     <Text style={styles.withdrawInfoText}>
-                      Payouts only go to your payout account. Minimum withdrawal is ₦1,000.
+                      {isSeller
+                        ? 'Payouts only go to your payout account. Minimum withdrawal is ₦1,000.'
+                        : buyerWithdraw && !buyerWithdraw.open
+                          ? "Withdrawals aren't open yet. Your money stays safe in your wallet."
+                          : buyerWithdraw?.pausedUntil
+                            ? `Withdrawals resume on ${formatDateTime(buyerWithdraw.pausedUntil)}: your bank account changed recently.`
+                            : `Withdrawals only go to your bank account in your name. Minimum ₦${(buyerWithdraw?.min ?? 1000).toLocaleString()}.`}
                     </Text>
                   </View>
 
@@ -660,6 +687,7 @@ export const WalletScreen: React.FC<{ route?: any }> = ({ route }) => {
                     }
                     onPress={handleWithdraw}
                     loading={isProcessing}
+                    disabled={isBuyer && (!buyerWithdraw?.open || !!buyerWithdraw?.pausedUntil)}
                     fullWidth
                     size="lg"
                   />
