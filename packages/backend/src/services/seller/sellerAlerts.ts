@@ -5,6 +5,9 @@ import { alreadyNotified, createNotification } from '../notification/notificatio
 import { dropoffDueAt, dropoffDueOf } from '../order/order.service';
 import { caseLabel } from '../buyer/case.service';
 import { CASE_REPLY_HOURS } from './sellerTabs.service';
+import { CATEGORY, Category, FeedFilter, isMoneyAlert, kindOf } from '../notification/sellerAlertKinds';
+
+export { isMoneyAlert };
 
 /**
  * The seller app's alerts (design › Seller › Notifications) and its notifications feed.
@@ -262,54 +265,7 @@ export const notifySellerHubPassed = (orderId: string) =>
 /* The feed                                                            */
 /* ------------------------------------------------------------------ */
 
-export type FeedFilter = 'all' | 'sales' | 'listings' | 'money';
-type Category = 'sales' | 'listings' | 'money' | 'other';
-
-/** What an alert is about. New alerts carry data.kind; older ones are read from their type. */
-const kindOf = (type: string, data: Record<string, any>): string => {
-  if (data.kind) return String(data.kind);
-  switch (type) {
-    case 'payment_received':
-      return 'sold';
-    case 'listing_bid':
-      return 'new_bid';
-    case 'auction_won':
-      return 'bidding_ended';
-    case 'auction_lost':
-    case 'auction_no_sale':
-      return 'unsold';
-    case 'auction_created':
-      return 'approved';
-    case 'dispute_opened':
-    case 'dispute_updated':
-      return data.disputeId ? 'case' : 'other';
-    case 'order_delivered':
-    case 'order_shipped':
-    case 'fulfillment_updated':
-      return 'order';
-    case 'support_message':
-      return 'support';
-    case 'seller_application':
-      return 'application';
-    default:
-      return 'other';
-  }
-};
-
-const CATEGORY: Record<string, Category> = {
-  sold: 'sales',
-  bidding_ended: 'sales',
-  case: 'sales',
-  hub_passed: 'sales',
-  order: 'sales',
-  new_bid: 'listings',
-  changes: 'listings',
-  turned_down: 'listings',
-  approved: 'listings',
-  unsold: 'listings',
-  payout: 'money',
-  payout_account: 'money',
-};
+export type { FeedFilter };
 
 type Row = {
   id: string;
@@ -320,10 +276,6 @@ type Row = {
   is_read: boolean;
   created_at: Date;
 };
-
-/** Payouts and the payout account: the store owner's alone (staff never see them). */
-export const isMoneyAlert = (type: string, data: Record<string, any>) =>
-  type.startsWith('payout') || CATEGORY[kindOf(type, data)] === 'money';
 
 export const listSellerNotifications = async (
   sellerId: string,

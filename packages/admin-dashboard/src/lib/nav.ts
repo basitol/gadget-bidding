@@ -44,7 +44,7 @@ export type NavItem = {
   icon: LucideIcon;
   /** Paths that light this item up. */
   match: string[];
-  count?: keyof QueueCounts | 'tasks';
+  count?: Exclude<keyof QueueCounts, 'overdue' | 'targets'> | 'tasks';
   tint?: Tint;
   group: 'main' | 'queues' | 'settings';
   /** The role needs view on one of these to see it (Settings › Roles & permissions). Unset: everyone. */

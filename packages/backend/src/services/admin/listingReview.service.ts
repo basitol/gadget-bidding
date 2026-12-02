@@ -23,6 +23,7 @@ import { inspectionPassed } from '../order/order.service';
 import * as gadgetService from '../gadget/gadget.service';
 import { automaticChecks, compareRows, topCheck, type ChecksInput, type PriceRange } from './listingChecks';
 import { Page, Paged } from './paging';
+import { dueSoonBefore, overdueBefore, queueSummary as targetSummary, reviewTiming } from './reviewTargets';
 
 const num = (v: unknown) => (v == null ? null : Number(v));
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
@@ -131,15 +132,27 @@ const TAB_SQL: Record<QueueTab, string> = {
 /** Today in Lagos (midnight) as the session's wall clock, to compare with NOW()-stamped columns. */
 const LAGOS_TODAY = `(date_trunc('day', NOW() AT TIME ZONE 'Africa/Lagos') AT TIME ZONE 'Africa/Lagos')::timestamp`;
 
-export const queueSummary = async () => {
+export const queueSummary = async (now = new Date()) => {
   const [[counts], [reviews]] = await Promise.all([
-    query<{ pending: number; listed: number; changes: number; rejected: number; oldest: Date | null }>(
+    query<{
+      pending: number;
+      listed: number;
+      changes: number;
+      rejected: number;
+      oldest: Date | null;
+      overdue: number;
+      due_soon: number;
+    }>(
+      // A pending listing's updated_at is when it was (last) sent for review: the 24-hour clock.
       `SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending,
               count(*) FILTER (WHERE status = 'listed')::int AS listed,
               count(*) FILTER (WHERE status = 'rejected' AND NOT rejection_final)::int AS changes,
               count(*) FILTER (WHERE status = 'rejected' AND rejection_final)::int AS rejected,
-              MIN(updated_at::timestamptz) FILTER (WHERE status = 'pending') AS oldest
-       FROM gadgets`
+              MIN(updated_at::timestamptz) FILTER (WHERE status = 'pending') AS oldest,
+              count(*) FILTER (WHERE status = 'pending' AND updated_at::timestamptz < $1)::int AS overdue,
+              count(*) FILTER (WHERE status = 'pending' AND updated_at::timestamptz >= $1 AND updated_at::timestamptz < $2)::int AS due_soon
+       FROM gadgets`,
+      [overdueBefore('listing', now), dueSoonBefore('listing', now)]
     ),
     query<{ approved_today: number; avg_seconds: string | null; timed: number }>(
       `SELECT count(*) FILTER (WHERE decision = 'approved' AND decided_at >= ${LAGOS_TODAY})::int AS approved_today,
@@ -158,6 +171,13 @@ export const queueSummary = async () => {
       rejected: counts?.rejected ?? 0,
     },
     oldest_waiting_at: iso(counts?.oldest),
+    /** Waiting listings against the 24-hour review target. */
+    target: targetSummary('listing', {
+      waiting: counts?.pending ?? 0,
+      overdue: counts?.overdue ?? 0,
+      due_soon: counts?.due_soon ?? 0,
+      oldest_from: counts?.oldest ?? null,
+    }),
     approved_today: reviews?.approved_today ?? 0,
     /** Average minutes from entering the queue to a decision, last 7 days (null: nothing timed yet). */
     avg_review_minutes: avg != null && Number.isFinite(avg) ? Math.max(1, Math.round(avg / 60)) : null,
@@ -259,6 +279,8 @@ export const listQueue = async (tab: QueueTab, search: string, p: Page): Promise
       rejection_reason: r.rejection_reason,
       starting_price: num(r.starting_price),
       queued_at: iso(r.queued_at),
+      /** Waiting listings: when the review is due (24 hours after it was sent) and whether that's passed. */
+      review: r.status === 'pending' ? reviewTiming('listing', r.queued_at) : null,
       seller: r.seller_id ? { id: r.seller_id, name: r.seller_name ?? 'Seller', seller_code: sellerCode(r.seller_id) } : null,
       last_decision: r.decision ? { decision: r.decision, decided_at: iso(r.decided_at), by: r.reviewer_name } : null,
       auction: r.auction_id ? { id: r.auction_id, status: r.auction_status } : null,

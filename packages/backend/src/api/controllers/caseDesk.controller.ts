@@ -12,11 +12,17 @@ const fail = (res: Response, error: any, what: string) => {
   return sendError(res, 'That didn’t work. Try again.', 500);
 };
 
-/** { data, pagination, counts: { open, waiting, resolved } } */
+/** { data, pagination, counts: { open, waiting, resolved }, review_target } */
 export const getCaseQueue = async (req: Request, res: Response) => {
   try {
     const out = await caseQueue(req.query.tab, req.query.page, req.query.limit);
-    res.json({ success: true, data: out.data, pagination: out.pagination, counts: out.counts });
+    res.json({
+      success: true,
+      data: out.data,
+      pagination: out.pagination,
+      counts: out.counts,
+      review_target: out.review_target,
+    });
   } catch (error) {
     fail(res, error, 'queue');
   }

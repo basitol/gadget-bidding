@@ -115,13 +115,31 @@ function Rail({ active }: { active?: NavItem }) {
 
 /* ---------------- Sidebar ---------------- */
 
-function NavRow({ item, active, count, onNavigate }: { item: NavItem; active: boolean; count?: number | null; onNavigate?: () => void }) {
+function NavRow({
+  item,
+  active,
+  count,
+  overdue,
+  onNavigate,
+}: {
+  item: NavItem;
+  active: boolean;
+  count?: number | null;
+  /**
+   * Past the queue's review target: the count turns red (Failed). There's no room for the word in
+   * the sidebar, so it's in the row's label and tooltip; the queue page itself says "N overdue".
+   */
+  overdue?: number | null;
+  onNavigate?: () => void;
+}) {
   const tint = item.tint ? TINTS[item.tint] : null;
   return (
     <NavLink
       to={item.to}
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}
+      aria-label={count ? `${item.label}, ${count}${overdue ? `, ${overdue} overdue` : ''}` : undefined}
+      title={overdue ? `${overdue} past the review target` : undefined}
       className={cn(
         'flex h-11 items-center gap-3 rounded-[14px] px-3 text-[15px] text-ink transition-colors duration-150 hover:bg-white/60 focus-visible:outline-2 focus-visible:outline-blue-brand',
         active && 'gb-elev bg-white'
@@ -137,7 +155,7 @@ function NavRow({ item, active, count, onNavigate }: { item: NavItem; active: bo
       <span className="min-w-0 flex-1 truncate">{item.label}</span>
       {count ? (
         tint ? (
-          <span className="text-[13px] font-medium tabular-nums" style={{ color: TINTS.amber.fg }}>
+          <span className="text-[13px] font-medium tabular-nums" style={{ color: overdue ? TINTS.red.fg : TINTS.amber.fg }}>
             {countLabel(count)}
           </span>
         ) : (
@@ -158,8 +176,19 @@ function SidebarBody({ active, onNavigate }: { active?: NavItem; onNavigate?: ()
   const roleName = me?.role?.name ?? 'Admin';
   const [queuesOpen, setQueuesOpen] = useState(true);
   const countOf = (item: NavItem) => (item.count === 'tasks' ? tasks : item.count ? counts?.[item.count] : undefined);
+  const overdueOf = (item: NavItem) =>
+    item.count === 'kyb' || item.count === 'listing_review' || item.count === 'inspection_hub' || item.count === 'disputes'
+      ? counts?.overdue?.[item.count]
+      : undefined;
   const row = (item: NavItem) => (
-    <NavRow key={item.key} item={item} active={active?.key === item.key} count={countOf(item)} onNavigate={onNavigate} />
+    <NavRow
+      key={item.key}
+      item={item}
+      active={active?.key === item.key}
+      count={countOf(item)}
+      overdue={overdueOf(item)}
+      onNavigate={onNavigate}
+    />
   );
 
   return (

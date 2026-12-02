@@ -35,6 +35,8 @@ const run = (fn: (req: Request) => Promise<unknown>, message?: string) => async 
 };
 
 const me = (req: Request) => req.user!.user_id;
+/** Who's acting: the staff member when staff act for the store, else the owner. */
+const actor = (req: Request) => req.staff?.user_id ?? req.user!.user_id;
 const id = (req: Request) => String(req.params.auctionId);
 
 router.get(
@@ -47,11 +49,11 @@ router.patch(
 );
 router.post(
   '/:auctionId/end',
-  run(req => manage.endListing(me(req), id(req), req.body?.reason), 'Listing ended')
+  run(req => manage.endListing(me(req), id(req), req.body?.reason, actor(req)), 'Listing ended')
 );
 router.post(
   '/:auctionId/end-early',
-  run(req => manage.endEarly(me(req), id(req), req.body ?? {}))
+  run(req => manage.endEarly(me(req), id(req), req.body ?? {}, actor(req)))
 );
 router.post(
   '/:auctionId/bidder-note',
@@ -67,7 +69,7 @@ router.delete(
 );
 router.get(
   '/:auctionId/relist',
-  run(req => manage.getRelistView(me(req), id(req)))
+  run(req => manage.getRelistView(me(req), id(req), actor(req)))
 );
 // Relisting is a new listing: the same gate as "List a gadget" (403 with its code, e.g. LISTINGS_PAUSED).
 router.post(

@@ -75,7 +75,7 @@ const SECTIONS: { title: string; body: string[] }[] = [
     title: 'Inspection',
     body: [
       `Hub staff check the gadget against your listing. If it fails, the buyer is refunded and you collect it or we return it for ${naira(P.returnDeliveryFee)}.`,
-      `Uncollected items: free for ${P.freeCollectionDays} days, then ${naira(P.storageFeePerDay)} a day. After ${P.disposeAfterDays} days we may dispose of them.`,
+      `Uncollected items: free for ${P.freeCollectionDays} days, then ${naira(P.storageFeePerDay)} a day, taken from your payouts. We remind you on day ${P.storageWarningDays.join(' and day ')}. After ${P.disposeAfterDays} days we may dispose of them.`,
       `${P.failedSaleLimit} refunded sales in ${P.failedSaleWindowDays} days pause new listings.`,
     ],
   },

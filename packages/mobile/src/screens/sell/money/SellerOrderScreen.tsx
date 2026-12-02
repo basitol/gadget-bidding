@@ -171,7 +171,8 @@ const timelineOf = (o: SellerOrderDetail): TimelineStep[] => {
       return {
         title: "Didn't pass inspection",
         sub: o.inspection ? `${o.inspection.passed} of ${o.inspection.total} checks passed` : 'See what the hub found',
-        state,
+        // A failed check is a result, not something in progress: the Failed colour, not blue.
+        state: 'failed',
       };
     }
     if (key === 'sold' && o.stage === 'unpaid') sub = 'Waiting for payment';

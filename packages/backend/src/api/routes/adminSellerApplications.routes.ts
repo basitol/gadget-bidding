@@ -55,6 +55,7 @@ router.get(
         success: true,
         data: data.items,
         counts: data.counts,
+        review_target: data.review_target,
         pagination: { page, limit, total: data.total, totalPages: Math.ceil(data.total / limit) },
       });
     } catch (error: any) {

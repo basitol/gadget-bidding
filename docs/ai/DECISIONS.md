@@ -101,6 +101,8 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 
 ## Orders, hub and delivery
 
+- **Hub storage (owner's pick, 2026-12-02).** An item waiting at the hub for its seller (failed check + collect, a buyer's return not being sent back by rider, another refunded order still at the hub) is free through the end of Lagos day 7 of the wait; days 8–30 are ₦1,000 each as a pending `SellerCharge` (one per order per day, unique `seller_charges(order_id, storage_day)`), taken off payouts like rider charges; from day 31 our team may dispose of it (display only, no dispose action yet). Reminders on day 14 and 25. Rules in `hubStorage.logic.ts`; the job runs every 15 minutes, before payouts. — *Daily rows keep "charges taken whole" and make the job safe to repeat and catch up.*
+
 - **Buyer order stages map onto existing fulfilment statuses; per-stage times come from `order_events`, written by DB trigger `orders_record_event`.** — *Covers every code path that moves an order without touching each one.*
 - **Hub inspection: 7 fixed checks in `orders.inspection`; an order can't leave the hub until all 7 pass.** Buyers see only `{passed,total,at}`.
 - **Seller drop-off deadline = 6:00 pm Lagos (fixed UTC+1) on the next hub working day (Mon–Sat) after the paid event.** — *No `paid_at` column; Lagos has no DST; avoids Hermes Intl gaps.*
@@ -138,6 +140,9 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 
 ## Sellers
 
+- **Store staff get the store's work alerts live and on their phones (2026-12-02).** Staff sockets join `store:<sellerId>`; `createNotification` sends a seller's sales and listing alerts (`isStoreWorkAlert`, `notification/sellerAlertKinds.ts`) to that room and pushes them to staff, following the store's switches and quiet hours. Payouts, the owner's support chat and application stay with the owner. Removing someone disconnects their sockets; removed staff can't reconnect.
+- **The owner sees what each staff member did, from the audit log (`GET /seller/store/staff/:id/activity`, owner only).** `staffActivity.logic.ts` turns `store_staff_action` rows into plain words, newest 50. Removing staff writes `store_staff_removed`, so `NOT_ON_TEAM` says "You were removed from {store}…" and the app signs out on that code. `auctions.ended_by` records who ended a listing early ("Ended by you" / "Ended by {first name}").
+
 - **Seller onboarding = `seller_applications`** (draft → in_review → approved | needs_info | rejected). CAC/BN number is checked manually by staff — no fake automatic checks. Documents are private (Cloudinary `private` + 10-minute signed links).
 - **Seller app tabs: Home · Listings · Orders · Payouts · Store.**
 - **Seller alerts carry `data.kind`; new-bid alerts are one notification per listing updated in place, pushing at most every 30 min.**
@@ -146,6 +151,7 @@ Format: **Decision** — *why*. Newest at the bottom of each section. Raw source
 
 ## Admin
 
+- **Review targets (owner's pick, 2026-12-02): KYB 24 h, listings 24 h, hub check 8 h, cases 48 h** (`services/admin/reviewTargets.ts`). Clocks: KYB from the latest sent / fix sent / second review; listing from `gadgets.updated_at` while pending; hub from the latest `received_by_backoffice` event or `second_check_at`; case from `created_at`. The server returns `due_at`, `overdue`, `due_soon` (<3 h); Overview, sidebar counts and each queue show them. Hub counter codes take the real format (`GB-…`, `CL-…`, `RT-…`); digits alone are refused.
 - **Admin session in httpOnly SameSite=Strict cookies (2026-12-02).** Requested with `X-Auth-Mode: cookie`; `gb_admin_at` (Path=/) and `gb_admin_rt` (Path=/api/v1/auth), host-only on the API; changes need `X-CSRF-Token` = HMAC(sid). CORS credentials and the socket cookie only from `FRONTEND_URL` (must be exactly `https://admin.gadgetsbidding.com`). The dashboard must be same-site with the API, so `*.vercel.app` previews can't sign in. The app keeps Bearer tokens. — *No token readable by page script.*
 - **Admin "Reset 2-step" for sellers (owner's pick, 2026-12-02).** Super admin only, after "Confirm it's you": 2-step off, backup codes and trusted devices cleared, every session signed out, seller emailed, payouts paused 72 h (a longer pause is kept), audited `seller_two_step_reset`. Button on the seller's admin page.
 - **Admin site Content-Security-Policy (2026-12-02, `packages/admin-dashboard/vercel.json`).** Scripts only from the site; inline styles allowed (sonner injects a `<style>`); images from https/data/blob; fonts bundled; `connect-src` only `api.gadgetsbidding.com` (https + wss); no framing; `object-src 'none'`. A new outside host (analytics, another API) must be added there. Tokens are still in localStorage (moving them to cookies is a bigger change, not done). — *Limits what injected script could do with the stored tokens.*

@@ -6,6 +6,7 @@ import { Case, sellerCaseService } from '../../../services/case.service';
 import { formatCurrency } from '../../../utils';
 import { Hero, Label, Note, TINT } from '../onboarding/kit';
 import { useIsStoreStaff } from '../../../hooks';
+import { lagosDayLabel } from '../hub/shared';
 import {
   useSellerCase,
   CaseLoading,
@@ -275,7 +276,9 @@ const ChosenReturn: React.FC<{ c: Case; onChange?: () => void }> = ({ c, onChang
         ? `On its way back to the hub${b.buyer_return_due_at ? `, due by ${dayLabel(b.buyer_return_due_at)}` : ''}. We'll tell you when it arrives.`
         : deliver
           ? "It's at the hub. Our rider will call before bringing it to your shop."
-          : `It's at the hub. Collect it by ${dayLabel(b.free_until)} for free; after that it's ${formatCurrency(b.storage_fee_per_day)} a day.`;
+          : `It's at the hub. Collect it by ${lagosDayLabel(b.free_until)} for free; after that it's ${formatCurrency(b.storage_fee_per_day)} a day, taken from your payouts.${
+              b.kept_until ? ` After ${lagosDayLabel(b.kept_until)} we may dispose of it.` : ''
+            }`;
 
   return (
     <GlassCard style={[cs.card, styles.chosen]}>

@@ -22,6 +22,10 @@ jest.mock('../../config/prisma', () => ({
 jest.mock('../../services/audit/audit.service', () => ({
   recordAuditEventSafe: (...a: unknown[]) => mockAudit(...a),
 }));
+const mockRemovedMessage = jest.fn();
+jest.mock('../../services/seller/staffActivity.service', () => ({
+  removedFromStoreMessage: (...a: unknown[]) => mockRemovedMessage(...a),
+}));
 
 import { authenticate, optionalAuth, sellerOnly } from './auth.middleware';
 import { generateAccessToken } from '../../utils/jwt';
@@ -146,9 +150,15 @@ describe('authenticate() for store staff', () => {
     expect(nexted).toBe(false);
     expect(res.statusCode).toBe(403);
     expect(res.body).toEqual({ success: false, error: 'Only the store owner can do this.', code: 'OWNER_ONLY' });
-    expect(mockStaffFind).not.toHaveBeenCalled();
+    // Filed under the store it was refused for, with who tried.
     expect(mockAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: STAFF, action: 'store_staff_refused', changes: expect.objectContaining({ code: 'OWNER_ONLY' }) })
+      expect.objectContaining({
+        userId: STAFF,
+        action: 'store_staff_refused',
+        resourceType: 'store',
+        resourceId: OWNER,
+        changes: expect.objectContaining({ code: 'OWNER_ONLY', status: 403, staff_id: ROW, staff_name: 'Ifeoma Okeke' }),
+      })
     );
   });
 
@@ -165,12 +175,36 @@ describe('authenticate() for store staff', () => {
     expect(req.staff).toBeUndefined();
   });
 
-  it('removed from the team: signed out (401, so the app’s refresh fails)', async () => {
+  it('removed from the team: signed out with which store and what to do (the app shows it)', async () => {
     mockStaffFind.mockResolvedValue(null);
+    mockRemovedMessage.mockResolvedValue('You were removed from QA Gadgets Ltd. Ask the owner if this is a mistake.');
     const { res, nexted } = await call(authenticate, 'GET', '/api/v1/seller/home');
     expect(nexted).toBe(false);
     expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({
+      success: false,
+      code: 'NOT_ON_TEAM',
+      error: 'You were removed from QA Gadgets Ltd. Ask the owner if this is a mistake.',
+    });
+    expect(mockRemovedMessage).toHaveBeenCalledWith(STAFF);
+  });
+
+  it('removed, store unknown: the general message, same code', async () => {
+    mockStaffFind.mockResolvedValue(null);
+    mockRemovedMessage.mockResolvedValue(null);
+    const { res } = await call(authenticate, 'GET', '/api/v1/auth/me');
+    expect(res.statusCode).toBe(401);
     expect(res.body.code).toBe('NOT_ON_TEAM');
+    expect(res.body.error).toMatch(/no longer on a store team/);
+  });
+
+  it('removed, asking for an owner-only route: still told they were removed, not "owner only"', async () => {
+    mockStaffFind.mockResolvedValue(null);
+    mockRemovedMessage.mockResolvedValue('You were removed from QA Gadgets Ltd. Ask the owner if this is a mistake.');
+    const { res } = await call(authenticate, 'GET', '/api/v1/seller/payouts');
+    expect(res.statusCode).toBe(401);
+    expect(res.body.code).toBe('NOT_ON_TEAM');
+    expect(mockAudit).not.toHaveBeenCalled();
   });
 
   it('a closed store turns staff sign-in off', async () => {

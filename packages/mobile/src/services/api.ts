@@ -140,6 +140,20 @@ api.interceptors.response.use(
       });
     }
 
+    // Store staff taken off the team: sign out now and say why ("You were removed from TechSwap
+    // Lagos. Ask the owner if this is a mistake."), instead of trying a refresh that can only fail.
+    if (
+      error.response?.status === 401 &&
+      gate?.code === 'NOT_ON_TEAM' &&
+      !isPublicAuthRequest(originalRequest?.url)
+    ) {
+      const reason =
+        (error.response?.data as { error?: string } | undefined)?.error ||
+        "You're no longer on a store team. Ask the store owner to add you again.";
+      await signOutLocally(reason);
+      return Promise.reject(error);
+    }
+
     if (
       error.response?.status === 401 &&
       !originalRequest._retry &&
@@ -214,34 +228,7 @@ api.interceptors.response.use(
         processQueue(refreshError, null);
 
         // Clear tokens and route the user back to the login screens.
-        await SecureStore.deleteItemAsync(STORAGE_KEYS.ACCESS_TOKEN);
-        await SecureStore.deleteItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
-        await SecureStore.deleteItemAsync(STORAGE_KEYS.USER);
-
-        try {
-          // Lazy require: authStore's service imports this module, so a static
-          // import would create a load-time cycle.
-          // eslint-disable-next-line @typescript-eslint/no-var-requires
-          const { useAuthStore } = require('../store/authStore');
-          useAuthStore.setState({
-            user: null,
-            interfaceType: null,
-            isAuthenticated: false,
-            isLoading: false,
-          });
-        } catch (navError) {
-          console.error('Failed to reset auth state:', navError);
-        }
-
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-var-requires
-          const { useToastStore } = require('../store/toastStore');
-          useToastStore
-            .getState()
-            .show('Session expired, please sign in again', 'info');
-        } catch (toastError) {
-          console.error('Failed to show session toast:', toastError);
-        }
+        await signOutLocally('Session expired, please sign in again');
 
         return Promise.reject(refreshError);
       } finally {
@@ -252,6 +239,57 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+/**
+ * Forget this phone's session and go back to the sign-in screens, with a note saying why.
+ * One note per sign-out: requests already in flight would otherwise each add one.
+ */
+let signingOut = false;
+async function signOutLocally(message: string) {
+  if (signingOut) return;
+  signingOut = true;
+  try {
+    await SecureStore.deleteItemAsync(STORAGE_KEYS.ACCESS_TOKEN);
+    await SecureStore.deleteItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
+    await SecureStore.deleteItemAsync(STORAGE_KEYS.USER);
+
+    try {
+      // Lazy require: authStore's service imports this module, so a static
+      // import would create a load-time cycle.
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { useAuthStore } = require('../store/authStore');
+      useAuthStore.setState({
+        user: null,
+        interfaceType: null,
+        isAuthenticated: false,
+        isLoading: false,
+      });
+    } catch (navError) {
+      console.error('Failed to reset auth state:', navError);
+    }
+
+    try {
+      // Live updates belong to the session that just ended.
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      require('./socket.service').socketService.disconnect();
+    } catch (socketError) {
+      console.error('Failed to close the live connection:', socketError);
+    }
+
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { useToastStore } = require('../store/toastStore');
+      useToastStore.getState().show(message, 'info');
+    } catch (toastError) {
+      console.error('Failed to show sign-out note:', toastError);
+    }
+  } finally {
+    // A later, separate sign-out shows its own note.
+    setTimeout(() => {
+      signingOut = false;
+    }, 3000);
+  }
+}
 
 export default api;
 

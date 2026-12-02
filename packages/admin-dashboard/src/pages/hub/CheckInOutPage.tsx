@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { refreshQueues } from '@/hooks/useQueues';
+import { refreshQueues, useQueues } from '@/hooks/useQueues';
 import { hubApi, type CounterMatch, type CounterMode, type CounterPerson } from '@/lib/hubApi';
 import { TINTS } from '@/lib/nav';
 import { cn } from '@/lib/utils';
@@ -38,6 +38,9 @@ const MODES: { key: CounterMode; label: string }[] = [
 
 const CHIP_TINT: Record<CounterPerson['role'], 'violet' | 'ok' | 'info'> = { owner: 'violet', staff: 'ok', buyer: 'info', rider: 'info' };
 
+/** How our codes look (order numbers are GB-<time>-<4>; the collection code swaps GB for CL). */
+const EXAMPLE = { order: 'GB-MX60KXGQ-EBF7', collect: 'CL-MX60KXGQ-EBF7' };
+
 function CheckInOutPage() {
   usePageCrumb('Check in / out');
   const [params, setParams] = useSearchParams();
@@ -52,7 +55,11 @@ function CheckInOutPage() {
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<string | null>(null);
   const codeId = useId();
+  const codeHelpId = useId();
   const shelfId = useId();
+  const { counts } = useQueues();
+  const lateChecks = counts?.overdue?.inspection_hub ?? 0;
+  const hubHours = counts?.targets?.hub;
 
   const reset = () => {
     setMatch(null);
@@ -178,6 +185,19 @@ function CheckInOutPage() {
         </div>
       ) : null}
 
+      {lateChecks ? (
+        <div className="mb-5">
+          <Note
+            tone="danger"
+            title={`${lateChecks} ${lateChecks === 1 ? 'item has' : 'items have'} waited ${hubHours ? `more than ${hubHours} hours` : 'past the target'} for the 7-point check`}
+          >
+            <Link to="/backoffice/queue" className="font-medium text-blue-press underline-offset-2 hover:underline">
+              See the inspection queue
+            </Link>
+          </Note>
+        </div>
+      ) : null}
+
       <div className="grid items-start gap-5 lg:grid-cols-2">
         <div className="flex flex-col gap-5">
           <Card
@@ -186,8 +206,8 @@ function CheckInOutPage() {
             title="1. Scan the code"
             description={
               mode === 'dropoff'
-                ? 'From the seller’s or staff member’s phone.'
-                : 'The order number for a buyer, or the collection code for a seller.'
+                ? 'The order number (GB-…) from the seller’s or staff member’s phone.'
+                : 'The order number (GB-…) for a buyer, or the collection code (CL-…) for a seller.'
             }
           >
             <form
@@ -205,7 +225,8 @@ function CheckInOutPage() {
                   id={codeId}
                   value={code}
                   onChange={e => setCode(e.target.value)}
-                  placeholder={mode === 'dropoff' ? 'GV-21015' : 'GV-21015 or CL-20910'}
+                  placeholder={mode === 'dropoff' ? EXAMPLE.order : EXAMPLE.collect}
+                  aria-describedby={codeHelpId}
                   autoComplete="off"
                   className="h-12 rounded-[12px] border-line bg-white text-[18px] tracking-[0.02em]"
                 />
@@ -213,6 +234,12 @@ function CheckInOutPage() {
                   {finding ? 'Finding…' : 'Find'}
                 </Button>
               </div>
+              <p id={codeHelpId} className="text-[13px] text-slate">
+                {mode === 'dropoff'
+                  ? `Order numbers look like ${EXAMPLE.order}. The part after GB- is enough.`
+                  : `Buyers show the order number (${EXAMPLE.order}). Sellers collecting a failed item show ${EXAMPLE.collect}.`}{' '}
+                A buyer’s return code (RT-…) is recorded on its case.
+              </p>
 
               {findError ? (
                 <Note tone="danger" title={findError.text}>

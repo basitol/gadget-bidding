@@ -18,6 +18,7 @@ import { profileByKey } from '@gadget-bidding/shared';
 import { hubAdminSummary } from '../../services/seller/hub.service';
 import { hasOpenChargeback } from '../../services/payment/paystackDisputes.service';
 import * as auctionCancel from '../../services/admin/auctionCancel.service';
+import { hubCheckWaitingSince, reviewTiming } from '../../services/admin/reviewTargets';
 
 const toNumber = (value: unknown): number => {
   if (value == null) return 0;
@@ -642,6 +643,13 @@ export const getAllOrders = async (req: Request, res: Response) => {
           disputes: {
             select: { id: true, status: true, disputeType: true },
           },
+          // When it was checked in at the hub (the hub check's 8-hour clock).
+          events: {
+            where: { kind: 'fulfillment', status: 'received_by_backoffice' },
+            select: { createdAt: true },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
         },
         orderBy: { createdAt: 'desc' },
         skip,
@@ -649,6 +657,7 @@ export const getAllOrders = async (req: Request, res: Response) => {
       }),
       prisma.order.count({ where }),
     ]);
+    const now = new Date();
 
     sendPaginated(
       res,
@@ -670,6 +679,11 @@ export const getAllOrders = async (req: Request, res: Response) => {
         inspection: o.inspection ?? null,
         /** Getting it in (drop-off or rider) and, after a failed check, back to the seller. */
         hub: hubAdminSummary(o),
+        /** Waiting for the 7-point check: due 8 hours after check-in (or after a second check was asked for). */
+        hub_check: (() => {
+          const since = hubCheckWaitingSince({ ...o, checkedInAt: o.events[0]?.createdAt ?? null });
+          return since ? { waiting_since: since.toISOString(), ...reviewTiming('hub', since, now) } : null;
+        })(),
         created_at: o.createdAt?.toISOString(),
         updated_at: o.updatedAt?.toISOString(),
         gadget_title: o.auction?.gadget?.title,

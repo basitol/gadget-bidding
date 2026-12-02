@@ -8,6 +8,7 @@ import { cardPaymentFor, creditBuyerWallet, startCardRefund } from '../order/buy
 import { DROPOFF_CUTOFF_HOUR, HUB_CLOSED_WEEKDAYS, dropoffDueOf } from '../order/order.service';
 import { feeLabelOf } from './sellerOrder.service';
 import { FAILED_CHECK } from './listingGate.service';
+import { STORAGE, chargedFrom, freeUntil, keptUntil, mayDispose } from './hubStorage.logic';
 
 /**
  * Getting a sold item to the hub and, if it fails the check, back to the seller (/seller/hub).
@@ -203,6 +204,8 @@ const orderSelect = {
   auction: { select: { totalBids: true, gadget: { select: { title: true, images: true } } } },
   events: { select: { kind: true, status: true, createdAt: true }, orderBy: { createdAt: 'asc' as const } },
   disputes: { select: { id: true, status: true }, orderBy: { createdAt: 'desc' as const }, take: 1 },
+  // Hub storage charged so far (one ₦1,000 charge a day after the free days).
+  charges: { where: { storageDay: { not: null }, status: { not: 'waived' } }, select: { amount: true } },
 } satisfies Prisma.OrderSelect;
 
 type HubOrder = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
@@ -330,8 +333,10 @@ export type HubView = {
     can_second_check: boolean;
     refunded: boolean;
     collect_code: string;
-    /** Free to collect until this time (once they chose to collect). */
+    /** Free to collect until this time (the end of the last free day, once they chose to collect). */
     collect_by: string | null;
+    /** Storage while it waits for them (once they chose to collect, until it's back). */
+    storage: StorageView | null;
     returned_at: string | null;
   } | null;
   hub: typeof HUB_INFO;
@@ -339,6 +344,29 @@ export type HubView = {
   can_send: boolean;
   case_open: boolean;
 };
+
+/** Storage on an item waiting for the seller: free until, ₦1,000 a day from, charged so far, kept until. */
+export type StorageView = {
+  free_until: string;
+  charged_from: string;
+  fee_per_day: number;
+  /** What's been charged so far (pending or taken off a payout). */
+  charged_so_far: number;
+  days_charged: number;
+  /** We may dispose of it after this (the end of day 30). */
+  kept_until: string;
+  may_dispose: boolean;
+};
+
+export const storageView = (start: Date, charges: { amount: unknown }[], now: Date): StorageView => ({
+  free_until: freeUntil(start).toISOString(),
+  charged_from: chargedFrom(start).toISOString(),
+  fee_per_day: STORAGE.feePerDay,
+  charged_so_far: round2(charges.reduce((sum, c) => sum + num(c.amount), 0)),
+  days_charged: charges.length,
+  kept_until: keptUntil(start).toISOString(),
+  may_dispose: mayDispose(start, now),
+});
 
 const stageOf = (o: HubOrder): HubStage => {
   const fs = o.fulfillmentStatus ?? 'pending';
@@ -423,9 +451,10 @@ const viewOf = (o: HubOrder, now = new Date()): HubView => {
             can_second_check: !o.secondCheckAt && o.paymentStatus === 'paid' && !o.returnedToSellerAt,
             refunded: o.paymentStatus === 'refunded',
             collect_code: collectCodeOf(o.orderNumber),
-            collect_by:
-              choice === 'collect' && o.failedChoiceAt
-                ? new Date(o.failedChoiceAt.getTime() + SELLER_POLICY.freeCollectionDays * DAY).toISOString()
+            collect_by: choice === 'collect' && o.failedChoiceAt ? freeUntil(o.failedChoiceAt).toISOString() : null,
+            storage:
+              choice === 'collect' && o.failedChoiceAt && !o.returnedToSellerAt
+                ? storageView(o.failedChoiceAt, o.charges, now)
                 : null,
             returned_at: iso(o.returnedToSellerAt),
           }
@@ -931,10 +960,7 @@ export const hubAdminSummary = (o: {
     second_check_at: iso(o.secondCheckAt),
     second_check_pending: secondCheckPending(o),
     collect_code: failed ? collectCodeOf(o.orderNumber) : null,
-    collect_by:
-      o.failedChoice === 'collect' && o.failedChoiceAt
-        ? new Date(o.failedChoiceAt.getTime() + SELLER_POLICY.freeCollectionDays * DAY).toISOString()
-        : null,
+    collect_by: o.failedChoice === 'collect' && o.failedChoiceAt ? freeUntil(o.failedChoiceAt).toISOString() : null,
     returned_at: iso(o.returnedToSellerAt),
   };
 };

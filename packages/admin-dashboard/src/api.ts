@@ -428,6 +428,31 @@ export type QueueCounts = {
   unread_notifications: number;
   /** Listings buyers reported that nobody has looked at yet. */
   listing_reports: number;
+  /** Past their review target (Fees & rules › Team review targets), per queue. */
+  overdue?: { kyb: number; listing_review: number; inspection_hub: number; disputes: number };
+  /** Those targets, in hours. */
+  targets?: Record<ReviewQueue, number>;
+};
+
+export type ReviewQueue = 'kyb' | 'listing' | 'hub' | 'dispute';
+export type ReviewTone = 'danger' | 'warn' | 'ok' | 'neutral';
+
+/** One waiting item against its review target (the server works this out). */
+export type ReviewTiming = { due_at: string | null; overdue: boolean; due_soon: boolean };
+
+/** A review queue against its target: Seller checks 24 h, listings 24 h, hub check 8 h, cases 48 h. */
+export type ReviewQueueSummary = {
+  queue: ReviewQueue;
+  label: string;
+  target_hours: number;
+  /** "24 hours after the application is sent" */
+  target_text: string;
+  route: string;
+  waiting: number;
+  overdue: number;
+  due_soon: number;
+  oldest_due_at: string | null;
+  state: { label: string; tone: ReviewTone };
 };
 
 export type ListingReport = {
@@ -663,9 +688,9 @@ export const sellerApplicationsApi = {
     const sp = new URLSearchParams({ status: params.status });
     if (params.search?.trim()) sp.set('search', params.search.trim());
     if (params.page && params.page > 1) sp.set('page', String(params.page));
-    return request<PageResult<SellerApplicationRow> & { counts: SellerApplicationCounts }>(
-      `/admin/seller-applications?${sp}`
-    );
+    return request<
+      PageResult<SellerApplicationRow> & { counts: SellerApplicationCounts; review_target?: ReviewQueueSummary }
+    >(`/admin/seller-applications?${sp}`);
   },
   get: (id: string) => request<ApplicationResult>(`/admin/seller-applications/${id}`),
   numberCheck: (id: string, result: 'matched' | 'not_matched') =>
@@ -792,7 +817,9 @@ export type Overview = {
   };
   queues: QueueCounts;
   series: { date: string; gmv: number; bids: number; users: number }[];
-  attention: { total: number; items: AttentionItem[] };
+  attention: { total: number; items: AttentionItem[]; targets?: Record<ReviewQueue, number> };
+  /** Seller checks, listings, hub check and cases against their targets (older servers: missing). */
+  review_targets?: ReviewQueueSummary[];
 };
 
 export type RuleRow = { key: string; label: string; value: string; note?: string };
@@ -1183,7 +1210,8 @@ export const adminApi = {
   search: (q: string) => request<{ data: AdminSearchResult }>(`/admin/search?q=${encodeURIComponent(q)}`),
   overview: () => request<{ data: Overview }>('/admin/overview'),
   queues: () => request<{ data: QueueCounts }>('/admin/queues'),
-  tasks: () => request<{ data: { total: number; items: AttentionItem[] } }>('/admin/tasks'),
+  tasks: () =>
+    request<{ data: { total: number; items: AttentionItem[]; targets?: Record<ReviewQueue, number> } }>('/admin/tasks'),
   rules: () =>
     request<{ data: { fees: RuleRow[]; rules: RuleRow[]; review_targets: RuleRow[] } }>('/admin/rules'),
   launchChecklist: () =>

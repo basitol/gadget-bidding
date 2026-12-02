@@ -61,10 +61,16 @@ const actAsStore = (req: Request, decoded: JwtPayload, team: StaffTeam) => {
  * Every change a staff member makes for the store goes in the audit log under their own account,
  * once the response is sent (so it says whether it worked).
  */
-const auditStaffRequest = (req: Request, res: Response, refused?: { code: string }) => {
+const auditStaffRequest = (req: Request, res: Response, refused?: { code: string; team: StaffTeam }) => {
   const mutation = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
   if (!mutation && !refused) return;
   const path = req.originalUrl.split('?')[0];
+  // A refused request never runs as the store (no req.staff), but it's still filed under it.
+  const who = req.staff
+    ? { store_id: req.staff.store_id, staff_id: req.staff.staff_id, staff_name: req.staff.full_name }
+    : refused
+      ? { store_id: refused.team.sellerId, staff_id: refused.team.id, staff_name: refused.team.fullName }
+      : null;
   const write = (status: number) =>
     void import('../../services/audit/audit.service').then(audit =>
       audit.recordAuditEventSafe({
@@ -72,12 +78,12 @@ const auditStaffRequest = (req: Request, res: Response, refused?: { code: string
         userId: req.staff?.user_id ?? req.user?.user_id,
         action: refused ? 'store_staff_refused' : 'store_staff_action',
         resourceType: 'store',
-        resourceId: req.staff?.store_id ?? null,
+        resourceId: who?.store_id ?? null,
         changes: {
           method: req.method,
           path,
           status,
-          ...(req.staff ? { staff_id: req.staff.staff_id, staff_name: req.staff.full_name } : {}),
+          ...(who ? { staff_id: who.staff_id, staff_name: who.staff_name } : {}),
           ...(refused ? { code: refused.code } : {}),
         },
       })
@@ -93,17 +99,20 @@ const auditStaffRequest = (req: Request, res: Response, refused?: { code: string
  */
 const applyStaffAccess = async (req: Request, res: Response, decoded: JwtPayload): Promise<boolean> => {
   const access = staffAccessFor(req.method, req.originalUrl);
+  const team = await loadStaffTeam(decoded.user_id);
+  if (!team) {
+    // Removed from the team: their sessions are gone too. The app signs out on this code and shows
+    // the message ("You were removed from TechSwap Lagos. Ask the owner if this is a mistake.").
+    const { removedFromStoreMessage } = await import('../../services/seller/staffActivity.service');
+    const error = (await removedFromStoreMessage(decoded.user_id).catch(() => null)) ?? NOT_ON_TEAM;
+    res.status(401).json({ success: false, error, code: 'NOT_ON_TEAM' });
+    return false;
+  }
   const denial = staffDenialFor(access);
   if (denial) {
     req.user = decoded;
-    auditStaffRequest(req, res, denial);
+    auditStaffRequest(req, res, { code: denial.code, team });
     res.status(denial.status).json({ success: false, error: denial.error, code: denial.code });
-    return false;
-  }
-  const team = await loadStaffTeam(decoded.user_id);
-  if (!team) {
-    // Removed from the team: their sessions are gone too, so the app's refresh fails and it signs out.
-    res.status(401).json({ success: false, error: NOT_ON_TEAM, code: 'NOT_ON_TEAM' });
     return false;
   }
   if (team.seller.storeClosedAt) {

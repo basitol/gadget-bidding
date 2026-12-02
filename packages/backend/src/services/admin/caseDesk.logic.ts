@@ -1,4 +1,5 @@
 import { SELLER_POLICY } from '@gadget-bidding/shared';
+import { REVIEW_TARGET_HOURS } from './reviewTargets';
 
 /**
  * Pure rules for the Disputes desk: which tab a case sits in, its chip, and when it's due.
@@ -7,8 +8,8 @@ import { SELLER_POLICY } from '@gadget-bidding/shared';
 
 const HOUR = 3_600_000;
 export const IN_REVIEW = ['open', 'investigating'];
-/** Our target for a decision ("Usually decided within 2 working days"; REVIEW_TARGET_HOURS.dispute). */
-export const DECISION_TARGET_HOURS = 48;
+/** Our target for a decision: REVIEW_TARGET_HOURS.dispute (48 hours after the case is opened). */
+export const DECISION_TARGET_HOURS = REVIEW_TARGET_HOURS.dispute;
 
 export type CaseTab = 'open' | 'waiting' | 'resolved';
 

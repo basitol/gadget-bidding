@@ -40,6 +40,8 @@ export const SELLER_POLICY = {
   freeCollectionDays: 7,
   storageFeePerDay: 1_000,
   disposeAfterDays: 30,
+  /** Days of the wait on which we remind the seller to collect (with what storage has come to). */
+  storageWarningDays: [14, 25] as readonly number[],
   /** A rider takes a returned item back to the seller's shop. */
   returnDeliveryFee: 2_000,
   /** A rider collects a sold item from the shop for the hub. */

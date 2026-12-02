@@ -95,7 +95,9 @@ export const RelistScreen: React.FC<{ navigation: any; route: any }> = ({ naviga
 
   const s = v.similar_sold;
   const above = !!s && v.last_starting_price > s.high;
-  const ended = `${v.ended_by_seller ? 'Ended by you' : 'Ended'} ${shortDay(v.ended_at)} · ${v.bids ? plural(v.bids, 'bid') : 'no bids'}`;
+  // "Ended by Ngozi Mon 1 Dec" when someone at the store ended it; older servers only say whether the store did.
+  const by = v.ended_by_label !== undefined ? v.ended_by_label : v.ended_by_seller ? 'Ended by you' : null;
+  const ended = `${by ?? 'Ended'} ${shortDay(v.ended_at)} · ${v.bids ? plural(v.bids, 'bid') : 'no bids'}`;
   const tellsPeople = v.watched > 0 || v.bids > 0;
 
   return (

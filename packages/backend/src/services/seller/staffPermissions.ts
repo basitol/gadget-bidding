@@ -51,6 +51,7 @@ const RULES: Rule[] = [
 
   /* ---- Owner only: the store itself ---- */
   { test: /^\/seller\/close(\/|$)/, access: 'owner' },
+  // The team, and what each staff member did (/seller/store/staff/:id/activity).
   { test: /^\/seller\/store\/staff(\/|$)/, access: 'owner' },
   // Business documents and the seller application (the owner's KYB).
   { test: /^\/seller\/application(\/|$)/, access: 'owner' },

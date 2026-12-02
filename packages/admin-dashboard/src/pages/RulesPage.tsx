@@ -61,7 +61,11 @@ export function RulesPage() {
           <SectionCard icon={<Icon3d name="gavel" size={26} />} title="Bidding and orders">
             <Rows rows={data.rules} />
           </SectionCard>
-          <SectionCard icon={<Icon3d name="shield" size={26} />} title="Team review targets">
+          <SectionCard
+            icon={<Icon3d name="shield" size={26} />}
+            title="Team review targets"
+            description="Overview, Seller KYB, Listing review, Inspection hub and Disputes show what's overdue against these."
+          >
             <Rows rows={data.review_targets} />
           </SectionCard>
           <h2 className="mt-4 text-[13px] font-medium uppercase tracking-[0.04em] text-slate">The app</h2>

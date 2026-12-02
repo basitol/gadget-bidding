@@ -1,5 +1,6 @@
 import { BID_COMMITMENT_AMOUNT, PLATFORM_FEE_TIERS } from '@gadget-bidding/shared';
 import prisma from '../../config/prisma';
+import { Prisma } from '../../generated/prisma';
 import config from '../../config';
 import {
   BIDDING_PAUSE_DAYS,
@@ -14,6 +15,19 @@ import {
 } from '../order/order.service';
 import { RETURN_WINDOW_DAYS } from '../buyer/case.service';
 import { sellerCode } from '../buyer/sellerSummary.service';
+import {
+  REVIEW_QUEUES,
+  REVIEW_TARGET_HOURS,
+  dueSoonBefore,
+  hubCheckWaitingSince,
+  overdueBefore,
+  queueSummary,
+  REVIEW_QUEUE_INFO,
+  reviewDueAt,
+  targetLabel,
+  type ReviewQueue,
+  type ReviewQueueSummary,
+} from './reviewTargets';
 
 /**
  * The admin Overview: headline numbers, the queues (sidebar and rail counts), 30 days of
@@ -25,13 +39,8 @@ const DAY = 24 * HOUR;
 const TZ = 'Africa/Lagos';
 const SERIES_DAYS = 30;
 
-/** How long each queue should take, matching what the apps tell people. */
-export const REVIEW_TARGET_HOURS = {
-  kyb: 24, // seller verification
-  listing: 24, // new listing review
-  dispute: 48, // "Usually decided within 2 working days"
-  hub: 8, // "Check usually done today"
-};
+/** How long each queue should take (reviewTargets.ts is the one source; kept here for old imports). */
+export { REVIEW_TARGET_HOURS };
 
 const toNumber = (v: unknown) => (v == null ? 0 : Number(String(v)));
 const OPEN_DISPUTE = ['open', 'investigating'];
@@ -70,6 +79,32 @@ const limiter = (size: number): Run => {
   };
 };
 
+/**
+ * What each review queue is waiting on, and since when (reviewTargets.ts says when that's late).
+ * Timestamps are UTC wall-clock TIMESTAMP columns; the pool's session is UTC, so they compare
+ * with the Date cut-offs passed in.
+ */
+const REVIEW_WAITING: Record<ReviewQueue, Prisma.Sql> = {
+  // Sent, the fix sent, or a second review asked for: whichever came last.
+  kyb: Prisma.sql`SELECT GREATEST(submitted_at, resubmitted_at, second_review_requested_at) AS since
+    FROM seller_applications WHERE status = 'in_review'`,
+  // A pending listing's updated_at is when it was (last) sent for review.
+  listing: Prisma.sql`SELECT updated_at AS since FROM gadgets WHERE status = 'pending'`,
+  // At the hub and not checked yet (or a second check asked for): from check-in, or the ask.
+  hub: Prisma.sql`SELECT CASE
+        WHEN o.inspection IS NULL OR o.inspection = 'null'::jsonb THEN COALESCE(
+          (SELECT max(e.created_at) FROM order_events e
+            WHERE e.order_id = o.id AND e.kind = 'fulfillment' AND e.status = 'received_by_backoffice'),
+          o.updated_at)
+        ELSE o.second_check_at END AS since
+    FROM orders o
+    WHERE o.fulfillment_status = 'received_by_backoffice' AND o.payment_status = 'paid'
+      AND (o.inspection IS NULL OR o.inspection = 'null'::jsonb
+        OR (o.second_check_at IS NOT NULL
+          AND ((o.inspection->>'at')::timestamptz AT TIME ZONE 'UTC') <= o.second_check_at))`,
+  dispute: Prisma.sql`SELECT created_at AS since FROM disputes WHERE status = ANY(${OPEN_DISPUTE}::text[])`,
+};
+
 type QueueRow = {
   kyb: number;
   listing: number;
@@ -79,10 +114,16 @@ type QueueRow = {
   payouts_ready: number;
   unread: number;
   reports: number;
+  kyb_overdue: number;
+  listing_overdue: number;
+  hub_overdue: number;
+  disputes_overdue: number;
 };
 
-/** Sidebar and rail counts. One statement (one connection): every open admin tab polls this. */
-export const getQueueCounts = async (adminId?: string) => {
+/** Sidebar and rail counts, and how many in each review queue are past their target. One statement (one connection): every open admin tab polls this. */
+export const getQueueCounts = async (adminId?: string, now = new Date()) => {
+  const late = (q: ReviewQueue) =>
+    Prisma.sql`(SELECT count(*) FROM (${REVIEW_WAITING[q]}) w WHERE w.since < ${overdueBefore(q, now)})::int`;
   const [c] = await prisma.$queryRaw<QueueRow[]>`
     SELECT
       (SELECT count(*) FROM users WHERE role = 'seller' AND seller_kyb_status = 'pending')::int AS kyb,
@@ -95,7 +136,11 @@ export const getQueueCounts = async (adminId?: string) => {
       (SELECT count(*) FROM seller_payouts WHERE status = 'sending' AND transfer_code IS NULL)::int AS payouts_ready,
       (SELECT count(*) FROM notifications
         WHERE user_id = ${adminId ?? null}::uuid AND is_read = false)::int AS unread,
-      (SELECT count(*) FROM listing_reports WHERE status = 'open')::int AS reports`;
+      (SELECT count(*) FROM listing_reports WHERE status = 'open')::int AS reports,
+      ${late('kyb')} AS kyb_overdue,
+      ${late('listing')} AS listing_overdue,
+      ${late('hub')} AS hub_overdue,
+      ${late('dispute')} AS disputes_overdue`;
   return {
     kyb: c.kyb,
     listing_review: c.listing,
@@ -105,7 +150,38 @@ export const getQueueCounts = async (adminId?: string) => {
     payouts_ready: c.payouts_ready,
     unread_notifications: c.unread,
     listing_reports: c.reports,
+    /** Past their review target (REVIEW_TARGET_HOURS), per queue. */
+    overdue: {
+      kyb: c.kyb_overdue,
+      listing_review: c.listing_overdue,
+      inspection_hub: c.hub_overdue,
+      disputes: c.disputes_overdue,
+    },
+    /** The targets those are counted against, in hours. */
+    targets: REVIEW_TARGET_HOURS,
   };
+};
+
+type ReviewRow = { queue: ReviewQueue; waiting: number; overdue: number; due_soon: number; oldest: Date | null };
+
+/**
+ * Each review queue against its target: how many are waiting, overdue and due soon, and when the
+ * longest-waiting one is due. One statement.
+ */
+export const getReviewTargets = async (now = new Date()): Promise<ReviewQueueSummary[]> => {
+  const part = (q: ReviewQueue) => Prisma.sql`
+    SELECT ${q}::text AS queue,
+           count(*)::int AS waiting,
+           count(*) FILTER (WHERE w.since < ${overdueBefore(q, now)})::int AS overdue,
+           count(*) FILTER (WHERE w.since >= ${overdueBefore(q, now)} AND w.since < ${dueSoonBefore(q, now)})::int AS due_soon,
+           min(w.since) AS oldest
+    FROM (${REVIEW_WAITING[q]}) w`;
+  const rows = await prisma.$queryRaw<ReviewRow[]>`${Prisma.join(REVIEW_QUEUES.map(part), ' UNION ALL ')}`;
+  const byQueue = new Map(rows.map(r => [r.queue, r]));
+  return REVIEW_QUEUES.map(q => {
+    const r = byQueue.get(q);
+    return queueSummary(q, { waiting: r?.waiting ?? 0, overdue: r?.overdue ?? 0, due_soon: r?.due_soon ?? 0, oldest_from: r?.oldest ?? null });
+  });
 };
 
 type AttentionItem = {
@@ -134,16 +210,26 @@ const hubStep = (inspection: unknown) => {
 /** Everything waiting on our team, soonest due first. */
 export const getAttention = async (limit = 50, run: Run = limiter(LOAD_PARALLEL)) => {
   const [sellers, gadgets, disputes, hubOrders, payouts, awaitingDropoff] = await Promise.all([
-    run(() => prisma.user.findMany({
-      where: { role: 'seller', sellerKybStatus: 'pending' },
-      select: { id: true, fullName: true, businessName: true, sellerKybSubmittedAt: true, createdAt: true },
-      orderBy: { sellerKybSubmittedAt: 'asc' },
+    // Seller checks: applications waiting for us (the fix or a second review restarts the clock).
+    run(() => prisma.sellerApplication.findMany({
+      where: { status: 'in_review' },
+      select: {
+        id: true,
+        businessName: true,
+        ownerName: true,
+        submittedAt: true,
+        resubmittedAt: true,
+        secondReviewRequestedAt: true,
+        createdAt: true,
+      },
+      orderBy: { submittedAt: 'asc' },
       take: limit,
     })),
+    // A pending listing's updated_at is when it was (last) sent for review.
     run(() => prisma.gadget.findMany({
       where: { status: 'pending' },
-      select: { id: true, title: true, brand: true, createdAt: true, seller: { select: { businessName: true, fullName: true } } },
-      orderBy: { createdAt: 'asc' },
+      select: { id: true, title: true, brand: true, createdAt: true, updatedAt: true, seller: { select: { businessName: true, fullName: true } } },
+      orderBy: { updatedAt: 'asc' },
       take: limit,
     })),
     run(() => prisma.dispute.findMany({
@@ -165,6 +251,9 @@ export const getAttention = async (limit = 50, run: Run = limiter(LOAD_PARALLEL)
         orderNumber: true,
         updatedAt: true,
         inspection: true,
+        secondCheckAt: true,
+        paymentStatus: true,
+        fulfillmentStatus: true,
         auction: { select: { gadget: { select: { title: true } } } },
         events: { where: { kind: 'fulfillment', status: 'received_by_backoffice' }, select: { createdAt: true }, take: 1, orderBy: { createdAt: 'desc' } },
       },
@@ -199,15 +288,27 @@ export const getAttention = async (limit = 50, run: Run = limiter(LOAD_PARALLEL)
     .slice(0, limit);
 
   const items: AttentionItem[] = [
-    ...sellers.map(s => ({
-      id: `kyb-${s.id}`,
-      kind: 'kyb' as const,
-      queue: 'Seller KYB',
-      title: s.businessName || s.fullName || 'New seller',
-      sub: 'Business verification',
-      due_at: dueFrom(s.sellerKybSubmittedAt ?? s.createdAt, REVIEW_TARGET_HOURS.kyb),
-      route: `/sellers?kyb=pending&seller=${s.id}`,
-    })),
+    ...sellers.map(a => {
+      // Whichever came last: sent, the fix sent, or a second review asked for.
+      const [last] = (
+        [
+          [a.secondReviewRequestedAt, 'Second review asked for'],
+          [a.resubmittedAt, 'Fix sent'],
+          [a.submittedAt, 'Business verification'],
+        ] as [Date | null, string][]
+      )
+        .filter((x): x is [Date, string] => !!x[0])
+        .sort((x, y) => y[0].getTime() - x[0].getTime());
+      return {
+        id: `kyb-${a.id}`,
+        kind: 'kyb' as const,
+        queue: 'Seller KYB',
+        title: a.businessName || a.ownerName || 'New seller',
+        sub: last?.[1] ?? 'Business verification',
+        due_at: (reviewDueAt('kyb', last?.[0] ?? a.createdAt) ?? new Date()).toISOString(),
+        route: `/sellers/applications?application=${a.id}`,
+      };
+    }),
     ...disputes.map(d => ({
       id: `dispute-${d.id}`,
       kind: 'dispute' as const,
@@ -223,7 +324,7 @@ export const getAttention = async (limit = 50, run: Run = limiter(LOAD_PARALLEL)
       queue: 'Listing review',
       title: g.title,
       sub: `New listing · ${g.seller?.businessName || g.seller?.fullName || g.brand}`,
-      due_at: dueFrom(g.createdAt, REVIEW_TARGET_HOURS.listing),
+      due_at: dueFrom(g.updatedAt ?? g.createdAt, REVIEW_TARGET_HOURS.listing),
       route: `/gadgets?status=pending&gadget=${g.id}`,
     })),
     ...hubOrders.map(o => ({
@@ -232,7 +333,11 @@ export const getAttention = async (limit = 50, run: Run = limiter(LOAD_PARALLEL)
       queue: 'Inspection hub',
       title: o.auction?.gadget?.title ?? 'Device at hub',
       sub: `Order ${o.orderNumber} · ${hubStep(o.inspection)}`,
-      due_at: dueFrom(o.events[0]?.createdAt ?? o.updatedAt, REVIEW_TARGET_HOURS.hub),
+      // Waiting for its check (or a second check): from check-in or the ask. Already checked: from check-in.
+      due_at: dueFrom(
+        hubCheckWaitingSince({ ...o, checkedInAt: o.events[0]?.createdAt ?? null }) ?? o.events[0]?.createdAt ?? o.updatedAt,
+        REVIEW_TARGET_HOURS.hub
+      ),
       route: `/backoffice?order=${o.id}`,
     })),
     ...overdueDropoffs.map(({ o, due }) => ({
@@ -259,7 +364,12 @@ export const getAttention = async (limit = 50, run: Run = limiter(LOAD_PARALLEL)
   }
 
   items.sort((a, b) => (a.due_at ?? '').localeCompare(b.due_at ?? ''));
-  return { total: items.length, items: items.slice(0, limit) };
+  return {
+    total: items.length,
+    items: items.slice(0, limit),
+    /** Hours each queue should take (the "Due" column counts from these). */
+    targets: REVIEW_TARGET_HOURS,
+  };
 };
 
 type SeriesRow = { day: string; value: number };
@@ -298,8 +408,8 @@ export const getOverview = async (adminId?: string) => {
   const since30 = new Date(now.getTime() - SERIES_DAYS * DAY);
   // One limiter for the whole page: its 14 queries share LOAD_PARALLEL connections.
   const run = limiter(LOAD_PARALLEL);
-  const [queues, paid30, endingSoon, bidsToday, escrow, series, attention] = await Promise.all([
-    run(() => getQueueCounts(adminId)),
+  const [queues, paid30, endingSoon, bidsToday, escrow, series, attention, reviewTargets] = await Promise.all([
+    run(() => getQueueCounts(adminId, now)),
     run(() => prisma.order.aggregate({
       where: { events: { some: { kind: 'payment', status: 'paid', createdAt: { gte: since30 } } } },
       _sum: { totalAmount: true },
@@ -315,6 +425,7 @@ export const getOverview = async (adminId?: string) => {
     })),
     dailySeries(run),
     getAttention(5, run),
+    run(() => getReviewTargets(now)),
   ]);
 
   return {
@@ -333,6 +444,8 @@ export const getOverview = async (adminId?: string) => {
     queues,
     series,
     attention,
+    /** Seller checks, listings, hub check and cases against their review targets. */
+    review_targets: reviewTargets,
   };
 };
 
@@ -360,12 +473,13 @@ export const getRules = () => ({
     { key: 'auto_extend', label: 'Late bids extend the auction', value: `${config.autoExtendMinutes} minutes` },
     { key: 'auction_length', label: 'Default auction length', value: `${config.defaultAuctionDurationHours} hours` },
   ],
-  review_targets: [
-    { key: 'kyb', label: 'Seller KYB', value: `${REVIEW_TARGET_HOURS.kyb} hours` },
-    { key: 'listing', label: 'Listing review', value: `${REVIEW_TARGET_HOURS.listing} hours` },
-    { key: 'hub', label: 'Hub inspection', value: `${REVIEW_TARGET_HOURS.hub} hours after it arrives` },
-    { key: 'dispute', label: 'Dispute decision', value: `${REVIEW_TARGET_HOURS.dispute} hours` },
-  ],
+  // The queues show what's overdue against these (Overview, Seller KYB, Listing review, Inspection hub, Disputes).
+  review_targets: REVIEW_QUEUES.map(q => ({
+    key: q,
+    label: REVIEW_QUEUE_INFO[q].label,
+    value: targetLabel(q),
+    note: `Counted from when ${REVIEW_QUEUE_INFO[q].event}`,
+  })),
 });
 
 /** Launch readiness, from real settings and data. Never returns a secret, only yes/no. */

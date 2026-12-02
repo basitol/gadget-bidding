@@ -1,5 +1,5 @@
 import type { Disclosure } from '@gadget-bidding/shared';
-import { request, type PageResult } from '@/api';
+import { request, type PageResult, type ReviewQueueSummary, type ReviewTiming } from '@/api';
 
 /** ok: passed · look: a person should check · problem: failed · not_run: we couldn't check. */
 export type CheckTone = 'ok' | 'look' | 'problem' | 'not_run';
@@ -19,6 +19,8 @@ export type QueueRow = {
   rejection_reason: string | null;
   starting_price: number | null;
   queued_at: string | null;
+  /** Waiting listings: due 24 hours after they were sent (older servers: missing). */
+  review?: ReviewTiming | null;
   seller: { id: string; name: string; seller_code: string } | null;
   last_decision: { decision: ReviewDecision; decided_at: string | null; by: string | null } | null;
   auction: { id: string; status: string | null } | null;
@@ -29,6 +31,8 @@ export type QueueRow = {
 export type QueueSummary = {
   counts: Record<Exclude<QueueTab, 'all'>, number>;
   oldest_waiting_at: string | null;
+  /** Waiting listings against the 24-hour review target (older servers: missing). */
+  target?: ReviewQueueSummary;
   approved_today: number;
   avg_review_minutes: number | null;
   timed_reviews: number;

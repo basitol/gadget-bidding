@@ -156,6 +156,20 @@ export type StockRow = {
   window: HubWindow | null;
   job_kind: JobKind | null;
   action: { kind: 'inspect' | 'ready_pickup' | 'hand_to_rider' | 'assign_rider' | 'collect' | 'open'; label: string; code?: string };
+  /**
+   * Waiting for the seller to collect: days waiting and hub storage (7 free days, then ₦1,000 a day,
+   * charged to the seller; after 30 days we may dispose of it). Missing on older servers.
+   */
+  storage?: {
+    since: string;
+    days: number;
+    free_until: string;
+    kept_until: string;
+    may_dispose: boolean;
+    /** Charged so far (seller charges, pending or taken off a payout). */
+    fee_so_far: number;
+    days_charged: number;
+  } | null;
 };
 /** GET /admin/hub/stock */
 export type HubStock = {

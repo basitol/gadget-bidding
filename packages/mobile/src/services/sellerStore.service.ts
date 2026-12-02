@@ -115,6 +115,22 @@ export interface StoreStaffList {
   }[];
 }
 
+/** Store › Store staff › a person: what they did for the store lately (owner only). */
+export interface StaffActivity {
+  staff: { id: string; full_name: string; joined_at: string | null };
+  /** Newest first. */
+  items: {
+    id: string;
+    /** "Ended a listing", "Chose to drop an order at the hub" */
+    what: string;
+    /** What it was done to: "iPhone 13 · GB-MX60KXGQ-EBF7", or null. */
+    item: string | null;
+    at: string;
+  }[];
+  /** At most this many are shown. */
+  limit: number;
+}
+
 export interface InsightTotals {
   views: number;
   bids: number;
@@ -168,6 +184,7 @@ export const sellerStoreService = {
     call<StoreStaffList & { invite_sent?: boolean }>(api.post('/seller/store/staff', input)),
   resendInvite: (id: string) => call<StoreStaffList>(api.post(`/seller/store/staff/${id}/invite`)),
   removeStaff: (id: string) => call<StoreStaffList>(api.delete(`/seller/store/staff/${id}`)),
+  staffActivity: (id: string) => call<StaffActivity>(api.get(`/seller/store/staff/${id}/activity`)),
   insights: () => call<SalesInsights>(api.get('/seller/store/insights')),
   alerts: async (): Promise<SellerAlertSettings> => {
     try {

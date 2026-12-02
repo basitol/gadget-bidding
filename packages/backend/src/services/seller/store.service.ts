@@ -11,6 +11,8 @@ import { createNotification } from '../notification/notification.service';
 import { sendSMS } from '../notification/sms.service';
 import { sendStaffInviteEmail } from '../notification/email.service';
 import { getPayoutAccount } from './payoutAccount.service';
+import { recordStaffRemoved } from './staffActivity.service';
+import { disconnectUser } from '../socket/socket.service';
 import { DOCUMENT_KINDS, SELLER_CATEGORIES } from './sellerApplication.service';
 
 /**
@@ -38,8 +40,11 @@ export type StoreHours = Record<Day, { open: string; close: string } | null>;
 
 /** Orders that reached the buyer, refunded or not. "As described" is measured against these. */
 const COMPLETED: Prisma.OrderWhereInput = { fulfillmentStatus: 'delivered' };
-/** Sales: delivered, paid and not refunded after a case. Same as the buyer store's sales count. */
-const SOLD: Prisma.OrderWhereInput = {
+/**
+ * Sales: delivered, paid and not refunded after a case. Same as the buyer store's sales count and the
+ * seller Home's "Sales · last 30 days" (sellerTabs.service).
+ */
+export const SOLD: Prisma.OrderWhereInput = {
   fulfillmentStatus: 'delivered',
   paymentStatus: 'paid',
   disputes: { none: { outcome: 'refund' } },
@@ -681,13 +686,19 @@ export const resendStaffInvite = async (sellerId: string, staffId: string) => {
 
 /** Take someone off the team. Their sign-in stops working straight away; their code stops too. */
 export const removeStaff = async (sellerId: string, staffId: string) => {
-  const row = await prisma.storeStaff.findFirst({ where: { id: staffId, sellerId }, select: { id: true, userId: true } });
+  const row = await prisma.storeStaff.findFirst({
+    where: { id: staffId, sellerId },
+    select: { id: true, userId: true, fullName: true },
+  });
   if (!row) throw new StoreError('That person is no longer on your list.', 404);
   await prisma.$transaction(async tx => {
     await tx.storeStaff.delete({ where: { id: row.id } });
     // Signed in on a phone: the next refresh fails, and every staff request checks the team first.
     if (row.userId) await tx.refreshToken.deleteMany({ where: { userId: row.userId } });
   });
+  // Their app's next call says which store took them off; their live connection closes now.
+  recordStaffRemoved(sellerId, row, await storeNameFor(sellerId).catch(() => 'the store'));
+  if (row.userId) disconnectUser(row.userId);
   return listStaff(sellerId);
 };
 

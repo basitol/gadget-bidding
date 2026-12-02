@@ -30,6 +30,8 @@ describe('socket.service emits', () => {
       sockets.emitToAuction('a1', 'bid:placed', {});
       sockets.emitToAdmins('order:updated', {});
       sockets.emitToSupportThread('t1', 'support:message', {});
+      sockets.emitToStore('s1', 'notification', {});
+      sockets.disconnectUser('u1');
     }).not.toThrow();
   });
 
@@ -62,6 +64,13 @@ describe('socket.service emits', () => {
       expect(to).toHaveBeenCalledWith('user:u1');
       expect(emit).toHaveBeenCalledWith('bid:outbid', { auctionId: 'a1' });
       expect(sockets.userRoom('u1')).toBe('user:u1');
+    });
+
+    it("the store's alerts go to its staff room, across instances", () => {
+      sockets.emitToStore('s1', 'notification', { id: 'n1' });
+      expect(to).toHaveBeenCalledWith('store:s1');
+      expect(emit).toHaveBeenCalledWith('notification', { id: 'n1' });
+      expect(sockets.storeRoom('s1')).toBe('store:s1');
     });
 
     it('auction and admin events go to their rooms across instances', () => {

@@ -50,7 +50,7 @@ Status: `todo` · `doing` · `done` · `needs decision` (product call first). Pr
 | 16 | Wire `expo-updates` (OTA) or remove it | needs decision | |
 | 17 | Remove unused deps (`bull`, `crypto` placeholder) and dead `migrate:*` scripts | done | Install + build + type-check pass. |
 | 18 | Refresh stale docs: `SETUP.md`, `README.md`, `docs/launch-checklist.md`; delete root `app.json`/`eas.json` stubs | doing (docs done; root stubs wait for owner's OK) | Docs match DECISIONS.md and ARCHITECTURE.md. |
-| 19 | Confirm queue review targets (KYB 24 h, listings 24 h, hub 8 h, disputes 48 h) | needs decision | Product signs off or new values set. |
+| 19 | Confirm queue review targets (KYB 24 h, listings 24 h, hub 8 h, disputes 48 h) | done (2026-12-02) | Product signs off or new values set. |
 
 ## Rules for adding tasks
 
