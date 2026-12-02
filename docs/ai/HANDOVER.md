@@ -2,7 +2,16 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-02_
+_Last updated: 2026-12-02 (launch)_
+
+## Launch status (2026-12-02, owner: "go live and fix all the bugs")
+
+- **Live database is Supabase free** (project `gadget-bidding-db`, session pooler `aws-1-us-west-2.pooler.supabase.com:5432`, Postgres 17). Render `DATABASE_URL` = that URI + `?sslmode=require&uselibpqcompat=true` (without it node-pg connects unencrypted; plain `sslmode=require` fails on Supabase's own CA). All 57 migrations applied; live health ok; the live LISTEN connection is on Supabase. Local copy of the URI: `SUPABASE_DATABASE_URL` in `packages/backend/.env`. Neon (Oregon) kept a week as fallback, then delete. Why: Neon free ≈100 CU-h/month, an always-awake backend needs ≈186.
+- **First admin:** `pnpm bootstrap:admin` invite created for the owner (2026-12-02); the link was pasted in chat, so it must be used at once (or re-run to replace it).
+- **PR #13** (`feat/buyer-app-revamp` → `main`): everything since PR #12: money safety, chargebacks, card refunds, case window + clawback, buyer withdrawals, admin auction actions, bidding speed/network/fraud, sign-in hardening + admin cookie sessions, store staff alerts/activity, hub storage, review targets, UI fixes, keep-awake Action, first-admin script, go-live runbook. Checks on the merge: type-check all 5, backend lint, jest 717, payment harness 44 checks, admin build. Not walked on a phone yet: buyer withdrawal screens, payout + "link Google/Apple", staff activity, buy-now copy, hub storage copy.
+- **Merging #13 needs:** Render `FRONTEND_URL=https://admin.gadgetsbidding.com` (admin cookies; `*.vercel.app` previews can't sign in); keep-awake starts from `main`.
+- **Owner steps left:** `docs/go-live.md` (Paystack live keys + refund/dispute webhooks, email sender, app store builds, live smoke test). `SELLER_PAYOUTS_LIVE` stays off until a live transfer is tested (owner sets it).
+- Open items: `docs/ai/BUGS.md` › Open (no dispose action after 30 days, fraud bid ceiling, a few copy leftovers, lost-chargeback outcomes are automatic now).
 
 ## Where things are
 
