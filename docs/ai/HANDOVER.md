@@ -14,6 +14,8 @@ _Last updated: 2026-12-02 (launch)_
 - **Owner steps left:** `docs/go-live.md` (Paystack live keys + refund/dispute webhooks, email sender, app store builds, live smoke test). `SELLER_PAYOUTS_LIVE` stays off until a live transfer is tested (owner sets it).
 - Open items: `docs/ai/BUGS.md` › Open (no dispose action after 30 days, fraud bid ceiling, a few copy leftovers, lost-chargeback outcomes are automatic now).
 
+- **Google Play listing (2026-12-02):** content rating, target audience (18+ only) and Data safety answered with the owner. New website page `packages/web/src/pages/delete-account/index.astro` (`https://www.gadgetsbidding.com/delete-account/`, the Play "Delete account URL"): in-app steps, email route, what must finish first, what is deleted/kept (matches `authService.deleteAccount`). Linked from the privacy page, site footer, sitemap and llms.txt. Goes live when the web deploy picks it up. Gap in BUGS › Open: sellers can't delete in the app; no admin delete for emailed requests.
+
 ## Where things are
 
 - **Branch:** `feat/buyer-app-revamp`. Pushed to `origin`: `c4d4e52` (admin roles, missed-payment fee, money/realtime fixes — one commit), then the landing responsive commit `cd95b42`; both merged into `main` (PRs basitol/gadget-bidding#2 and basitol/gadget-bidding#3). Other local branches: `feat/admin-dashboard-match-login`, `claude/keen-matsumoto-0998eb` (its useful commit was cherry-picked; treat as stale).

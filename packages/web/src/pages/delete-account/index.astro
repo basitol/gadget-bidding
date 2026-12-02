@@ -1,0 +1,104 @@
+---
+import Legal from '../../layouts/Legal.astro';
+
+const deleteMail = 'mailto:support@gadgetsbidding.com?subject=Delete%20my%20account';
+---
+
+<Legal
+  title="Delete your account · Gadgets Bidding"
+  description="How to delete your Gadgets Bidding account, what we delete, and what we keep."
+  path="/delete-account/"
+>
+  <p class="meta">Gadgets Bidding · Updated 2 December 2026</p>
+  <h1>Delete your Gadgets Bidding account</h1>
+  <p class="lede">
+    You can delete your account in the Gadgets Bidding app or by emailing us. Deleting it removes
+    your personal details and signs you out on every device. You can't undo it.
+  </p>
+
+  <article>
+    <section>
+      <h2>Delete it in the app</h2>
+      <ol>
+        <li>Open the Gadgets Bidding app and sign in.</li>
+        <li>Go to <strong>Profile</strong> › <strong>Privacy &amp; your data</strong>.</li>
+        <li>Tap <strong>Delete my account</strong>.</li>
+        <li>
+          Confirm it's you with your password, and your 2-step code if you've turned 2-step
+          sign-in on.
+        </li>
+      </ol>
+      <p>We delete your account straight away and sign you out.</p>
+      <p>
+        Sellers: close your store first under <strong>Store</strong> ›
+        <strong>Close my store</strong>, then email us as below.
+      </p>
+    </section>
+
+    <section>
+      <h2>Ask us by email</h2>
+      <p>
+        If you can't use the app, email
+        <a href={deleteMail}>support@gadgetsbidding.com</a> from the email address on your account,
+        with the subject “Delete my account”. We'll check it's you, delete the account, and email you
+        when it's done.
+      </p>
+    </section>
+
+    <div class="actions">
+      <a class="btn btn-primary" href={deleteMail}>Email us to delete my account</a>
+    </div>
+
+    <section>
+      <h2>Finish these first</h2>
+      <p>We can't delete an account while money or an order is still moving. Before you delete:</p>
+      <ul>
+        <li>Pay for any order waiting for payment, or let it lapse.</li>
+        <li>Wait until your orders are delivered and confirmed, or cancelled.</li>
+        <li>Wait for any open case to close.</li>
+        <li>Wait for auctions you've bid on to end.</li>
+        <li>End any live or upcoming listing.</li>
+        <li>Withdraw any money left in your wallet.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>What we delete</h2>
+      <ul>
+        <li>Your name, email address, phone number and username</li>
+        <li>Your password, 2-step sign-in settings and trusted devices</li>
+        <li>Your profile photo</li>
+        <li>Your delivery addresses and saved cards</li>
+        <li>Your watchlist, saved searches and auto-bids</li>
+        <li>Your notification and privacy settings, and the app's notification tokens</li>
+        <li>Links to Google or Apple sign-in</li>
+        <li>
+          For sellers: your business name, registration number, payout bank account and
+          verification documents
+        </li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>What we keep</h2>
+      <p>
+        We keep some records without your name or contact details on them: orders, bids, payments,
+        refunds, wallet and payout history, cases and their messages, support chats, listings and
+        ratings, and security logs. We need these for tax, our payment providers' rules and fraud
+        prevention, and to settle any refund or claim that comes later.
+      </p>
+      <p>
+        We keep them for as long as Nigerian law and our payment providers require. See our
+        <a href="/privacy/">privacy policy</a> for more.
+      </p>
+    </section>
+
+    <section>
+      <h2>After you delete</h2>
+      <p>
+        You can't sign in to the deleted account again. You can sign up again with the same email
+        address, but it will be a new, empty account.
+      </p>
+    </section>
+  </article>
+</Legal>
