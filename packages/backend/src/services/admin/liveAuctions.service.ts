@@ -328,9 +328,21 @@ export const auctionDetail = async (auctionId: string, viewerId = '') => {
     /** Admin Cancel (auctionCancel.service): before it ends; with bids a second admin approves. */
     can_cancel: ['scheduled', 'active', 'paused'].includes(a.status ?? ''),
     cancel_needs_approval: bids > 0,
+    /** Pause / Add 1 hour / End now while live; Resume when our team paused it (not the seller's pause). */
+    can_change: a.status === 'active',
+    can_resume: a.status === 'paused' && (await canResume(auctionId, a.sellerId)),
     /** The latest cancel request (a pending one shows Approve / Decline to other admins). */
     cancel_request: await latestCancelRequest(auctionId, viewerId),
   };
+};
+
+/** Paused by our team (an approved Pause), and the seller isn't paused (then restore the seller). */
+const canResume = async (auctionId: string, sellerId: string | null) => {
+  const [pause, sellerPaused] = await Promise.all([
+    prisma.auctionCancelRequest.findFirst({ where: { auctionId, action: 'pause', status: 'approved' }, select: { id: true } }),
+    sellerId ? prisma.accountRestriction.count({ where: { userId: sellerId, kind: 'pause_listings', status: 'active' } }) : 0,
+  ]);
+  return !!pause && !sellerPaused;
 };
 
 /** Bid history, newest first: who bid (admins only), how much, auto-bid or by hand, when. */

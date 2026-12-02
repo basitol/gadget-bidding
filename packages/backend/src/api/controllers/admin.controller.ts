@@ -846,10 +846,34 @@ export const cancelAuction = async (req: Request, res: Response) => {
   }
 };
 
+/** POST /api/v1/admin/auctions/:id/action { action: pause | add_hour | end_now, reason, note? } */
+export const auctionAction = async (req: Request, res: Response) => {
+  try {
+    const result = await auctionCancel.requestAction(req.user!.user_id, String(req.params.id), req.body || {});
+    sendSuccess(res, result, result.status === 'pending' ? 'Waiting for another admin to approve' : 'Done');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin auction action error:', error);
+    sendError(res, 'Couldn’t change the auction. Try again.', 500);
+  }
+};
+
+/** POST /api/v1/admin/auctions/:id/resume — give a paused auction its time back. */
+export const resumeAuction = async (req: Request, res: Response) => {
+  try {
+    sendSuccess(res, await auctionCancel.resumeAuction(req.user!.user_id, String(req.params.id)), 'Bidding is back on');
+  } catch (error: any) {
+    if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
+    logger.error('Admin resume auction error:', error);
+    sendError(res, 'Couldn’t resume the auction. Try again.', 500);
+  }
+};
+
 /** POST /api/v1/admin/auctions/:id/cancel-request/approve — another admin approves the cancel. */
 export const approveAuctionCancel = async (req: Request, res: Response) => {
   try {
-    sendSuccess(res, await auctionCancel.approveCancel(req.user!.user_id, String(req.params.id)), 'Auction cancelled');
+    const r = await auctionCancel.approveCancel(req.user!.user_id, String(req.params.id));
+    sendSuccess(res, r, r.status === 'cancelled' ? 'Auction cancelled' : 'Done');
   } catch (error: any) {
     if (error instanceof auctionCancel.AuctionCancelError) return sendError(res, error.message, error.status);
     logger.error('Admin approve auction cancel error:', error);

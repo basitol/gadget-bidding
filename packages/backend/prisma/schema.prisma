@@ -1398,13 +1398,18 @@ model AuctionCancelRequest {
   auctionId     String    @map("auction_id") @db.Uuid
   requestedBy   String?   @map("requested_by") @db.Uuid
   decidedBy     String?   @map("decided_by") @db.Uuid
-  /// fake_listing | wrong_listing | seller_cant_sell | other
+  /// cancel | pause | resume | add_hour | end_now
+  action        String    @default("cancel") @db.VarChar(20)
+  /// cancel: fake_listing | wrong_listing | seller_cant_sell | other;
+  /// others: checking_listing | technical_problem | seller_request | other
   reason        String    @db.VarChar(30)
   note          String?   @db.VarChar(500)
   /// Seller's fault: their listings are paused for 7 days when it's cancelled.
   sellerFault   Boolean   @default(false) @map("seller_fault")
   status        String    @default("pending") @db.VarChar(20)
   bidsAtRequest Int       @default(0) @map("bids_at_request")
+  /// pause: { remaining_ms } (what Resume gives back)
+  meta          Json?
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   decidedAt     DateTime? @map("decided_at") @db.Timestamp(6)
 

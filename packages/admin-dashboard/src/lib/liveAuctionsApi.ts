@@ -81,14 +81,21 @@ export type AuctionDetail = {
   cancel_needs_approval: boolean;
   /** The latest cancel request (a pending one is waiting for a second admin). */
   cancel_request: CancelRequest | null;
+  /** Pause / Add 1 hour / End now (live auctions). */
+  can_change: boolean;
+  /** Our team paused it: Resume gives its time back. */
+  can_resume: boolean;
 };
 
 export type CancelReason = 'fake_listing' | 'wrong_listing' | 'seller_cant_sell' | 'other';
+export type ActionReason = 'checking_listing' | 'technical_problem' | 'seller_request' | 'other';
+export type AuctionAction = 'cancel' | 'pause' | 'resume' | 'add_hour' | 'end_now';
 
 export type CancelRequest = {
   id: string;
+  action: AuctionAction;
   status: 'pending' | 'approved' | 'declined' | 'withdrawn';
-  reason: CancelReason;
+  reason: CancelReason | ActionReason;
   reason_label: string;
   note: string | null;
   seller_fault: boolean;
@@ -101,7 +108,7 @@ export type CancelRequest = {
   mine: boolean;
 };
 
-export type CancelResult = { status: 'cancelled' | 'pending' | 'declined' | 'withdrawn'; request: CancelRequest };
+export type CancelResult = { status: 'cancelled' | 'done' | 'pending' | 'declined' | 'withdrawn'; request: CancelRequest };
 
 export type AuctionBid = {
   id: string;
@@ -128,6 +135,10 @@ export const liveAuctionsApi = {
   /** Cancels now, or (with bids) asks a second admin. The reason goes in the audit log. */
   cancel: (id: string, body: { reason: CancelReason; note?: string; seller_fault: boolean }) =>
     request<{ data: CancelResult }>(`/admin/auctions/${id}/cancel`, { method: 'POST', body: JSON.stringify(body) }),
+  /** Pause, Add 1 hour or End now: done now, or (with bids) asks a second admin. */
+  action: (id: string, body: { action: 'pause' | 'add_hour' | 'end_now'; reason: ActionReason; note?: string }) =>
+    request<{ data: CancelResult }>(`/admin/auctions/${id}/action`, { method: 'POST', body: JSON.stringify(body) }),
+  resume: (id: string) => request<{ data: CancelResult }>(`/admin/auctions/${id}/resume`, { method: 'POST', body: '{}' }),
   approveCancel: (id: string) =>
     request<{ data: CancelResult }>(`/admin/auctions/${id}/cancel-request/approve`, { method: 'POST', body: '{}' }),
   /** Decline someone else's request, or withdraw your own. */

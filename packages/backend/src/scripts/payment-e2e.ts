@@ -2344,6 +2344,55 @@ const testCaseWindowAndClawback = async () => {
   assert(after.paymentStatus === 'refunded' && after.payoutStatus === 'paid', 'Refund after payout hid that the seller was paid');
 };
 
+/** Admin Pause / Resume / Add 1 hour / End now (owner's rule): under the lock; second admin with bids. */
+const testAdminAuctionActions = async () => {
+  const actions = await import('../services/admin/auctionCancel.service');
+  const adminA = await createUser('admin', 19801, 0);
+  const adminB = await createUser('admin', 19802, 0);
+  const { auctionId } = await createLiveAuction(1981, { endsInMs: 2 * 3600_000 });
+  const bidder = await createUser('bidder', 19841, 5000);
+  await biddingService.placeBid(bidder.id, { auction_id: auctionId, amount: 10500 });
+
+  // Pause with bids: waits, then pauses keeping the time left; no bids while paused.
+  const asked = await actions.requestAction(adminA.id, auctionId, { action: 'pause', reason: 'checking_listing' });
+  assert(asked.status === 'pending', 'Pause with bids did not wait for a second admin');
+  await actions.approveCancel(adminB.id, auctionId);
+  const paused = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(paused.status === 'paused', 'Approved pause did not pause');
+  let pausedBid = false;
+  try {
+    await biddingService.placeBid(bidder.id, { auction_id: auctionId, amount: 11000 });
+    pausedBid = true;
+  } catch {
+    /* expected */
+  }
+  assert(!pausedBid, 'A bid landed on a paused auction');
+
+  // Resume: one admin, the time it had left (about 2 hours).
+  await actions.resumeAuction(adminA.id, auctionId);
+  const resumed = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  const left = resumed.endTime.getTime() - Date.now();
+  assert(resumed.status === 'active' && left > 110 * 60_000 && left <= 121 * 60_000, `Resume gave back ${Math.round(left / 60_000)} minutes`);
+
+  // End now with bids: waits, then the end time is now and the normal end makes the order.
+  await actions.requestAction(adminB.id, auctionId, { action: 'end_now', reason: 'technical_problem' });
+  await actions.approveCancel(adminA.id, auctionId);
+  const due = await prisma.auction.findUniqueOrThrow({ where: { id: auctionId } });
+  assert(due.endTime.getTime() <= Date.now() + 1000, 'End now did not move the end time');
+  const ended = await biddingService.endAuction(auctionId, (tx, winnerId, finalPrice) =>
+    orderService.createOrderFromAuctionInTx(tx, auctionId, winnerId, finalPrice)
+  );
+  assert(ended.winnerId === bidder.id && ended.won?.buyer_id === bidder.id, 'Ended-now auction did not go to the highest bidder');
+
+  // Add 1 hour without bids: at once.
+  const quiet = await createLiveAuction(1982, { endsInMs: 3600_000 });
+  const before = (await prisma.auction.findUniqueOrThrow({ where: { id: quiet.auctionId } })).endTime.getTime();
+  const added = await actions.requestAction(adminA.id, quiet.auctionId, { action: 'add_hour', reason: 'seller_request' });
+  assert(added.status === 'done', 'Add 1 hour without bids waited for approval');
+  const after = (await prisma.auction.findUniqueOrThrow({ where: { id: quiet.auctionId } })).endTime.getTime();
+  assert(after - before === 3600_000, 'Add 1 hour did not add exactly an hour');
+};
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -2376,6 +2425,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Admin refund of a card payment goes back to the card, once', testAdminRefundGoesBackToCard],
   ['Admin cancel with bids: second admin approves, holds released, strike applied', testAdminCancelWithBids],
   ['Cases: 48-hour window after delivery; refund after payout becomes one seller charge', testCaseWindowAndClawback],
+  ['Admin pause, resume, add 1 hour and end now: locked, second admin with bids', testAdminAuctionActions],
 ];
 
 const run = async () => {
