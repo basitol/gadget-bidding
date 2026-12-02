@@ -13,8 +13,9 @@ live database moves to Supabase (free plan runs all the time, 500 MB).
    password and keep it in your password manager.
 2. **(you)** Project Settings → Database → Connection string → **Session pooler** (port 5432, works with
    Render's IPv4 and keeps `LISTEN` and advisory locks). Put it in the repo's root `.env` as
-   `SUPABASE_DATABASE_URL=…` with your password in place of `[YOUR-PASSWORD]` and `?sslmode=require` at the
-   end. Don't paste it in a chat.
+   `SUPABASE_DATABASE_URL=…` with your password in place of `[YOUR-PASSWORD]`. Don't paste it in a chat.
+   I then test the connection and add the right SSL setting to the end of the URL (Supabase signs its
+   certificates with its own authority).
 3. Set up the schema (from the repo root; reads the URL from `.env` without printing it):
    `DATABASE_URL="$(grep '^SUPABASE_DATABASE_URL=' .env | cut -d= -f2-)" pnpm --filter @gadget-bidding/backend exec prisma migrate deploy`.
    Neon only has test data (3 QA accounts), so nothing is copied over: the migrations create the device
