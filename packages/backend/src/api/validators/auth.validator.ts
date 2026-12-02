@@ -106,10 +106,11 @@ export const validateOTPVerification: ValidationChain[] = [
 ];
 
 /**
- * Validate refresh token request
+ * Validate refresh token request. The apps send refresh_token; the admin dashboard's is in its
+ * httpOnly cookie, so the body has none (the controller checks one of them is there).
  */
 export const validateRefreshToken: ValidationChain[] = [
-  body('refresh_token').trim().notEmpty().withMessage('Refresh token is required'),
+  body('refresh_token').optional({ nullable: true }).isString().trim().isLength({ max: 2000 }).withMessage('Refresh token is required'),
 ];
 
 /**

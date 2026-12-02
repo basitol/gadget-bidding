@@ -2,8 +2,8 @@ import { Request } from 'express';
 import prisma from '../../config/prisma';
 import config from '../../config';
 import logger from '../../utils/logger';
-import { comparePassword } from '../../utils/password';
 import * as paystackService from '../payment/paystack.service';
+import { ReauthError, requireReauth, type ReauthProof } from '../auth/reauth.service';
 import * as auditService from '../audit/audit.service';
 import { createNotification } from '../notification/notification.service';
 import { PAYOUT_HOLD_DAYS, firstPayoutFrom, lagosShortDate, pauseEndFor, pauseOf } from './payoutSchedule';
@@ -283,16 +283,32 @@ export const checkPayoutAccount = async (
 /* ---------------- Saving ---------------- */
 
 /**
- * PUT /seller/payout-account. Approved sellers only; needs the password; the bank must resolve the
- * number to a name that matches the registered business name.
+ * PUT /seller/payout-account. Approved sellers only; needs a "Confirm it's you" token (the password,
+ * plus the 2-step code when it's on: POST /auth/reauth); the bank must resolve the number to a name
+ * that matches the registered business name. An app from before this (password only) is told to update.
  */
 export const setPayoutAccount = async (
   userId: string,
-  input: { bankCode: string; accountNumber: string; password: string },
+  input: { bankCode: string; accountNumber: string; reauth: ReauthProof },
   req?: Request
 ): Promise<PayoutAccountView & PayoutPauseInfo> => {
   const u = await loadSeller(userId);
   if (!u) throw new PayoutAccountError('Account not found', 404);
+
+  try {
+    await requireReauth(userId, input.reauth);
+  } catch (error) {
+    if (!(error instanceof ReauthError)) throw error;
+    auditService.recordAuditEventSafe({
+      req,
+      userId,
+      action: 'payout_account_reauth_failed',
+      resourceType: 'user',
+      resourceId: userId,
+      changes: { code: error.code },
+    });
+    throw new PayoutAccountError(error.message, 400, error.code);
+  }
 
   if (!isApproved(u)) {
     throw new PayoutAccountError(
@@ -309,17 +325,6 @@ export const setPayoutAccount = async (
       409,
       'BUSINESS_NAME_MISSING'
     );
-  }
-
-  if (!(await comparePassword(input.password, u.passwordHash))) {
-    auditService.recordAuditEventSafe({
-      req,
-      userId,
-      action: 'payout_account_password_failed',
-      resourceType: 'user',
-      resourceId: userId,
-    });
-    throw new PayoutAccountError("That password didn't match. Try again.", 400, 'WRONG_PASSWORD');
   }
 
   const banks = await listPayoutBanks();

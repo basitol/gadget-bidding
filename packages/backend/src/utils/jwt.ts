@@ -12,15 +12,20 @@ export interface JwtPayload {
 }
 
 /**
- * Generate access token (short-lived)
- * Uses JWT time strings like '24h', '7d', etc.
+ * Generate access token (short-lived). Team members' tokens are shorter (JWT_ADMIN_ACCESS_EXPIRY,
+ * 15m) than the apps' (JWT_ACCESS_EXPIRY, 1h): both refresh on a 401, and a session that's signed
+ * out ends at once anyway (`sid`, checked by authenticate).
  */
 export const generateAccessToken = (payload: JwtPayload): string => {
   const options: SignOptions = {
-    expiresIn: config.jwt.accessExpiry as any, // e.g., '24h' - JWT accepts string time formats
+    expiresIn: accessExpiryFor(payload.role) as any, // JWT time strings: '15m', '1h'
   };
   return jwt.sign(payload, config.jwt.secret, options);
 };
+
+/** How long an access token for this role lasts. */
+export const accessExpiryFor = (role?: string): string =>
+  role === 'admin' ? config.jwt.adminAccessExpiry : config.jwt.accessExpiry;
 
 /**
  * Generate refresh token (long-lived)

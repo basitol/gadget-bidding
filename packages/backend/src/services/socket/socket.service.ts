@@ -11,6 +11,9 @@ import * as auctionService from '../auction/auction.service';
 import * as supportService from '../support/support.service';
 import type { JwtPayload } from '../../utils/jwt';
 import { attachRedisAdapter } from './socketAdapter';
+import { normalizeUserRole } from '@gadget-bidding/shared';
+import { SessionUser, loadSessionUser } from '../auth/sessionUser';
+import { ACCESS_COOKIE, cookieOriginAllowed, parseCookies } from '../../api/middlewares/authCookies';
 
 let io: Server;
 const ADMINS_ROOM = 'admins';
@@ -47,9 +50,19 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
   // Authentication middleware
   io.use(async (socket, next) => {
     try {
-      const token = socket.handshake.auth.token || socket.handshake.query.token;
-
+      // The app sends its token; the admin dashboard's is in its httpOnly cookie (same site), taken
+      // only from the dashboard's own origin.
+      let token = socket.handshake.auth.token || socket.handshake.query.token;
+      let viaCookie = false;
       if (!token) {
+        const cookie = parseCookies(socket.handshake.headers.cookie)[ACCESS_COOKIE];
+        if (cookie && cookieOriginAllowed(socket.handshake.headers.origin)) {
+          token = cookie;
+          viaCookie = true;
+        }
+      }
+
+      if (!token || typeof token !== 'string') {
         return next(new Error('Authentication required'));
       }
 
@@ -62,13 +75,11 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       } catch (error) {
         return next(new Error(error instanceof jwt.TokenExpiredError ? 'Token expired' : 'Invalid token'));
       }
-      // Same rule as the HTTP authenticate(): a suspended or deleted account can't connect.
-      let user: { isActive: boolean | null } | null;
+      // Same rules as the HTTP authenticate(): a suspended or deleted account can't connect, the role
+      // comes from the database (not the token), and a signed-out session can't connect.
+      let user: SessionUser | null;
       try {
-        user = await prisma.user.findUnique({
-          where: { id: decoded.user_id },
-          select: { isActive: true },
-        });
+        user = await loadSessionUser(decoded.user_id, decoded.sid);
       } catch (error) {
         logger.error('Socket auth lookup failed:', error);
         return next(new Error('Server busy'));
@@ -76,7 +87,10 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       if (!user || user.isActive === false) {
         return next(new Error('Account suspended'));
       }
-      socket.data.user = decoded;
+      const role = normalizeUserRole(user.role);
+      if (decoded.sid && !user.session?.live) return next(new Error('Invalid token'));
+      if (viaCookie && (role !== 'admin' || !decoded.sid)) return next(new Error('Invalid token'));
+      socket.data.user = { ...decoded, role };
       // Optional, like the X-App-Version header: only clients that send it can be gated by it.
       const version = socket.handshake.auth.appVersion ?? socket.handshake.headers[APP_VERSION_HEADER];
       socket.data.appVersion = typeof version === 'string' ? version : undefined;

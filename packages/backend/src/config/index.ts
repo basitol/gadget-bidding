@@ -12,6 +12,23 @@ const appEnv = process.env.APP_ENV || process.env.NODE_ENV || 'development';
 // Render does not set NODE_ENV automatically. APP_ENV is the source of truth.
 const isDeployed = ['staging', 'production'].includes(appEnv);
 
+/** '15m' → 900. Null when it isn't a whole number plus s/m/h/d (or plain seconds). */
+export const expiryToSeconds = (value: string): number | null => {
+  const m = /^(\d+)\s*([smhd]?)$/i.exec(String(value).trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  const unit = (m[2] || 's').toLowerCase();
+  return n * (unit === 'd' ? 86_400 : unit === 'h' ? 3_600 : unit === 'm' ? 60 : 1);
+};
+
+/** A token lifetime from the env, never longer than `maxSeconds` (the cap when unset, unreadable or longer). */
+function capExpiry(raw: string | undefined, cap: string, maxSeconds: number): string {
+  const value = raw?.trim();
+  if (!value) return cap;
+  const seconds = expiryToSeconds(value);
+  return seconds !== null && seconds > 0 && seconds <= maxSeconds ? value : cap;
+}
+
 function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
@@ -52,7 +69,10 @@ interface Config {
   jwt: {
     secret: string;
     refreshSecret: string;
+    /** App (buyer, seller, staff) access tokens. */
     accessExpiry: string;
+    /** Team (admin dashboard) access tokens: shorter. */
+    adminAccessExpiry: string;
     refreshExpiry: string;
   };
 
@@ -187,7 +207,10 @@ const config: Config = {
     refreshSecret: isDeployed
       ? requireEnv('JWT_REFRESH_SECRET')
       : process.env.JWT_REFRESH_SECRET || 'refresh_secret_change_this',
-    accessExpiry: process.env.JWT_ACCESS_EXPIRY || '24h', // Increased for development
+    // The app and the dashboard both refresh on a 401 (mobile api.ts, admin api.ts). Capped: a longer
+    // value (an old "24h") falls back to the cap rather than stopping the server.
+    accessExpiry: capExpiry(process.env.JWT_ACCESS_EXPIRY, '1h', 3600),
+    adminAccessExpiry: capExpiry(process.env.JWT_ADMIN_ACCESS_EXPIRY, '15m', 900),
     refreshExpiry: process.env.JWT_REFRESH_EXPIRY || '30d',
   },
 

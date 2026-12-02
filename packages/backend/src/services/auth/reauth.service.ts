@@ -10,6 +10,14 @@ import { liveTwoFactorMethod, maskEmail, maskPhone } from './auth.service';
 import { looksLikeBackupCode, useBackupCode } from './backupCodes';
 import { readTotpStore, verifyTotp, writeTotpStore } from './totp';
 import { TOO_MANY_CODES, TooManyCodeAttemptsError, claimCodeAttempt, sameCode } from './codeAttempts';
+import {
+  REAUTH_PASSWORD_LIMIT,
+  TOO_MANY_PASSWORDS,
+  clearHits,
+  reauthPasswordKey,
+  takeCodeSend,
+  takeHit,
+} from './accountLimits';
 
 /**
  * "Confirm it's you" before a sensitive change (ROADMAP #22): changing the email or phone, turning
@@ -49,7 +57,7 @@ type Step = 'password_email' | TwoFactorMethod;
 export class ReauthError extends Error {
   constructor(
     message: string,
-    public code: 'REAUTH_REQUIRED' | 'REAUTH_EXPIRED' | 'REAUTH_FAILED' = 'REAUTH_FAILED'
+    public code: 'REAUTH_REQUIRED' | 'REAUTH_EXPIRED' | 'REAUTH_FAILED' | 'REAUTH_LOCKED' = 'REAUTH_FAILED'
   ) {
     super(message);
   }
@@ -144,6 +152,22 @@ const mint = async (userId: string, sid: string): Promise<ReauthResult> => {
   return { reauth_token: v.id, expires_in: REAUTH_MINUTES * 60 };
 };
 
+/**
+ * The password, with a per-account limit: 5 wrong in 15 minutes locks "Confirm it's you" for this
+ * account for 15 minutes (whichever network or session the guesses come from). Each try is counted
+ * before the compare, so parallel guesses can't get past it; the right password clears the count.
+ */
+export const checkPassword = async (userId: string, password: string, passwordHash: string) => {
+  const key = reauthPasswordKey(userId);
+  const take = await takeHit(key, REAUTH_PASSWORD_LIMIT);
+  if (!take.ok) throw new ReauthError(TOO_MANY_PASSWORDS, 'REAUTH_LOCKED');
+  if (await comparePassword(password, passwordHash)) {
+    await clearHits(key);
+    return;
+  }
+  throw new ReauthError(take.last ? TOO_MANY_PASSWORDS : 'That password didn’t match. Try again.', take.last ? 'REAUTH_LOCKED' : 'REAUTH_FAILED');
+};
+
 /** Step 1: the password (or "email me a code instead"). Also "Send a new code": it starts again. */
 const begin = async (
   userId: string,
@@ -159,9 +183,7 @@ const begin = async (
     steps = ['password_email', ...(method && method !== 'email' ? [method] : [])];
   } else {
     if (typeof body.password !== 'string' || !body.password) throw new ReauthError('Enter your password.');
-    if (!(await comparePassword(body.password, user.passwordHash))) {
-      throw new ReauthError('That password didn’t match. Try again.');
-    }
+    await checkPassword(userId, body.password, user.passwordHash);
     steps = method ? [method] : [];
   }
 
@@ -177,6 +199,7 @@ const begin = async (
   });
   if (!steps.length) return mint(userId, sid);
 
+  if (sendsCode(steps[0])) await takeCodeSend('reauth', { userId });
   const code = sendsCode(steps[0]) ? generateOTP() : null;
   const v = await prisma.userVerification.create({
     data: {
@@ -241,6 +264,7 @@ const checkStep = async (userId: string, sid: string, reauthId: string, given: s
   if (rest.length) {
     // The emailed code stood in for the password; now the 2-step code.
     const next = rest[0];
+    if (sendsCode(next)) await takeCodeSend('reauth', { userId });
     const nextCode = sendsCode(next) ? generateOTP() : null;
     const moved = await prisma.userVerification.updateMany({
       where: { id: v.id, target: v.target, isVerified: false },

@@ -8,6 +8,19 @@ import { SocialSignInUnavailableError } from '../../services/auth/socialAuth.ser
 import * as riskService from '../../services/risk/risk.service';
 import * as auditService from '../../services/audit/audit.service';
 import logger from '../../utils/logger';
+import { verifyAccessToken } from '../../utils/jwt';
+import {
+  CSRF_FAILED,
+  CSRF_HEADER,
+  REFRESH_COOKIE,
+  clearSessionCookies,
+  csrfMatches,
+  csrfTokenFor,
+  readCookie,
+  setAccessCookie,
+  setSessionCookies,
+  wantsCookies,
+} from '../middlewares/authCookies';
 
 /**
  * Register new user
@@ -74,6 +87,33 @@ export const verifyOTP = async (req: Request, res: Response) => {
   }
 };
 
+const NOT_ON_TEAM = "This account isn't on the Gadgets Bidding team. Use your work email.";
+
+/**
+ * Tokens out. The apps get them in the body. The admin dashboard (`X-Auth-Mode: cookie`) gets them
+ * as httpOnly cookies and only { user, csrf_token } in the body, so page scripts never see a token.
+ * Cookie sessions are for the team only: anyone else is signed out again and refused.
+ * A 2-step challenge (no tokens yet) goes out as it is.
+ */
+export const sendSession = async (req: Request, res: Response, result: any, message?: string, status = 200) => {
+  if (!wantsCookies(req) || typeof result?.access_token !== 'string') {
+    return sendSuccess(res, result, message, status);
+  }
+  const { access_token, refresh_token, ...rest } = result;
+  let sid: string | undefined;
+  try {
+    sid = verifyAccessToken(access_token).sid;
+  } catch {
+    sid = undefined;
+  }
+  if (result.user?.role !== 'admin' || !sid || typeof refresh_token !== 'string') {
+    if (typeof refresh_token === 'string') await authService.logoutUser(refresh_token).catch(() => {});
+    return sendError(res, NOT_ON_TEAM, 403);
+  }
+  setSessionCookies(req, res, { access_token, refresh_token });
+  return sendSuccess(res, { ...rest, csrf_token: csrfTokenFor(sid) }, message, status);
+};
+
 /** Every admin sign-in goes in the audit log (the sign-in page promises it). */
 const recordAdminSignIn = (req: Request, result: any) => {
   const user = result?.user;
@@ -105,7 +145,7 @@ export const login = async (req: Request, res: Response) => {
     });
     recordAdminSignIn(req, tokens);
 
-    sendSuccess(res, tokens, 'Login successful');
+    await sendSession(req, res, tokens, 'Login successful');
   } catch (error: any) {
     logger.error('Login error:', error);
     auditService
@@ -144,7 +184,7 @@ export const socialLogin = async (req: Request, res: Response) => {
     });
     recordAdminSignIn(req, tokens);
 
-    sendSuccess(res, tokens, 'Login successful');
+    await sendSession(req, res, tokens, 'Login successful');
   } catch (error: any) {
     logger.error('Social login error:', error);
     if (error instanceof authService.AccountPausedError) {
@@ -153,6 +193,10 @@ export const socialLogin = async (req: Request, res: Response) => {
     // No client IDs set for that provider: the server refuses it rather than trust any app's token.
     if (error instanceof SocialSignInUnavailableError) {
       return sendError(res, error.message, error.status);
+    }
+    // An account has this email but one side hasn't verified it: password, then link in Settings.
+    if (error instanceof authService.SocialLinkRefusedError) {
+      return res.status(error.status).json({ success: false, error: error.message, code: error.code });
     }
     sendError(res, error.message || 'Social login failed', 401);
   }
@@ -164,11 +208,26 @@ export const socialLogin = async (req: Request, res: Response) => {
  */
 export const refreshToken = async (req: Request, res: Response) => {
   try {
-    const { refresh_token } = req.body;
+    const fromBody = typeof req.body?.refresh_token === 'string' ? req.body.refresh_token.trim() : '';
+    if (fromBody) {
+      const result = await authService.refreshAccessToken(fromBody);
+      return sendSuccess(res, { access_token: result.access_token, refresh_token: result.refresh_token }, 'Token refreshed successfully');
+    }
 
-    const result = await authService.refreshAccessToken(refresh_token);
-
-    sendSuccess(res, result, 'Token refreshed successfully');
+    // The admin dashboard: its refresh token is in a cookie; the new access token goes back in one.
+    const fromCookie = readCookie(req, REFRESH_COOKIE);
+    if (!fromCookie) return sendError(res, 'Sign in again.', 401);
+    const sid = await authService.sessionIdOf(fromCookie);
+    if (!sid || !csrfMatches(sid, req.get(CSRF_HEADER))) {
+      return res.status(403).json({ success: false, error: CSRF_FAILED, code: 'CSRF_FAILED' });
+    }
+    const result = await authService.refreshAccessToken(fromCookie);
+    if (result.role !== 'admin') {
+      clearSessionCookies(req, res);
+      return sendError(res, 'Sign in again.', 401);
+    }
+    setAccessCookie(req, res, result.access_token);
+    sendSuccess(res, { csrf_token: csrfTokenFor(result.sid) }, 'Token refreshed successfully');
   } catch (error: any) {
     logger.error('Token refresh error:', error);
     sendError(res, error.message || 'Token refresh failed', 401);
@@ -177,19 +236,30 @@ export const refreshToken = async (req: Request, res: Response) => {
 
 /**
  * Logout user
- * POST /api/v1/auth/logout
+ * POST /api/v1/auth/logout — { refresh_token } from the apps; the dashboard's is in its cookie
  */
 export const logout = async (req: Request, res: Response) => {
   try {
-    const { refresh_token } = req.body;
+    const fromBody = typeof req.body?.refresh_token === 'string' ? req.body.refresh_token.trim() : '';
+    const fromCookie = readCookie(req, REFRESH_COOKIE);
+    if (!fromBody && !fromCookie && !wantsCookies(req)) return sendError(res, 'Refresh token is required', 400);
 
-    await authService.logoutUser(refresh_token);
+    const token = fromBody || fromCookie;
+    if (token) await authService.logoutUser(token);
+    // Signing out of the dashboard always clears its cookies, even when the session was already gone.
+    if (fromCookie || wantsCookies(req)) clearSessionCookies(req, res);
 
     sendSuccess(res, null, 'Logout successful');
   } catch (error: any) {
     logger.error('Logout error:', error);
     sendError(res, error.message || 'Logout failed', 400);
   }
+};
+
+/** GET /api/v1/auth/csrf — the CSRF token for this session (the dashboard lost its copy). */
+export const csrf = async (req: Request, res: Response) => {
+  if (!req.user?.sid) return sendError(res, 'Sign in again.', 401);
+  sendSuccess(res, { csrf_token: csrfTokenFor(req.user.sid) });
 };
 
 /**
@@ -294,7 +364,7 @@ export const loginTwoFactor = async (req: Request, res: Response) => {
       client: clientOf(req),
     });
     recordAdminSignIn(req, tokens);
-    sendSuccess(res, tokens, 'Login successful');
+    await sendSession(req, res, tokens, 'Login successful');
   } catch (error: any) {
     // The code is dead: say so with a code, so the app can send them back to email + password.
     if (error?.code === 'TOO_MANY_ATTEMPTS') {
@@ -349,12 +419,11 @@ export const confirmTwoFactor = async (req: Request, res: Response) => {
   try {
     if (!req.user) return sendError(res, 'User not authenticated', 401);
     const { method, code, verification_id } = req.body;
-    const user = await twoFactorService.confirmTwoFactorSetup(req.user.user_id, {
-      method,
-      code,
-      verification_id,
-      backup_codes: req.body.backup_codes === true,
-    });
+    const user = await twoFactorService.confirmTwoFactorSetup(
+      req.user.user_id,
+      { method, code, verification_id, backup_codes: req.body.backup_codes === true },
+      req.user.sid
+    );
     auditService.recordAuditEventSafe({
       req,
       userId: req.user.user_id,

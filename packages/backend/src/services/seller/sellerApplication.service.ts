@@ -3,7 +3,6 @@ import zlib from 'zlib';
 import prisma from '../../config/prisma';
 import { Prisma } from '../../generated/prisma';
 import type { SellerApplication } from '../../generated/prisma';
-import { isSellerRole } from '@gadget-bidding/shared';
 import { hashPassword } from '../../utils/password';
 import { isOTPExpired } from '../../utils/otp';
 import logger from '../../utils/logger';
@@ -95,21 +94,11 @@ export const sellerPasswordProblem = (pw: string): string | null =>
     ? null
     : 'Use at least 10 characters, with a number and a capital letter.';
 
-export const startSellerSignup = async (rawEmail: string) => {
-  const email = rawEmail.trim().toLowerCase();
-  const existing = await prisma.user.findFirst({
-    where: { email: { equals: email, mode: 'insensitive' } },
-    select: { role: true },
-  });
-  if (existing) {
-    throw new Error(
-      isSellerRole(existing.role)
-        ? "There's already a seller account with this email. Log in instead."
-        : 'This email is used for a buyer account. Use a different business email.'
-    );
-  }
-  return startEmailSignup(email);
-};
+/**
+ * Seller sign-up, step 1. Same answer whether or not the email has an account (buyer or seller):
+ * startEmailSignup gives a taken email a code-less row and tells that inbox to log in instead.
+ */
+export const startSellerSignup = async (rawEmail: string) => startEmailSignup(rawEmail.trim().toLowerCase());
 
 export const completeSellerSignup = async (data: { verification_id: string; password: string }) => {
   const problem = sellerPasswordProblem(data.password);

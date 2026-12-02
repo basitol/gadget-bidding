@@ -13,6 +13,7 @@ import {
   globalRateLimiter,
   pollingRateLimiter,
 } from './api/middlewares/security.middleware';
+import { cookieOriginAllowed, originOf } from './api/middlewares/authCookies';
 
 // Import routes
 import authRoutes from './api/routes/auth.routes';
@@ -117,11 +118,15 @@ app.use(
   })
 );
 
-// CORS
+// CORS. Credentials (the admin dashboard's session cookies) only for the dashboard itself:
+// FRONTEND_URL when deployed, localhost otherwise. Other listed origins get plain CORS.
+const allowedOrigins = new Set(config.corsOrigins.map(originOf).filter(Boolean));
 app.use(
-  cors({
-    origin: config.isDeployed ? config.corsOrigins : true,
-    credentials: config.isDeployed,
+  cors((req, callback) => {
+    const origin = req.header('Origin');
+    if (!origin) return callback(null, { origin: false });
+    const allowed = !config.isDeployed || allowedOrigins.has(origin);
+    callback(null, { origin: allowed, credentials: allowed && cookieOriginAllowed(origin) });
   })
 );
 

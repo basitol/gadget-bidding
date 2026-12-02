@@ -194,15 +194,44 @@ function makeDb() {
   db.twoFactorBackupCode = table(() => ({ usedAt: null }));
   db.trustedDevice = table();
   db.refreshToken = table(() => ({ isRevoked: false }));
-  // The attempt counter: UPDATE … SET attempts = attempts + 1 WHERE id = $1 AND attempts < $2 RETURNING …
+  db.authLimit = table();
   db.$queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const sql = strings.join('?');
+    // Per-account limits (accountLimits.ts): INSERT … ON CONFLICT DO UPDATE … WHERE hits < max RETURNING.
+    // Values in order: key, window, window, max, lock, lock, max.
+    if (sql.includes('INSERT INTO auth_limits')) {
+      const [key, windowSec, , max, lock] = values as [string, number, number, number, number];
+      const now = Date.now();
+      let row = db.authLimit.rows.find((r: Row) => r.key === key);
+      if (!row) {
+        row = { key, hits: 1, windowEndsAt: new Date(now + windowSec * 1000) };
+        db.authLimit.rows.push(row);
+      } else if (row.windowEndsAt.getTime() <= now) {
+        row.hits = 1;
+        row.windowEndsAt = new Date(now + windowSec * 1000);
+      } else if (row.hits >= max) {
+        return [];
+      } else {
+        row.hits += 1;
+        if (row.hits >= max && lock > 0) row.windowEndsAt = new Date(now + lock * 1000);
+      }
+      return [{ hits: row.hits, window_ends_at: row.windowEndsAt }];
+    }
+    // The attempt counter: UPDATE … SET attempts = attempts + 1 WHERE id = $1 AND attempts < $2 RETURNING …
     if (!sql.includes('SET attempts = attempts + 1')) throw new Error(`Unexpected SQL: ${sql}`);
     const [id, max] = values as [string, number];
     const row = db.userVerification.rows.find((r: Row) => r.id === id && r.attempts < max);
     if (!row) return [];
     row.attempts += 1;
-    return [{ verification_code: row.verificationCode, attempts: row.attempts }];
+    return [
+      {
+        verification_code: row.verificationCode,
+        attempts: row.attempts,
+        user_id: row.userId ?? null,
+        target: row.target ?? null,
+        verification_type: row.verificationType ?? null,
+      },
+    ];
   });
   db.$transaction = jest.fn(async (arg: any) => (Array.isArray(arg) ? Promise.all(arg) : arg(db)));
   return new Proxy(db, { get: (t, key: string) => (key in t ? t[key] : (t[key] = quietModel())) });

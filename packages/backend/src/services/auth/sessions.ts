@@ -1,4 +1,26 @@
 import { Request } from 'express';
+import prisma from '../../config/prisma';
+
+/**
+ * After an email, phone or 2-step change: every other session of this account is signed out. Their
+ * refresh tokens stop working and, because access tokens carry `sid`, authenticate() refuses those at
+ * the next request. The session that made the change stays (`keepSid`); without one (tokens from
+ * before sessions had ids) every session ends. Returns how many were signed out.
+ */
+export const signOutOtherSessions = async (
+  userId: string,
+  keepSid?: string,
+  db: Pick<typeof prisma, 'refreshToken'> = prisma
+): Promise<number> => {
+  const r = await db.refreshToken.updateMany(otherSessionsRevoke(userId, keepSid));
+  return r.count;
+};
+
+/** The same, as arguments for `refreshToken.updateMany` (for a batch transaction). */
+export const otherSessionsRevoke = (userId: string, keepSid?: string) => ({
+  where: { userId, isRevoked: false, ...(keepSid ? { id: { not: keepSid } } : {}) },
+  data: { isRevoked: true },
+});
 
 /**
  * Sign-in sessions (one refresh_tokens row each) for "Where you're signed in". The row keeps the

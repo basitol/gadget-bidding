@@ -268,10 +268,12 @@ export function validateEnvironment(): void {
       );
     }
 
-    if (config.jwt.accessExpiry !== '15m') {
-      logger.warn(
-        `JWT_ACCESS_EXPIRY is ${config.jwt.accessExpiry}; 15m is recommended for production`
-      );
+    // App tokens last at most an hour and team tokens 15 minutes, whatever is set (config caps them).
+    for (const [name, raw, used] of [
+      ['JWT_ACCESS_EXPIRY', process.env.JWT_ACCESS_EXPIRY, config.jwt.accessExpiry],
+      ['JWT_ADMIN_ACCESS_EXPIRY', process.env.JWT_ADMIN_ACCESS_EXPIRY, config.jwt.adminAccessExpiry],
+    ] as const) {
+      if (raw && raw !== used) logger.warn(`${name} is ${raw}; using ${used} (the most allowed)`);
     }
     if (config.rateLimitMaxRequests > 300) {
       errors.push('RATE_LIMIT_MAX_REQUESTS is too high for production');

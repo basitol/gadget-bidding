@@ -8,8 +8,11 @@ import { AdminArea, AccessLevel, AdminPermissions, MONEY_AREAS, accessFor, clean
  * isn't listed here needs Super admin, so a new route is closed until someone maps it.
  */
 
-/** Any one of the listed areas is enough (orders are read by both the hub and money pages). */
-type Rule = { test: RegExp; area: AdminArea | AdminArea[] | 'open' };
+/**
+ * Any one of the listed areas is enough (orders are read by both the hub and money pages).
+ * 'super': Super admin only, on purpose (listed so it's clear it wasn't forgotten).
+ */
+type Rule = { test: RegExp; area: AdminArea | AdminArea[] | 'open' | 'super' };
 
 /** Paths after /api/v1/admin, and the few admin routes outside it (/gadgets/:id/approve). */
 const RULES: Rule[] = [
@@ -46,6 +49,8 @@ const RULES: Rule[] = [
 
   // Marketplace
   { test: /^\/(auctions|live-auctions)(\/|$)/, area: 'auctions' },
+  // A seller's 2-step off (lost phone and backup codes): opens their account and pauses payouts.
+  { test: /^\/people\/sellers\/[^/]+\/reset-two-step$/, area: 'super' },
   { test: /^\/(users|people|restrictions|data-requests)(\/|$)/, area: 'users' },
   { test: /^\/sellers\/[^/]+\/(store|reopen-store)$/, area: 'users' },
 
@@ -71,7 +76,7 @@ export const areasForRequest = (method: string, originalUrl: string, body?: unkn
     if (MONEY_ORDER_FIELDS.some(f => f in (body as Record<string, unknown>))) return ['payouts'];
   }
   const area = RULES.find(r => r.test.test(rest))?.area;
-  if (!area) return null;
+  if (!area || area === 'super') return null;
   if (area === 'open') return 'open';
   return Array.isArray(area) ? area : [area];
 };
