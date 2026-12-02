@@ -21,6 +21,7 @@ import {
   SecondaryButton,
 } from '../../components/glass';
 import { useReducedMotion } from '../../components/motion';
+import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
 import { fonts } from '../../constants';
 import { meService } from '../../services';
 import type { PrivacySettings, PrivacySwitch } from '../../services';
@@ -413,6 +414,7 @@ const SWITCHES: { key: PrivacySwitch; title: string; sub: string }[] = [
 
 export const PrivacyDataScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { logout } = useAuthStore();
+  const { confirm, sheet } = useConfirmItsYou();
   const [p, setP] = useState<PrivacySettings | null>(null);
   const [failed, setFailed] = useState(false);
   const [requesting, setRequesting] = useState(false);
@@ -473,9 +475,11 @@ export const PrivacyDataScreen: React.FC<{ navigation: any }> = ({ navigation })
           text: 'Delete my account',
           style: 'destructive',
           onPress: async () => {
+            const token = await confirm('to delete your account');
+            if (!token) return;
             setDeleting(true);
             try {
-              await meService.deleteAccount();
+              await meService.deleteAccount(token);
               toast('Your account is deleted.');
               await logout();
             } catch (e) {
@@ -584,6 +588,7 @@ export const PrivacyDataScreen: React.FC<{ navigation: any }> = ({ navigation })
           <Text style={styles.link}>Read the privacy policy</Text>
         </Pressable>
       </ScrollView>
+      {sheet}
     </GlassScreen>
   );
 };

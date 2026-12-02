@@ -14,7 +14,16 @@ import { Label } from '@/components/ui/label';
 import { useAccess } from '@/lib/access';
 import { cn } from '@/lib/utils';
 import { EmptyRows, LoadingStatus, errorText, monthYear, rowRed, td, th } from '@/pages/people/shared';
-import { AuthenticatorDialog, BackupCodesDialog, PasswordHints, RiskDialog, RoleChip, fullDate, seenAt } from './shared';
+import {
+  AuthenticatorDialog,
+  BackupCodesDialog,
+  PasswordHints,
+  RiskDialog,
+  RoleChip,
+  fullDate,
+  seenAt,
+  useConfirmItsYou,
+} from './shared';
 
 /** "0803 ••• 2290" */
 const maskPhone = (phone: string) => {
@@ -42,6 +51,20 @@ export function AccountPage() {
   const [failure, setFailure] = useState<unknown>(null);
   const [dialog, setDialog] = useState<'app' | 'move' | 'codes' | 'others' | null>(null);
   const [ending, setEnding] = useState<string | null>(null);
+  // 2-step changes need the password and the current code first ("Confirm it's you").
+  const { confirm, dialog: confirmDialog } = useConfirmItsYou();
+  const [reauthToken, setReauthToken] = useState<string | null>(null);
+  const [firstCodes, setFirstCodes] = useState<string[] | null>(null);
+
+  const openTwoStep = async (which: 'app' | 'move' | 'codes') => {
+    const token = await confirm(
+      which === 'codes' ? 'to make new backup codes' : which === 'move' ? 'to move 2-step sign-in to a new phone' : 'to set up an authenticator app'
+    );
+    if (!token) return;
+    setReauthToken(token);
+    setFirstCodes(null);
+    setDialog(which);
+  };
 
   const load = useCallback(() => {
     setFailure(null);
@@ -135,15 +158,15 @@ export function AccountPage() {
             <div className="flex flex-wrap gap-2 border-t border-line px-6 py-4">
               {twoStep.method === 'totp' ? (
                 <>
-                  <Button variant="outline" className={secondary} onClick={() => setDialog('codes')}>
+                  <Button variant="outline" className={secondary} onClick={() => openTwoStep('codes')}>
                     Make new backup codes
                   </Button>
-                  <Button variant="outline" className={secondary} onClick={() => setDialog('move')}>
+                  <Button variant="outline" className={secondary} onClick={() => openTwoStep('move')}>
                     Move to a new phone
                   </Button>
                 </>
               ) : (
-                <Button className="h-10 rounded-[10px] px-4 text-[14px]" onClick={() => setDialog('app')}>
+                <Button className="h-10 rounded-[10px] px-4 text-[14px]" onClick={() => openTwoStep('app')}>
                   Set up an authenticator app
                 </Button>
               )}
@@ -209,15 +232,25 @@ export function AccountPage() {
       <AuthenticatorDialog
         open={dialog === 'app' || dialog === 'move'}
         moving={dialog === 'move'}
+        reauthToken={reauthToken}
         onClose={() => setDialog(null)}
-        onDone={() => {
-          const first = dialog === 'app';
+        onDone={codes => {
+          // First set-up: the first backup codes came with the confirm; show them once.
+          const first = dialog === 'app' && !!codes?.length;
+          setFirstCodes(first ? codes! : null);
           setDialog(first ? 'codes' : null);
           load();
           refresh().catch(() => {});
         }}
       />
-      <BackupCodesDialog open={dialog === 'codes'} onClose={() => setDialog(null)} onMade={load} />
+      <BackupCodesDialog
+        open={dialog === 'codes'}
+        codes={firstCodes}
+        reauthToken={firstCodes ? null : reauthToken}
+        onClose={() => setDialog(null)}
+        onMade={load}
+      />
+      {confirmDialog}
       <RiskDialog
         open={dialog === 'others'}
         title="Sign out your other devices?"

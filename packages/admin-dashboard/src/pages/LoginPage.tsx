@@ -117,6 +117,14 @@ export function LoginPage() {
       await loginWithCode(twoStep.id, code.trim());
       navigate('/');
     } catch (err: any) {
+      if (err instanceof ApiError && (err.code === 'TOO_MANY_ATTEMPTS' || /^Too many wrong codes/.test(err.message))) {
+        // That sign-in is used up: back to email + password (kept) with the reason, like the app.
+        setTwoStep(null);
+        setCode('');
+        setBackup(false);
+        setError(err.message);
+        return;
+      }
       setError(err.message || "That code didn't match. Check the email and try again.");
     } finally {
       setBusy(false);

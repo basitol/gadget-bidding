@@ -1235,10 +1235,11 @@ export const adminApi = {
   launchChecklist: () =>
     request<{ data: { done: number; total: number; items: ChecklistItem[] } }>('/admin/launch-checklist'),
   me: () => request<{ data: AdminUser & { two_factor_enabled?: boolean; email?: string } }>('/auth/me'),
-  setTwoFactor: (enabled: boolean, password: string) =>
+  /** reauthToken: from "Confirm it's you" (reauthApi / useConfirmItsYou). */
+  setTwoFactor: (enabled: boolean, reauthToken: string) =>
     request<{ data: { two_factor_enabled: boolean } }>('/auth/2fa', {
       method: 'PUT',
-      body: JSON.stringify({ enabled, password }),
+      body: JSON.stringify({ enabled, reauth_token: reauthToken }),
     }),
   stats: () =>
     request<{ success: boolean; data: Record<string, number> }>('/admin/stats'),
@@ -1609,8 +1610,9 @@ export const teamApi = {
     request<{ data: { signed_out: number } }>('/admin/me/password', { method: 'POST', ...json({ current_password, new_password }) }),
   signOutOthers: () => request<{ data: { signed_out: number } }>('/admin/me/sessions/sign-out-others', { method: 'POST' }),
   endMySession: (id: string) => request(`/admin/me/sessions/${id}`, { method: 'DELETE' }),
-  newBackupCodes: (password: string) =>
-    request<{ data: { codes: string[] } }>('/admin/me/backup-codes', { method: 'POST', ...json({ password }) }),
+  /** Needs "Confirm it's you" (password and the 2-step code). */
+  newBackupCodes: (reauthToken: string) =>
+    request<{ data: { codes: string[] } }>('/admin/me/backup-codes', { method: 'POST', ...json({ reauth_token: reauthToken }) }),
 
   overview: () => request<{ data: TeamOverview }>('/admin/team'),
   member: (id: string) => request<{ data: MemberDetail }>(`/admin/team/${id}`),
@@ -1624,7 +1626,9 @@ export const teamApi = {
   reactivate: (id: string) => request<{ data: MemberDetail }>(`/admin/team/${id}/reactivate`, { method: 'POST' }),
   signOutEverywhere: (id: string) =>
     request<{ data: { signed_out: number } }>(`/admin/team/${id}/sign-out-everywhere`, { method: 'POST' }),
-  resetTwoStep: (id: string) => request<{ data: MemberDetail }>(`/admin/team/${id}/reset-two-step`, { method: 'POST' }),
+  /** Needs "Confirm it's you" from the admin doing it. */
+  resetTwoStep: (id: string, reauthToken: string) =>
+    request<{ data: MemberDetail }>(`/admin/team/${id}/reset-two-step`, { method: 'POST', ...json({ reauth_token: reauthToken }) }),
   endSession: (id: string, sid: string) => request(`/admin/team/${id}/sessions/${sid}`, { method: 'DELETE' }),
   remove: (id: string) => request(`/admin/team/${id}`, { method: 'DELETE' }),
 
@@ -1650,11 +1654,31 @@ export const teamApi = {
   approvals: () => request<{ data: PendingApproval[] }>('/admin/approvals'),
 };
 
-/** 2-step with an authenticator app: set up (a new phone too), then confirm with the first code. */
+/**
+ * 2-step with an authenticator app: set up (a new phone too; needs "Confirm it's you"), then confirm
+ * with the first code. backupCodes: also make the first set of backup codes (returned once).
+ */
 export const twoStepApi = {
-  setupApp: () =>
-    request<{ data: { secret: string; otpauth_uri: string } }>('/auth/2fa/setup', { method: 'POST', ...json({ method: 'totp' }) }),
-  confirmApp: (code: string) => request('/auth/2fa/confirm', { method: 'POST', ...json({ method: 'totp', code }) }),
+  setupApp: (reauthToken: string) =>
+    request<{ data: { secret: string; otpauth_uri: string } }>('/auth/2fa/setup', {
+      method: 'POST',
+      ...json({ method: 'totp', reauth_token: reauthToken }),
+    }),
+  confirmApp: (code: string, backupCodes = false) =>
+    request<{ data: { backup_codes?: string[] } }>('/auth/2fa/confirm', {
+      method: 'POST',
+      ...json({ method: 'totp', code, ...(backupCodes ? { backup_codes: true } : {}) }),
+    }),
+};
+
+export type ReauthStep =
+  | { reauth_token: string; expires_in: number; code_required?: undefined }
+  | { code_required: true; reauth_id: string; method: 'email' | 'sms' | 'totp'; email_hint?: string; phone_hint?: string };
+
+/** "Confirm it's you" before a sensitive change: the password, then the 2-step code when it's on. */
+export const reauthApi = {
+  step: (body: { password: string } | { reauth_id: string; code: string }) =>
+    request<{ data: ReauthStep }>('/auth/reauth', { method: 'POST', ...json(body) }),
 };
 
 /** The invite link's page (/invite/:token), before there's a session. */

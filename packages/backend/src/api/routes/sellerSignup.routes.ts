@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { body } from 'express-validator';
 import { handleValidationErrors } from '../middlewares/validation.middleware';
-import { authRateLimiter, otpRateLimiter } from '../middlewares/security.middleware';
+import { authRateLimiter, codeSendRateLimiter, otpRateLimiter } from '../middlewares/security.middleware';
 import { sendError, sendSuccess } from '../../utils/response';
 import { resendEmailSignup, verifyEmailSignup } from '../../services/auth/auth.service';
 import { completeSellerSignup, startSellerSignup } from '../../services/seller/sellerApplication.service';
@@ -26,7 +26,7 @@ const verificationId = body('verification_id').isUUID().withMessage('This sign-u
 
 router.post(
   '/signup/email',
-  otpRateLimiter,
+  codeSendRateLimiter,
   [body('email').isEmail().withMessage('Enter a valid business email.').isLength({ max: 255 })],
   handleValidationErrors,
   run(req => startSellerSignup(String(req.body.email)), 201, 'We sent you a 6-digit code')
@@ -42,7 +42,7 @@ router.post(
 
 router.post(
   '/signup/resend',
-  otpRateLimiter,
+  codeSendRateLimiter,
   [verificationId],
   handleValidationErrors,
   run(req => resendEmailSignup(req.body.verification_id))

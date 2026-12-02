@@ -29,7 +29,7 @@ import {
   FooterBar,
   Chip,
 } from '../../components/glass';
-import { BottomSheet } from '../../components/motion';
+import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
 import { fonts } from '../../constants';
 import { authService, meService, SavedCard, SavedSearch } from '../../services';
 import type { AlertCondition, PersonalProfile } from '../../services/me.service';
@@ -490,6 +490,7 @@ const phoneError = (digits: string) =>
 
 export const PersonalDetailsScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { setUser, logout } = useAuthStore();
+  const { confirm, sheet } = useConfirmItsYou();
   const [profile, setProfile] = useState<PersonalProfile | null>(null);
   const [first, setFirst] = useState('');
   const [last, setLast] = useState('');
@@ -584,8 +585,10 @@ export const PersonalDetailsScreen: React.FC<{ navigation: any }> = ({ navigatio
           text: 'Delete my account',
           style: 'destructive',
           onPress: async () => {
+            const token = await confirm('to delete your account');
+            if (!token) return;
             try {
-              await meService.deleteAccount();
+              await meService.deleteAccount(token);
               toast('Your account is deleted.');
               await logout();
             } catch (e) {
@@ -730,6 +733,7 @@ export const PersonalDetailsScreen: React.FC<{ navigation: any }> = ({ navigatio
           <PrimaryButton label={saving ? 'Saving…' : 'Save changes'} onPress={save} disabled={!dirty || !valid || saving} />
         </FooterBar>
       </KeyboardAvoidingView>
+      {sheet}
     </GlassScreen>
   );
 };
@@ -896,22 +900,22 @@ export const NotificationSettingsScreen: React.FC<{ navigation: any }> = ({ navi
 
 export const SecurityScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [pending, setPending] = useState<boolean | null>(null); // the value being confirmed
-  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  // Password, plus the emailed code when 2-step is already on.
+  const { confirm, sheet } = useConfirmItsYou();
 
   useEffect(() => {
     meService.summary().then(s => setEnabled(s.two_factor_enabled)).catch(() => setEnabled(false));
   }, []);
 
-  const confirm = async () => {
-    if (pending === null) return;
+  const change = async (next: boolean) => {
+    if (busy) return;
+    const token = await confirm(next ? 'to turn on 2-step sign-in' : 'to turn off 2-step sign-in');
+    if (!token) return;
     setBusy(true);
     try {
-      const res = await meService.setTwoFactor(pending, password);
+      const res = await meService.setTwoFactor(next, token);
       setEnabled(res.two_factor_enabled);
-      setPending(null);
-      setPassword('');
       toast(res.two_factor_enabled ? '2-step sign-in is on' : '2-step sign-in is off');
     } catch (e) {
       toast(errText(e, "Couldn't change that"), 'error');
@@ -930,12 +934,12 @@ export const SecurityScreen: React.FC<{ navigation: any }> = ({ navigation }) =>
             <Text style={styles.rowTitle}>2-step sign-in</Text>
             <Text style={styles.rowSub}>After your password, we email you a 6-digit code.</Text>
           </View>
-          {enabled === null ? (
+          {enabled === null || busy ? (
             <ActivityIndicator color={G.blue} />
           ) : (
             <Switch
               value={enabled}
-              onValueChange={v => setPending(v)}
+              onValueChange={change}
               trackColor={{ false: '#EDEFF4', true: G.blue }}
               thumbColor="#FFFFFF"
               accessibilityLabel="2-step sign-in"
@@ -947,27 +951,7 @@ export const SecurityScreen: React.FC<{ navigation: any }> = ({ navigation }) =>
         </Text>
       </ScrollView>
 
-      <BottomSheet
-        visible={pending !== null}
-        onClose={() => {
-          setPending(null);
-          setPassword('');
-        }}
-      >
-        <Text style={styles.sheetTitle}>{pending ? 'Turn on 2-step sign-in' : 'Turn off 2-step sign-in'}</Text>
-        <Text style={styles.label}>Enter your password to confirm</Text>
-        <TextInput
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          autoFocus
-          autoComplete="current-password"
-          textContentType="password"
-          style={styles.input}
-          onSubmitEditing={confirm}
-        />
-        <PrimaryButton label={busy ? 'Checking…' : 'Confirm'} onPress={confirm} disabled={busy || !password} style={styles.topGap} />
-      </BottomSheet>
+      {sheet}
     </GlassScreen>
   );
 };
@@ -1030,7 +1014,6 @@ const styles = StyleSheet.create({
   verifiedText: { color: '#2E9E5E', fontSize: 12, fontFamily: fonts.medium },
   help: { color: G.muted, fontSize: 13, fontFamily: fonts.regular, marginTop: 8, lineHeight: 19 },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  sheetTitle: { color: G.ink, fontSize: 19, fontFamily: fonts.medium, marginBottom: 4 },
   link: { color: G.blue600, fontSize: 14, fontFamily: fonts.medium },
 
   avatarBlock: { alignItems: 'center', gap: 10, marginTop: 4, marginBottom: 8 },

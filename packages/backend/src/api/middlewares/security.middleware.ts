@@ -83,11 +83,21 @@ export const authRateLimiter = createScopedRateLimiter(
   'Too many authentication attempts. Please try again in 15 minutes.'
 );
 
-/** Tight limit for OTP verification/resend abuse. */
+/**
+ * Checking a 6-digit code, per network. Each code also dies after 5 wrong guesses (services/auth/codeAttempts.ts),
+ * so this only stops one network working through many codes; 20 leaves room for slips and shared IPs.
+ */
 export const otpRateLimiter = createScopedRateLimiter(
   'otp',
   config.rateLimitOtpMaxRequests,
-  'Too many OTP attempts. Please wait before trying again.'
+  'Too many codes tried. Wait 15 minutes, then try again.'
+);
+
+/** Sending a code (sign-up, resend, forgot password, contact change), per network: kept low so nobody floods inboxes. */
+export const codeSendRateLimiter = createScopedRateLimiter(
+  'code_send',
+  config.rateLimitCodeSendMaxRequests,
+  'Too many codes sent. Wait 15 minutes, then ask for a new one.'
 );
 
 /** Refresh/logout should not accidentally force users out during normal use. */

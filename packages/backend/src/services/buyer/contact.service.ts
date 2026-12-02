@@ -6,11 +6,15 @@ import { sendOTPSMS } from '../notification/sms.service';
 import { sendOTPEmail, sendEmail } from '../notification/email.service';
 import { recordAuditEventSafe } from '../audit/audit.service';
 import * as notificationService from '../notification/notification.service';
+import { checkRowCode } from '../auth/codeAttempts';
+import { requireReauth, type ReauthProof } from '../auth/reauth.service';
 
 /**
  * Change the email or phone on an account. A 6-digit code goes to the NEW address, so only
  * someone who can read it can switch to it. The old email gets a heads-up once it's done.
  * Pending changes are user_verifications rows with target "change:<new value>".
+ * Starting a change needs a "Confirm it's you" token (password, plus the 2-step code when it's on);
+ * the code to the new address then gets 5 guesses (ROADMAP #21, #22).
  */
 type Kind = 'email' | 'phone';
 const PREFIX = 'change:';
@@ -35,8 +39,9 @@ const send = (kind: Kind, to: string, code: string) => {
   if (config.nodeEnv === 'development') logger.info(`[DEV] ${kind} change code for ${to}: ${code}`);
 };
 
-export const startContactChange = async (userId: string, kind: Kind, raw: string) => {
+export const startContactChange = async (userId: string, kind: Kind, raw: string, reauth: ReauthProof) => {
   if (kind !== 'email' && kind !== 'phone') throw new Error('Choose email or phone number');
+  await requireReauth(userId, reauth);
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, phoneNumber: true } });
   if (!user) throw new Error('Account not found');
 
@@ -87,9 +92,10 @@ const pending = async (userId: string, verificationId: string) => {
 export const resendContactCode = async (userId: string, verificationId: string) => {
   const { v, kind, value } = await pending(userId, verificationId);
   const code = generateOTP();
+  // A new code gets a fresh 5 guesses.
   await prisma.userVerification.update({
     where: { id: v.id },
-    data: { verificationCode: code, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
+    data: { verificationCode: code, attempts: 0, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
   });
   send(kind, value, code);
   return { verification_id: v.id, kind, sent_to: mask(kind, value), expires_in_minutes: config.otpExpiryMinutes };
@@ -98,7 +104,7 @@ export const resendContactCode = async (userId: string, verificationId: string) 
 export const finishContactChange = async (userId: string, verificationId: string, code: string) => {
   const { v, kind, value } = await pending(userId, verificationId);
   if (!v.expiresAt || isOTPExpired(v.expiresAt)) throw new Error('That code has expired. Send a new one.');
-  if (v.verificationCode !== code.trim()) throw new Error("That code isn't right. Check it and try again.");
+  if (!(await checkRowCode(v.id, code))) throw new Error("That code isn't right. Check it and try again.");
 
   const before = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, phoneNumber: true } });
   try {

@@ -3,6 +3,7 @@ import { clientOf } from '../../services/auth/sessions';
 import { sendSuccess, sendError } from '../../utils/response';
 import * as authService from '../../services/auth/auth.service';
 import * as twoFactorService from '../../services/auth/twoFactor.service';
+import * as reauthService from '../../services/auth/reauth.service';
 import { SocialSignInUnavailableError } from '../../services/auth/socialAuth.service';
 import * as riskService from '../../services/risk/risk.service';
 import * as auditService from '../../services/audit/audit.service';
@@ -295,15 +296,23 @@ export const loginTwoFactor = async (req: Request, res: Response) => {
     recordAdminSignIn(req, tokens);
     sendSuccess(res, tokens, 'Login successful');
   } catch (error: any) {
+    // The code is dead: say so with a code, so the app can send them back to email + password.
+    if (error?.code === 'TOO_MANY_ATTEMPTS') {
+      res.status(401).json({ success: false, error: error.message, code: error.code });
+      return;
+    }
     sendError(res, error.message || 'Login failed', 401);
   }
 };
 
-/** PUT /api/v1/auth/2fa { enabled, password } — turn 2-step sign-in on or off */
+/** The "Confirm it's you" token a sensitive request carries (POST /auth/reauth). */
+const reauthOf = (req: Request) => ({ token: req.body?.reauth_token, sid: req.user?.sid });
+
+/** PUT /api/v1/auth/2fa { enabled, reauth_token } — turn 2-step sign-in on or off */
 export const setTwoFactor = async (req: Request, res: Response) => {
   try {
     if (!req.user) return sendError(res, 'User not authenticated', 401);
-    const result = await authService.setTwoFactor(req.user.user_id, req.body.enabled === true, req.body.password);
+    const result = await authService.setTwoFactor(req.user.user_id, req.body.enabled === true, reauthOf(req));
     sendSuccess(res, result, result.two_factor_enabled ? '2-step sign-in is on' : '2-step sign-in is off');
   } catch (error: any) {
     sendError(res, error.message || 'Could not change 2-step sign-in', 400);
@@ -320,24 +329,32 @@ export const getTwoFactor = async (req: Request, res: Response) => {
   }
 };
 
-/** POST /api/v1/auth/2fa/setup { method: 'totp' | 'sms' } */
+/** POST /api/v1/auth/2fa/setup { method: 'totp' | 'sms', reauth_token } */
 export const setupTwoFactor = async (req: Request, res: Response) => {
   try {
     if (!req.user) return sendError(res, 'User not authenticated', 401);
     const method = req.body.method as twoFactorService.SetupMethod;
-    const result = await twoFactorService.startTwoFactorSetup(req.user.user_id, method);
+    const result = await twoFactorService.startTwoFactorSetup(req.user.user_id, method, reauthOf(req));
     sendSuccess(res, result, method === 'totp' ? 'Add this key to your authenticator app' : 'We texted you a code');
   } catch (error: any) {
     sendError(res, error.message || "Couldn't start 2-step sign-in", 400);
   }
 };
 
-/** POST /api/v1/auth/2fa/confirm { method, code, verification_id? } — turns 2-step on, returns the user */
+/**
+ * POST /api/v1/auth/2fa/confirm { method, code, verification_id?, backup_codes? } — turns 2-step on,
+ * returns the user (plus the first backup codes when asked for, app only)
+ */
 export const confirmTwoFactor = async (req: Request, res: Response) => {
   try {
     if (!req.user) return sendError(res, 'User not authenticated', 401);
     const { method, code, verification_id } = req.body;
-    const user = await twoFactorService.confirmTwoFactorSetup(req.user.user_id, { method, code, verification_id });
+    const user = await twoFactorService.confirmTwoFactorSetup(req.user.user_id, {
+      method,
+      code,
+      verification_id,
+      backup_codes: req.body.backup_codes === true,
+    });
     auditService.recordAuditEventSafe({
       req,
       userId: req.user.user_id,
@@ -345,9 +362,44 @@ export const confirmTwoFactor = async (req: Request, res: Response) => {
       resourceType: 'auth',
       resourceId: req.user.user_id,
     });
+    if (user.backup_codes) {
+      auditService.recordAuditEventSafe({
+        req,
+        userId: req.user.user_id,
+        action: 'backup_codes_made',
+        resourceType: 'user',
+        resourceId: req.user.user_id,
+        changes: { count: user.backup_codes.length } as never,
+      });
+    }
     sendSuccess(res, user, '2-step sign-in is on');
   } catch (error: any) {
     sendError(res, error.message || "Couldn't turn on 2-step sign-in", 400);
+  }
+};
+
+/* ---------- Confirm it's you (before a sensitive change) ---------- */
+
+/** GET /api/v1/auth/reauth — { two_factor_method, email_code, email_hint } */
+export const reauthOptions = async (req: Request, res: Response) => {
+  try {
+    if (!req.user) return sendError(res, 'User not authenticated', 401);
+    sendSuccess(res, await reauthService.reauthOptions(req.user.user_id));
+  } catch (error: any) {
+    sendError(res, error.message || 'Couldn’t load that. Try again.', 400);
+  }
+};
+
+/**
+ * POST /api/v1/auth/reauth — { password } | { email_code: true } | { reauth_id, code }
+ * → { reauth_token, expires_in } or { code_required, reauth_id, method, email_hint | phone_hint }
+ */
+export const reauth = async (req: Request, res: Response) => {
+  try {
+    if (!req.user) return sendError(res, 'User not authenticated', 401);
+    sendSuccess(res, await reauthService.confirmItsYou(req.user.user_id, req.user.sid, req.body ?? {}));
+  } catch (error: any) {
+    sendError(res, error.message || 'That didn’t work. Try again.', 400);
   }
 };
 

@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
 import prisma from '../../config/prisma';
 import { Prisma } from '../../generated/prisma';
 import type { User as UserRow } from '../../generated/prisma';
@@ -27,6 +27,8 @@ import { readTotpStore, verifyTotp, writeTotpStore } from './totp';
 import { forgetTrustedDevices, hashDeviceId, isTrustedDevice, trustDevice } from './trustedDevices';
 import { clearBackupCodes, looksLikeBackupCode, useBackupCode } from './backupCodes';
 import type { ClientInfo } from './sessions';
+import { TOO_MANY_SIGN_IN_CODES, TooManyCodeAttemptsError, checkRowCode, claimCodeAttempt, sameCode } from './codeAttempts';
+import { requireReauth, type ReauthProof } from './reauth.service';
 import logger from '../../utils/logger';
 
 export const USER_SELECT: {
@@ -230,43 +232,34 @@ export const registerUser = async (
  * Verify OTP
  */
 export const verifyOTP = async (data: OTPVerification): Promise<AuthTokens> => {
+  // Only a phone sign-up code (type phone, no target) for an account not yet verified. Any other row
+  // (password reset, 2-step sign-in, contact change, 2-step set-up) must never sign anyone in here:
+  // a reset code used to hand out tokens past 2-step and a suspension.
+  const verification = await prisma.userVerification.findFirst({
+    where: { id: data.verification_id, verificationType: 'phone', target: null, isVerified: false },
+    select: { id: true, userId: true, expiresAt: true, user: { select: { isVerified: true } } },
+  });
+  if (!verification?.userId || verification.user?.isVerified === true) {
+    throw new Error('Invalid or already used verification code');
+  }
+  if (verification.expiresAt && isOTPExpired(new Date(verification.expiresAt))) {
+    throw new Error('OTP has expired. Please request a new one');
+  }
+  // Counted before comparing, outside the transaction below so a wrong code can't roll the count back.
+  if (!(await checkRowCode(verification.id, data.otp))) {
+    throw new Error('Invalid OTP code');
+  }
+
   return prisma.$transaction(async tx => {
-    // Get verification record with user
-    const verification = await tx.userVerification.findFirst({
-      where: {
-        id: data.verification_id,
-        isVerified: false,
-      },
-      include: {
-        user: true,
-      },
-    });
-
-    if (!verification || !verification.user) {
-      throw new Error('Invalid or already used verification code');
-    }
-
-    // Check if OTP matches
-    if (verification.verificationCode !== data.otp) {
-      throw new Error('Invalid OTP code');
-    }
-
-    // Check if OTP is expired
-    if (
-      verification.expiresAt &&
-      isOTPExpired(new Date(verification.expiresAt))
-    ) {
-      throw new Error('OTP has expired. Please request a new one');
-    }
-
-    // Mark verification as complete and user as verified
-    await tx.userVerification.update({
-      where: { id: data.verification_id },
+    // Mark verification as complete (once: two right guesses at the same moment don't both sign in).
+    const spent = await tx.userVerification.updateMany({
+      where: { id: verification.id, isVerified: false },
       data: { isVerified: true },
     });
+    if (!spent.count) throw new Error('Invalid or already used verification code');
 
     const updatedUser = await tx.user.update({
-      where: { id: verification.user.id },
+      where: { id: verification.userId! },
       data: { isVerified: true },
       select: USER_SELECT,
     });
@@ -427,9 +420,6 @@ const parseLoginTarget = (target: string): { method: TwoFactorMethod; deviceHash
   return { method: method as TwoFactorMethod, deviceHash: deviceHash || undefined, label: label.join('|') || undefined };
 };
 
-const sameCode = (a: string, b: string) =>
-  a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-
 export const maskEmail = (email: string) => {
   const [name, domain] = email.split('@');
   return `${name.slice(0, 2)}${'•'.repeat(Math.max(1, name.length - 2))}@${domain}`;
@@ -459,8 +449,8 @@ type TwoFactorUser = {
   twoFactorPhone: string | null;
 };
 
-/** What sign-in asks for, or null when 2-step is off. */
-const liveTwoFactorMethod = (user: TwoFactorUser): TwoFactorMethod | null => {
+/** What sign-in (and "Confirm it's you") asks for, or null when 2-step is off. */
+export const liveTwoFactorMethod = (user: TwoFactorUser): TwoFactorMethod | null => {
   if (!user.twoFactorEnabled) return null;
   const method = (user.twoFactorMethod ?? 'email') as TwoFactorMethod;
   if (method === 'totp' && readTotpStore(user.totpSecret).s) return 'totp';
@@ -597,10 +587,18 @@ export const completeTwoFactorLogin = async (data: {
   }
   if (challenge.method !== method) throw new Error(SIGN_IN_EXPIRED);
 
+  // Every guess on this challenge counts (emailed or texted code, app code, backup code), before it's
+  // checked. Five wrong and the challenge is dead: the authenticator secret stays, they sign in again.
+  const attempt = await claimCodeAttempt(v.id);
+  if (!attempt) throw new TooManyCodeAttemptsError(TOO_MANY_SIGN_IN_CODES);
+  const wrong = (message: string): never => {
+    throw attempt.last ? new TooManyCodeAttemptsError(TOO_MANY_SIGN_IN_CODES) : new Error(message);
+  };
+
   if (looksLikeBackupCode(data.otp)) {
     // A backup code instead of the app (Settings › My account makes them). Each works once.
     if (!(await useBackupCode(user.id, data.otp))) {
-      throw new Error("That backup code didn't work. It may have been used already. Try another one.");
+      wrong("That backup code didn't work. It may have been used already. Try another one.");
     }
     logger.info(`User ${user.id} signed in with a backup code`);
   } else if (method === 'totp') {
@@ -608,18 +606,18 @@ export const completeTwoFactorLogin = async (data: {
     const step = verifyTotp(store.s!, data.otp, { afterStep: store.ls });
     if (step === null) {
       if (verifyTotp(store.s!, data.otp) !== null) {
-        throw new Error('That code was just used. Wait for a new one in your app and try again.');
+        wrong('That code was just used. Wait for a new one in your app and try again.');
       }
-      throw new Error(CODE_MISMATCH);
+      wrong(CODE_MISMATCH);
     }
     // Remember the step so the same code can't be used twice; the where clause loses a race cleanly.
     const saved = await prisma.user.updateMany({
       where: { id: user.id, totpSecret: user.totpSecret },
-      data: { totpSecret: writeTotpStore({ ...store, ls: step }) },
+      data: { totpSecret: writeTotpStore({ ...store, ls: step! }) },
     });
-    if (!saved.count) throw new Error('That code was just used. Wait for a new one in your app and try again.');
-  } else if (!v.verificationCode || !sameCode(v.verificationCode, data.otp)) {
-    throw new Error(CODE_MISMATCH);
+    if (!saved.count) wrong('That code was just used. Wait for a new one in your app and try again.');
+  } else if (!sameCode(attempt.code, data.otp)) {
+    wrong(CODE_MISMATCH);
   }
   assertAccountTypeAccess(data.account_type, user.role);
 
@@ -637,11 +635,14 @@ export const completeTwoFactorLogin = async (data: {
   return { access_token, refresh_token, user: toPublicUser(user) };
 };
 
-/** PUT /auth/2fa: the emailed code on or off (buyer Security screen). Off clears every method. */
-export const setTwoFactor = async (userId: string, enabled: boolean, password: string) => {
+/**
+ * PUT /auth/2fa: the emailed code on or off (buyer Security screen). Off clears every method.
+ * Needs a "Confirm it's you" token (password, plus the current 2-step code when it's on).
+ */
+export const setTwoFactor = async (userId: string, enabled: boolean, reauth: ReauthProof) => {
+  await requireReauth(userId, reauth);
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw new Error('Account not found');
-  if (!(await comparePassword(password, user.passwordHash))) throw new Error('That password is wrong');
   if (enabled && !user.email) throw new Error('Add an email to your account first');
 
   const was = user.twoFactorEnabled ? user.twoFactorMethod ?? 'email' : null;
@@ -750,6 +751,11 @@ export const resendOTP = async (
     // Generate new OTP
     const otp = generateOTP();
     const expiresAt = getOTPExpiry(config.otpExpiryMinutes);
+
+    // Only the newest code counts (each code has its own 5 guesses; old ones mustn't stay usable).
+    await tx.userVerification.deleteMany({
+      where: { userId: user.id, verificationType: 'phone', target: null, isVerified: false },
+    });
 
     // Store new verification code
     const verification = await tx.userVerification.create({
@@ -931,6 +937,8 @@ async function runSocialLoginTransaction(
 
 // Pre-account checks: type 'email' with no user attached (the DB only allows phone | email | kyc).
 const SIGNUP_EMAIL = 'email';
+/** Password reset rows (type 'email'); user-less ones are stand-ins for unknown emails. */
+const RESET_TARGET = 'password_reset';
 /** After the code is confirmed, the user has this long to finish the remaining steps. */
 const SIGNUP_COMPLETE_WINDOW_MINUTES = 60;
 export const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
@@ -985,7 +993,8 @@ export const issueSignupCode = async (
 
 const findSignupVerification = async (verification_id: string) => {
   const v = await prisma.userVerification.findFirst({
-    where: { id: verification_id, verificationType: SIGNUP_EMAIL, userId: null },
+    // Password resets for unknown emails are also user-less rows (see startPasswordReset): not sign-ups.
+    where: { id: verification_id, verificationType: SIGNUP_EMAIL, userId: null, NOT: { target: RESET_TARGET } },
   });
   if (!v || !v.target) throw new Error('This sign-up has expired. Start again.');
   return v;
@@ -1000,7 +1009,7 @@ export const verifyEmailSignup = async (data: {
   if (!v.expiresAt || isOTPExpired(v.expiresAt)) {
     throw new Error('That code has expired. Send a new one.');
   }
-  if (v.verificationCode !== data.otp) {
+  if (!(await checkRowCode(v.id, data.otp))) {
     throw new Error("That code isn't right. Check it and try again.");
   }
 
@@ -1017,9 +1026,10 @@ export const resendEmailSignup = async (verification_id: string) => {
   const v = await findSignupVerification(verification_id);
   if (v.isVerified) throw new Error('This email is already confirmed.');
   const otp = generateOTP();
+  // A new code gets a fresh 5 guesses.
   await prisma.userVerification.update({
     where: { id: v.id },
-    data: { verificationCode: otp, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
+    data: { verificationCode: otp, attempts: 0, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
   });
   sendOTPEmail(v.target!, otp).catch(err => logger.error('Failed to resend sign-up email code:', err));
   if (config.nodeEnv === 'development') {
@@ -1121,17 +1131,19 @@ export const getPublicUser = async (userId: string) => {
 /* ------------------------------------------------------------------ */
 
 // Type 'email' (the DB only allows phone | email | kyc), tied to the user, target marks the purpose.
-const RESET_TARGET = 'password_reset';
+// (RESET_TARGET is defined with the sign-up constants above.)
 /** After the code is confirmed, the user has this long to choose a new password. */
 const RESET_COMPLETE_WINDOW_MINUTES = 15;
 
-const findResetVerification = async (verification_id: string) => {
-  const v = await prisma.userVerification.findFirst({
+/**
+ * A reset row. Unknown emails get a stand-in row with no user and no code, so every answer (wrong
+ * code, too many wrong codes, expired, resend) is the same whether or not the email has an account.
+ */
+const findResetVerification = async (verification_id: string) =>
+  prisma.userVerification.findFirst({
     where: { id: verification_id, verificationType: SIGNUP_EMAIL, target: RESET_TARGET },
     include: { user: { select: { id: true, email: true } } },
   });
-  return v?.user ? v : null;
-};
 
 export const startPasswordReset = async (
   rawEmail: string
@@ -1142,8 +1154,13 @@ export const startPasswordReset = async (
     select: { id: true, email: true },
   });
   const expires_in = config.otpExpiryMinutes * 60;
-  // Unknown email: answer exactly as if it worked, so nobody can probe for accounts.
-  if (!user?.email) return { verification_id: randomUUID(), expires_in };
+  if (!user?.email) {
+    // Unknown email: a stand-in row with no code (nothing is sent), so nobody can probe for accounts.
+    const decoy = await prisma.userVerification.create({
+      data: { verificationType: SIGNUP_EMAIL, target: RESET_TARGET, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
+    });
+    return { verification_id: decoy.id, expires_in };
+  }
 
   const otp = generateOTP();
   await prisma.userVerification.deleteMany({
@@ -1169,9 +1186,12 @@ export const verifyPasswordReset = async (data: {
 }): Promise<{ verification_id: string }> => {
   const v = await findResetVerification(data.verification_id);
   if (!v) throw new Error("That code isn't right. Check it and try again.");
-  if (v.isVerified) return { verification_id: v.id };
+  if (v.isVerified && v.user) return { verification_id: v.id };
   if (!v.expiresAt || isOTPExpired(v.expiresAt)) throw new Error('That code has expired. Send a new one.');
-  if (v.verificationCode !== data.otp) throw new Error("That code isn't right. Check it and try again.");
+  // Counted before comparing; a stand-in row has no code, so it never matches.
+  if (!(await checkRowCode(v.id, data.otp)) || !v.user) {
+    throw new Error("That code isn't right. Check it and try again.");
+  }
 
   const expiresAt = new Date();
   expiresAt.setMinutes(expiresAt.getMinutes() + RESET_COMPLETE_WINDOW_MINUTES);
@@ -1182,13 +1202,16 @@ export const verifyPasswordReset = async (data: {
 export const resendPasswordReset = async (verification_id: string) => {
   const expires_in = config.otpExpiryMinutes * 60;
   const v = await findResetVerification(verification_id);
-  // Unknown session (or unknown email at step 1): same answer, nothing sent.
-  if (!v || v.isVerified || !v.user?.email) return { verification_id, expires_in };
+  if (!v || v.isVerified) return { verification_id, expires_in };
+  const fresh = { attempts: 0, expiresAt: getOTPExpiry(config.otpExpiryMinutes) };
+  if (!v.user?.email) {
+    // Stand-in for an unknown email: same answer, fresh guesses, nothing sent.
+    await prisma.userVerification.update({ where: { id: v.id }, data: fresh });
+    return { verification_id: v.id, expires_in };
+  }
   const otp = generateOTP();
-  await prisma.userVerification.update({
-    where: { id: v.id },
-    data: { verificationCode: otp, expiresAt: getOTPExpiry(config.otpExpiryMinutes) },
-  });
+  // A new code gets a fresh 5 guesses.
+  await prisma.userVerification.update({ where: { id: v.id }, data: { verificationCode: otp, ...fresh } });
   sendPasswordResetEmail(v.user.email, otp).catch(err => logger.error('Failed to resend reset code:', err));
   if (config.nodeEnv === 'development') logger.info(`[DEV] Password reset code for ${v.user.email}: ${otp}`);
   return { verification_id: v.id, expires_in };
@@ -1199,18 +1222,18 @@ export const completePasswordReset = async (data: {
   password: string;
 }): Promise<{ email: string }> => {
   const v = await findResetVerification(data.verification_id);
-  if (!v || !v.isVerified) throw new Error('Confirm the code we emailed you first.');
+  if (!v?.user || !v.isVerified) throw new Error('Confirm the code we emailed you first.');
   if (!v.expiresAt || isOTPExpired(v.expiresAt)) throw new Error('This reset has expired. Start again.');
 
   const passwordHash = await hashPassword(data.password);
   await prisma.$transaction([
-    prisma.user.update({ where: { id: v.user!.id }, data: { passwordHash, updatedAt: new Date() } }),
+    prisma.user.update({ where: { id: v.user.id }, data: { passwordHash, updatedAt: new Date() } }),
     // A new password signs every other device out.
-    prisma.refreshToken.updateMany({ where: { userId: v.user!.id, isRevoked: false }, data: { isRevoked: true } }),
+    prisma.refreshToken.updateMany({ where: { userId: v.user.id, isRevoked: false }, data: { isRevoked: true } }),
     prisma.userVerification.delete({ where: { id: v.id } }),
   ]);
-  logger.info(`Password reset for user ${v.user!.id}`);
-  return { email: v.user!.email! };
+  logger.info(`Password reset for user ${v.user.id}`);
+  return { email: v.user.email! };
 };
 
 /* ------------------------------------------------------------------ */
@@ -1219,7 +1242,9 @@ export const completePasswordReset = async (data: {
 /* data is wiped and the row kept (orders and payouts point at it).    */
 /* ------------------------------------------------------------------ */
 
-export const deleteAccount = async (userId: string): Promise<{ deleted: true }> => {
+/** Needs a "Confirm it's you" token (password, plus the 2-step code when it's on). */
+export const deleteAccount = async (userId: string, reauth: ReauthProof): Promise<{ deleted: true }> => {
+  await requireReauth(userId, reauth, 'Update the app to delete your account.');
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { id: true, deletedAt: true, wallet: { select: { balance: true } } },

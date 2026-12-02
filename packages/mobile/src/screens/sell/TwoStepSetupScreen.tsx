@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Image, Linking } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { A, AuthButton, AuthShell, AuthTitle, CodeBoxes, TextLink, authStyles } from '../../components/auth/GlassAuthKit';
+import { useConfirmItsYou } from '../../components/auth/ConfirmItsYou';
 import { fonts } from '../../constants';
 import { authService } from '../../services';
 import type { TwoFactorStatus, UserWithTwoFactor } from '../../services/auth.service';
@@ -39,6 +40,8 @@ export const TwoStepSetupScreen: React.FC<{ navigation: { goBack: () => void } }
 
   const [code, setCode] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);
+  // Password (plus the current code when 2-step is already on) before a new method is set up.
+  const { confirm: confirmItsYou, sheet } = useConfirmItsYou();
 
   // The user from the confirm call; applied when they leave (Finish, back, or any other way out).
   const confirmed = useRef<UserWithTwoFactor | null>(null);
@@ -88,9 +91,11 @@ export const TwoStepSetupScreen: React.FC<{ navigation: { goBack: () => void } }
   /* ---- Step 1 → 2 ---- */
   const chooseMethod = async () => {
     if (method === 'sms') return setStep(2);
+    const token = await confirmItsYou('to set up 2-step sign-in');
+    if (!token) return;
     setBusy(true);
     try {
-      setTotp(await authService.setupAuthenticator());
+      setTotp(await authService.setupAuthenticator(token));
       setStep(2);
     } catch (e) {
       toast(errText(e, "We couldn't start that. Try again."));
@@ -101,9 +106,11 @@ export const TwoStepSetupScreen: React.FC<{ navigation: { goBack: () => void } }
 
   /* ---- SMS: text a code (step 2, and "Send a new code" on step 3) ---- */
   const sendCode = async () => {
+    const token = await confirmItsYou('to set up 2-step sign-in');
+    if (!token) return;
     setBusy(true);
     try {
-      setSms(await authService.sendTwoFactorSetupCode());
+      setSms(await authService.sendTwoFactorSetupCode(token));
       setResendIn(RESEND_SECONDS);
       setCode('');
       setCodeError(null);
@@ -290,6 +297,7 @@ export const TwoStepSetupScreen: React.FC<{ navigation: { goBack: () => void } }
           </Text>
         </View>
       ) : null}
+      {sheet}
     </AuthShell>
   );
 };

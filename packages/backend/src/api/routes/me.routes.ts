@@ -17,7 +17,7 @@ import { recordAuditEventSafe } from '../../services/audit/audit.service';
 import * as privacyService from '../../services/buyer/privacy.service';
 import * as auctionResultService from '../../services/buyer/auctionResult.service';
 import * as contactService from '../../services/buyer/contact.service';
-import { otpRateLimiter } from '../middlewares/security.middleware';
+import { codeSendRateLimiter, otpRateLimiter } from '../middlewares/security.middleware';
 import * as gadgetController from '../controllers/gadget.controller';
 import { uploadGadgetImages } from '../middlewares/upload.middleware';
 import { uploadRateLimiter } from '../middlewares/security.middleware';
@@ -51,12 +51,15 @@ const mutate = [notificationMutationRateLimiter];
 router.get('/auction-result/:auctionId', [uuid('auctionId')], handleValidationErrors,
   handle((req, uid) => auctionResultService.getAuctionResult(uid, req.params.auctionId as string)));
 
-/* ---- Change email or phone with a code (sent to the new one) ---- */
-router.post('/contact/start', otpRateLimiter,
+/** The "Confirm it's you" token (POST /auth/reauth) a sensitive change carries. */
+const reauthOf = (req: Request) => ({ token: req.body?.reauth_token, sid: req.user?.sid });
+
+/* ---- Change email or phone with a code (sent to the new one); starting needs reauth_token ---- */
+router.post('/contact/start', codeSendRateLimiter,
   [body('kind').isIn(['email', 'phone']), body('value').isString().isLength({ min: 3, max: 255 })],
   handleValidationErrors,
-  handle((req, uid) => contactService.startContactChange(uid, req.body.kind, req.body.value), 'We sent you a code'));
-router.post('/contact/resend', otpRateLimiter, [body('verification_id').isUUID()], handleValidationErrors,
+  handle((req, uid) => contactService.startContactChange(uid, req.body.kind, req.body.value, reauthOf(req)), 'We sent you a code'));
+router.post('/contact/resend', codeSendRateLimiter, [body('verification_id').isUUID()], handleValidationErrors,
   handle((req, uid) => contactService.resendContactCode(uid, req.body.verification_id), 'We sent a new code'));
 router.post('/contact/verify', otpRateLimiter,
   [body('verification_id').isUUID(), body('code').isString().isLength({ min: 4, max: 8 })],
@@ -69,8 +72,11 @@ router.post('/contact/verify', otpRateLimiter,
 /* ---- Profile ---- */
 router.get('/summary', handle((_req, uid) => meService.summary(uid)));
 router.get('/profile', handle((_req, uid) => meService.getProfile(uid)));
-/** Delete my account: refused while an order, dispute, live lead or wallet balance is open. */
-router.delete('/account', ...mutate, handle((_req, uid) => authService.deleteAccount(uid), 'Your account is deleted'));
+/**
+ * Delete my account { reauth_token }: refused while an order, dispute, live lead or wallet balance is
+ * open, and without "Confirm it's you".
+ */
+router.delete('/account', ...mutate, handle((req, uid) => authService.deleteAccount(uid, reauthOf(req)), 'Your account is deleted'));
 router.put(
   '/profile',
   ...mutate,

@@ -1,7 +1,7 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { ADMIN_AREAS, accessFor, type AccessLevel, type AdminArea, type AdminPermissions } from '@gadget-bidding/shared';
-import { teamApi, twoStepApi, type RoleChip as RoleChipData, type RoleTint, type TeamRole } from '@/api';
+import { reauthApi, teamApi, twoStepApi, type ReauthStep, type RoleChip as RoleChipData, type RoleTint, type TeamRole } from '@/api';
 import { redOutline, secondary } from '@/components/SellerApplicationPanel';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
@@ -411,14 +411,18 @@ export function SetupKey({ setup }: { setup: { secret: string; otpauth_uri: stri
 export function AuthenticatorDialog({
   open,
   moving,
+  reauthToken,
   onClose,
   onDone,
 }: {
   open: boolean;
   /** "Move to a new phone" rather than first set-up. */
   moving?: boolean;
+  /** From "Confirm it's you" (useConfirmItsYou), asked for before this opens. */
+  reauthToken: string | null;
   onClose: () => void;
-  onDone: () => void;
+  /** First set-up: the first backup codes, made with the confirm, to show once. */
+  onDone: (backupCodes?: string[]) => void;
 }) {
   const ids = useId();
   const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
@@ -428,20 +432,20 @@ export function AuthenticatorDialog({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !reauthToken) return;
     let live = true;
     setSetup(null);
     setLoadError('');
     setCode('');
     setError('');
     twoStepApi
-      .setupApp()
+      .setupApp(reauthToken)
       .then(r => live && setSetup(r.data))
       .catch(e => live && setLoadError(errorText(e)));
     return () => {
       live = false;
     };
-  }, [open]);
+  }, [open, reauthToken]);
 
   const confirm = async () => {
     if (!/^\d{6}$/.test(code.trim())) {
@@ -451,11 +455,11 @@ export function AuthenticatorDialog({
     setBusy(true);
     setError('');
     try {
-      await twoStepApi.confirmApp(code.trim());
+      const r = await twoStepApi.confirmApp(code.trim(), !moving);
       toast.success(moving ? 'Your new phone is set up' : '2-step sign-in is on', {
         description: moving ? 'The old phone’s codes stop working.' : 'We’ll ask for a code from the app when you sign in.',
       });
-      onDone();
+      onDone(r.data?.backup_codes);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -531,30 +535,34 @@ export function AuthenticatorDialog({
   );
 }
 
-/** New backup codes: confirm with the password, then show them once with Copy and Download. */
+/**
+ * Backup codes, shown once with Copy and Download: the first set (made with the authenticator
+ * confirm), or a new set made here with a "Confirm it's you" token asked for before this opens.
+ */
 export function BackupCodesDialog({
   open,
   onClose,
   onMade,
-  password: knownPassword,
+  codes: madeCodes,
+  reauthToken,
 }: {
   open: boolean;
   onClose: () => void;
   onMade: () => void;
-  /** Already typed on this page (accepting an invite): skip asking again. */
-  password?: string;
+  /** Already made (first set-up): just show them. */
+  codes?: string[] | null;
+  /** Make a new set with this token. */
+  reauthToken?: string | null;
 }) {
-  const ids = useId();
-  const [password, setPassword] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const make = async (pw: string) => {
+  const make = async (token: string) => {
     setBusy(true);
     setError('');
     try {
-      const res = await teamApi.newBackupCodes(pw);
+      const res = await teamApi.newBackupCodes(token);
       setCodes(res.data.codes);
       onMade();
     } catch (e) {
@@ -566,10 +574,9 @@ export function BackupCodesDialog({
 
   useEffect(() => {
     if (!open) return;
-    setPassword('');
-    setCodes(null);
     setError('');
-    if (knownPassword) make(knownPassword);
+    setCodes(madeCodes?.length ? madeCodes : null);
+    if (!madeCodes?.length && reauthToken) make(reauthToken);
     // Once per opening.
   }, [open]);
 
@@ -604,28 +611,9 @@ export function BackupCodesDialog({
                 <li key={c}>{c}</li>
               ))}
             </ul>
-          ) : knownPassword ? (
+          ) : !error ? (
             <div aria-busy aria-label="Making your codes" className="h-[132px] animate-pulse rounded-[12px] bg-fill" />
-          ) : (
-            <form
-              onSubmit={e => {
-                e.preventDefault();
-                if (password) make(password);
-              }}
-            >
-              <Label htmlFor={`${ids}-password`} className="text-[14px] font-medium text-ink">
-                Your password
-              </Label>
-              <Input
-                id={`${ids}-password`}
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                className="mt-2 h-11 rounded-[12px] border-line"
-              />
-            </form>
-          )}
+          ) : null}
           {error ? (
             <p role="alert" className="mt-2 text-[13px] text-[#D9536A]">
               {error}
@@ -650,25 +638,198 @@ export function BackupCodesDialog({
               </Button>
             </>
           ) : (
-            <>
-              <Button variant="outline" className={secondary} disabled={busy} onClick={onClose}>
-                Cancel
-              </Button>
-              {!knownPassword ? (
-                <Button
-                  className="h-10 rounded-[10px] px-4 text-[14px]"
-                  disabled={busy || !password}
-                  onClick={() => make(password)}
-                >
-                  {busy ? 'Making codes…' : 'Make new codes'}
-                </Button>
-              ) : null}
-            </>
+            <Button variant="outline" className={secondary} disabled={busy} onClick={onClose}>
+              Cancel
+            </Button>
           )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
+}
+
+type Challenge = Extract<ReauthStep, { code_required: true }>;
+
+const challengeCopy = (c: Challenge) =>
+  c.method === 'totp'
+    ? 'Enter the 6-digit code from your authenticator app, or a backup code.'
+    : c.method === 'sms'
+      ? `We texted a 6-digit code to ${c.phone_hint ?? 'your phone'}.`
+      : `We emailed a 6-digit code to ${c.email_hint ?? 'your email'}. It works for 10 minutes.`;
+
+/**
+ * "Confirm it's you" before a sensitive change (2-step set-up or move, backup codes, resetting a
+ * member's 2-step): the password, then the 2-step code when it's on. Same dialog, fields and buttons
+ * as the backup codes dialog.
+ */
+function ConfirmItsYouDialog({
+  purpose,
+  onDone,
+}: {
+  /** "to make new backup codes"; null while closed. */
+  purpose: string | null;
+  onDone: (token: string | null, expiresIn?: number) => void;
+}) {
+  const ids = useId();
+  const open = purpose !== null;
+  const [password, setPassword] = useState('');
+  const [challenge, setChallenge] = useState<Challenge | null>(null);
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setPassword('');
+    setChallenge(null);
+    setCode('');
+    setError('');
+  }, [open]);
+
+  const send = async (body: { password: string } | { reauth_id: string; code: string }) => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = (await reauthApi.step(body)).data;
+      if (r.code_required) {
+        setChallenge(r);
+        setCode('');
+      } else {
+        onDone(r.reauth_token, r.expires_in);
+      }
+    } catch (e) {
+      setError(errorText(e));
+      if (challenge) setCode('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = () => {
+    if (busy) return;
+    if (!challenge) {
+      if (password) send({ password });
+    } else if (code.trim()) {
+      send({ reauth_id: challenge.reauth_id, code: code.trim() });
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={o => !o && !busy && onDone(null)}>
+      <DialogContent className="gap-0 overflow-hidden rounded-[24px] p-0 sm:max-w-md">
+        <div className="border-b border-line px-6 pb-5 pt-6 pr-12">
+          <DialogTitle className="text-[19px] font-medium leading-snug tracking-[-0.01em] text-ink">Confirm it’s you</DialogTitle>
+          <DialogDescription className="mt-1.5 text-[14px] text-slate">
+            {challenge ? challengeCopy(challenge) : `Enter your password ${purpose ?? ''}.`}
+          </DialogDescription>
+        </div>
+        <form
+          className="px-6 py-5"
+          onSubmit={e => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          {challenge ? (
+            <>
+              <Label htmlFor={`${ids}-code`} className="text-[14px] font-medium text-ink">
+                Code
+              </Label>
+              <Input
+                id={`${ids}-code`}
+                autoComplete="one-time-code"
+                autoFocus
+                maxLength={12}
+                value={code}
+                onChange={e => {
+                  setCode(e.target.value);
+                  setError('');
+                }}
+                aria-invalid={!!error}
+                aria-describedby={error ? `${ids}-error` : undefined}
+                className="mt-2 h-11 rounded-[12px] border-line text-[18px] tracking-[0.3em] tabular-nums"
+              />
+            </>
+          ) : (
+            <>
+              <Label htmlFor={`${ids}-password`} className="text-[14px] font-medium text-ink">
+                Your password
+              </Label>
+              <Input
+                id={`${ids}-password`}
+                type="password"
+                autoComplete="current-password"
+                autoFocus
+                value={password}
+                onChange={e => {
+                  setPassword(e.target.value);
+                  setError('');
+                }}
+                aria-invalid={!!error}
+                aria-describedby={error ? `${ids}-error` : undefined}
+                className="mt-2 h-11 rounded-[12px] border-line"
+              />
+            </>
+          )}
+          {error ? (
+            <p id={`${ids}-error`} role="alert" className="mt-1.5 text-[13px] text-[#D9536A]">
+              {error}
+            </p>
+          ) : null}
+          {challenge ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => (challenge.method === 'totp' ? (setChallenge(null), setError('')) : send({ password }))}
+              className="mt-3 rounded text-[13px] font-medium text-blue-press hover:underline focus-visible:outline-2 focus-visible:outline-blue-brand"
+            >
+              {challenge.method === 'totp' ? 'Start again' : 'Send a new code'}
+            </button>
+          ) : null}
+        </form>
+        <DialogFooter className="mx-0 mb-0 rounded-none border-0 bg-white px-6 pb-6 pt-0">
+          <Button variant="outline" className={secondary} disabled={busy} onClick={() => onDone(null)}>
+            Cancel
+          </Button>
+          <Button
+            className="h-10 rounded-[10px] px-4 text-[14px] focus-visible:outline-2 focus-visible:outline-blue-brand"
+            disabled={busy || (challenge ? !code.trim() : !password)}
+            onClick={submit}
+          >
+            {busy ? 'Checking…' : challenge ? 'Confirm' : 'Continue'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * const { confirm, dialog } = useConfirmItsYou();
+ * const token = await confirm('to make new backup codes'); // null when they cancel
+ * The token works for a few minutes on this session; it's reused within that time.
+ */
+export function useConfirmItsYou() {
+  const [purpose, setPurpose] = useState<string | null>(null);
+  const resolver = useRef<((token: string | null) => void) | null>(null);
+  const last = useRef<{ token: string; until: number } | null>(null);
+
+  const confirm = useCallback((why: string): Promise<string | null> => {
+    if (last.current && last.current.until > Date.now()) return Promise.resolve(last.current.token);
+    return new Promise(resolve => {
+      resolver.current = resolve;
+      setPurpose(why);
+    });
+  }, []);
+
+  const done = useCallback((token: string | null, expiresIn?: number) => {
+    if (token && expiresIn) last.current = { token, until: Date.now() + Math.max(0, expiresIn - 30) * 1000 };
+    resolver.current?.(token);
+    resolver.current = null;
+    setPurpose(null);
+  }, []);
+
+  return { confirm, dialog: <ConfirmItsYouDialog purpose={purpose} onDone={done} /> };
 }
 
 /** Password rules as ticks: "12+ characters · A number · Both match". */
