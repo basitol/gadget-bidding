@@ -9,7 +9,8 @@ import { useIsStoreStaff, OWNER_ONLY } from '../../../hooks';
 import { useReloadOnReconnect } from '../../../store/networkStore';
 import { useToastStore } from '../../../store/toastStore';
 import { sellerStoreService, SellerStore, monthYear } from '../../../services/sellerStore.service';
-import { authService } from '../../../services';
+import { authService, meService } from '../../../services';
+import { useConfirmItsYou } from '../../../components/auth/ConfirmItsYou';
 import type { TwoFactorStatus } from '../../../services/auth.service';
 import { TINT } from '../onboarding/kit';
 
@@ -51,7 +52,9 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
   const [s, setS] = useState<SellerStore | null>(null);
   const [twoStep, setTwoStep] = useState<TwoFactorStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const loaded = useRef(false);
+  const { confirm, sheet } = useConfirmItsYou();
 
   const load = useCallback(async () => {
     // The 2-step row only needs a word; it stays plain if this fails. Staff can't open the owner's
@@ -83,6 +86,35 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
       { text: 'Cancel', style: 'cancel' },
       { text: 'Log out', style: 'destructive', onPress: () => logout() },
     ]);
+
+  // Same as a buyer's Privacy & your data › Delete my account; the server refuses while a sale,
+  // payout, case or listing is still going and says which.
+  const deleteAccount = () =>
+    Alert.alert(
+      'Delete your account?',
+      "We remove your name, business and contact details, payout account and documents, take your staff off the team, then sign you out. Past sales stay on record without your name. This can't be undone.",
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete my account',
+          style: 'destructive',
+          onPress: async () => {
+            const token = await confirm('to delete your account');
+            if (!token) return;
+            setDeleting(true);
+            try {
+              await meService.deleteAccount(token);
+              useToastStore.getState().show('Your account is deleted.', 'success');
+              await logout();
+            } catch (e) {
+              Alert.alert("We can't delete your account yet", e instanceof Error ? e.message : 'Try again in a minute.');
+            } finally {
+              setDeleting(false);
+            }
+          },
+        },
+      ]
+    );
 
   const meta = s ? [s.shop_line, `Since ${monthYear(s.since)}`].filter(Boolean).join(' · ') : null;
   const docs = s?.documents;
@@ -261,6 +293,13 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
             onPress={() => navigation.navigate('CloseStore')}
             disabled={staff}
           />
+          <MenuRow
+            icon="trash-outline"
+            title="Delete my account"
+            subtitle={staff ? OWNER_ONLY : deleting ? 'Deleting…' : 'Remove your details for good'}
+            onPress={deleteAccount}
+            disabled={staff || deleting}
+          />
           <MenuRow icon="log-out-outline" title="Log out" danger onPress={confirmLogout} last />
         </GlassCard>
 
@@ -270,6 +309,7 @@ export const SellerStoreScreen: React.FC<{ navigation: any }> = ({ navigation })
             : "Seller accounts can't bid or buy. To shop, sign up for a separate buyer account."}
         </Text>
       </ScrollView>
+      {sheet}
     </GlassScreen>
   );
 };

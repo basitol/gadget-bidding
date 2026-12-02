@@ -39,6 +39,7 @@ import {
   type ChipTone,
 } from './shared';
 import { PersonSheets, sheetCrumb, type PersonRef, type SheetAction } from './sheets';
+import { DeleteAccountButton } from './DeleteAccount';
 
 type BuyerTab = 'orders' | 'bids' | 'disputes' | 'notes';
 
@@ -160,6 +161,7 @@ function BuyerView({ id }: { id: string }) {
             <Button variant="outline" className={secondary} disabled={resetting} onClick={sendReset}>
               {resetting ? 'Sending…' : 'Send password reset'}
             </Button>
+            <DeleteAccountButton person={b} type="buyer" back="/buyers" />
             {b.status === 'active' ? (
               <Button variant="outline" className={redOutline} onClick={() => setAction({ kind: 'suspend', person })}>
                 Suspend

@@ -51,6 +51,8 @@ const RULES: Rule[] = [
   { test: /^\/(auctions|live-auctions)(\/|$)/, area: 'auctions' },
   // A seller's 2-step off (lost phone and backup codes): opens their account and pauses payouts.
   { test: /^\/people\/sellers\/[^/]+\/reset-two-step$/, area: 'super' },
+  // Deleting an account someone asked us to delete (by email): can't be undone.
+  { test: /^\/people\/[^/]+\/delete-account$/, area: 'super' },
   { test: /^\/(users|people|restrictions|data-requests)(\/|$)/, area: 'users' },
   { test: /^\/sellers\/[^/]+\/(store|reopen-store)$/, area: 'users' },
 

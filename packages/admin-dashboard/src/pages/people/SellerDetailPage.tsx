@@ -41,6 +41,7 @@ import {
 } from './shared';
 import { PersonSheets, RequestDocumentsSheet, sheetCrumb, type PersonRef, type SheetAction } from './sheets';
 import { RiskDialog, useConfirmItsYou } from '@/pages/settings/shared';
+import { DeleteAccountButton } from './DeleteAccount';
 import { useAccess } from '@/lib/access';
 
 type SellerTab = 'listings' | 'payouts' | 'kyb' | 'notes';
@@ -176,6 +177,7 @@ function SellerView({ id }: { id: string }) {
                 Reset 2-step
               </Button>
             ) : null}
+            <DeleteAccountButton person={sl} type="seller" back="/sellers" />
             {sl.status === 'active' ? (
               <Button variant="outline" className={redOutline} onClick={() => setAction({ kind: 'pause', person })}>
                 Pause listings

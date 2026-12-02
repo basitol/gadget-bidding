@@ -20,6 +20,7 @@ import { lastPayoutTime } from '../services/seller/payoutSchedule';
 import * as auctionService from '../services/auction/auction.service';
 import { recordDevice } from '../services/risk/accountLinks';
 import { hashDeviceId } from '../services/auth/trustedDevices';
+import { accountDeletionBlocker, eraseAccount } from '../services/auth/auth.service';
 import { createRequire } from 'module';
 import path from 'path';
 import { Client } from 'pg';
@@ -2940,6 +2941,81 @@ const testHubStorageCharges = () =>
     assert(after.charged === 0, 'A collected item was charged storage');
   });
 
+/**
+ * Delete my account (seller, and our team for an emailed request): refused while a sale is on its way
+ * or money is still owed; then the account is wiped and the store goes with it (staff off the team and
+ * signed out, the listing waiting for our check withdrawn, followers gone), orders kept.
+ */
+const testSellerAccountDeletion = async () => {
+  const seller = await createPayableSeller(9101);
+  const ready = await createReadyOrder(seller, 9102, 50000);
+  const unconfirmed = await createReadyOrder(seller, 9103, 20000, 'pending');
+
+  let blocker = await accountDeletionBlocker(seller.id, 0);
+  assert(blocker?.key === 'order_in_progress', `Expected a sale on its way to block deletion, got ${blocker?.key}`);
+
+  await prisma.order.update({ where: { id: unconfirmed.id }, data: { buyerConfirmedAt: new Date(), payoutStatus: 'paid' } });
+  blocker = await accountDeletionBlocker(seller.id, 0);
+  assert(blocker?.key === 'payout_owed', `Expected an unpaid payout to block deletion, got ${blocker?.key}`);
+
+  await prisma.order.update({ where: { id: ready.id }, data: { payoutStatus: 'sending' } });
+  blocker = await accountDeletionBlocker(seller.id, 0);
+  assert(blocker?.key === 'payout_owed', 'A payout being sent did not block deletion');
+
+  await prisma.order.update({ where: { id: ready.id }, data: { payoutStatus: 'paid' } });
+  assert((await accountDeletionBlocker(seller.id, 0)) === null, 'A paid-out seller was still refused');
+  blocker = await accountDeletionBlocker(seller.id, 1500);
+  assert(blocker?.key === 'wallet_balance', 'Money in the wallet did not block deletion');
+
+  // The store: a staff member signed in, a listing waiting for our check, a follower.
+  const staffUser = await prisma.user.create({
+    data: {
+      phoneNumber: phone(9104),
+      email: 'payment-e2e-9104@example.test',
+      fullName: 'Payment E2E staff 9104',
+      passwordHash: 'test-password-hash',
+      role: 'staff',
+      isVerified: true,
+      isActive: true,
+    },
+  });
+  await prisma.storeStaff.create({
+    data: { sellerId: seller.id, fullName: 'Payment E2E staff 9104', phone: phone(9104), email: 'payment-e2e-9104@example.test', userId: staffUser.id },
+  });
+  await prisma.storeStaff.create({ data: { sellerId: seller.id, fullName: 'Invited, not joined', phone: phone(9105) } });
+  await prisma.refreshToken.create({
+    data: { userId: staffUser.id, token: unique('staff-refresh'), expiresAt: new Date(Date.now() + DAY_MS) },
+  });
+  const category = await prisma.gadgetCategory.create({
+    data: { name: 'Deletion E2E Category', slug: unique('deletion-e2e-category'), isActive: true },
+  });
+  const pending = await prisma.gadget.create({
+    data: {
+      sellerId: seller.id,
+      categoryId: category.id,
+      title: 'Deletion E2E pending listing',
+      description: 'Waiting for our check',
+      condition: 'excellent',
+      images: ['https://example.test/gadget.jpg'],
+      status: 'pending',
+    },
+  });
+  await prisma.follow.create({ data: { followerId: ready.buyerId, sellerId: seller.id } });
+
+  const erased = await eraseAccount(seller.id);
+  assert(erased.staff_removed === 2 && erased.listings_withdrawn === 1, `Unexpected erase result ${JSON.stringify(erased)}`);
+
+  const gone = await prisma.user.findUniqueOrThrow({ where: { id: seller.id } });
+  assert(gone.fullName === 'Deleted user' && gone.email === null && gone.deletedAt && gone.isActive === false, 'Seller was not wiped');
+  assert(gone.payoutAccountNumber === null && gone.payoutBankCode === null, 'Payout account survived deletion');
+  assert((await prisma.storeStaff.count({ where: { sellerId: seller.id } })) === 0, 'Store staff are still on the team');
+  assert((await prisma.refreshToken.count({ where: { userId: staffUser.id } })) === 0, 'Store staff are still signed in');
+  const withdrawn = await prisma.gadget.findUniqueOrThrow({ where: { id: pending.id } });
+  assert(withdrawn.status === 'rejected', `Pending listing is ${withdrawn.status}, expected rejected`);
+  assert((await prisma.follow.count({ where: { sellerId: seller.id } })) === 0, 'Followers still follow a deleted store');
+  assert((await prisma.order.count({ where: { sellerId: seller.id } })) === 2, 'Orders were not kept');
+};
+
 const tests: Array<[string, () => Promise<void> | void]> = [
   ['Paystack webhook signature verification', testPaystackWebhookSignature],
   ['Paystack wallet funding and duplicate protection', testWalletFunding],
@@ -2985,6 +3061,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['Auction end releases holds in one batch, one ledger row each', testBatchedHoldRelease],
   ["placeBid's transaction stays within 12 statements", testPlaceBidQueryBudget],
   ['Hub storage: ₦1,000 a day after 7 free days, once per day, off the 6 pm payout', testHubStorageCharges],
+  ['Delete my account (seller): waits for sales and payouts, then the store goes with it', testSellerAccountDeletion],
 ];
 
 const run = async () => {

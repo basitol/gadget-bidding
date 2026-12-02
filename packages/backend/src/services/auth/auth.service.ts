@@ -40,6 +40,7 @@ import { requireReauth, type ReauthProof } from './reauth.service';
 import { takeCodeSend } from './accountLimits';
 import { PHONE_HELP, acceptablePhone } from './phone';
 import logger from '../../utils/logger';
+import { recordAuditEventSafe } from '../audit/audit.service';
 
 export const USER_SELECT: {
   id: true;
@@ -1327,18 +1328,18 @@ export const completePasswordReset = async (data: {
 /* Delete my account                                                   */
 /* Refused while money or an order is still moving; otherwise personal */
 /* data is wiped and the row kept (orders and payouts point at it).    */
+/* Buyers and sellers (Profile › Privacy & your data, Store › Delete   */
+/* my account) and our team for an emailed request                     */
+/* (services/admin/accountDeletion.service.ts) share the checks and    */
+/* the wipe below. The website's /delete-account/ page lists them.     */
 /* ------------------------------------------------------------------ */
 
-/** Needs a "Confirm it's you" token (password, plus the 2-step code when it's on). */
-export const deleteAccount = async (userId: string, reauth: ReauthProof): Promise<{ deleted: true }> => {
-  await requireReauth(userId, reauth, 'Update the app to delete your account.');
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true, deletedAt: true, wallet: { select: { balance: true } } },
-  });
-  if (!user || user.deletedAt) throw new Error('Account not found');
+/** Why an account can't go yet: said to them (`you`) and to our team (`they`). */
+export type DeletionBlocker = { key: string; you: string; they: string };
 
-  const [unpaid, inFlight, sellerInFlight, openDisputes, liveBids, liveListings] = await Promise.all([
+/** The first thing still moving on this account, or null when it can be deleted. */
+export const accountDeletionBlocker = async (userId: string, walletBalance: number): Promise<DeletionBlocker | null> => {
+  const [unpaid, inFlight, saleUnpaid, saleInFlight, payoutOwed, openDisputes, liveBids, liveListings] = await Promise.all([
     prisma.order.count({
       where: { buyerId: userId, paymentStatus: 'pending', NOT: { fulfillmentStatus: 'cancelled' } },
     }),
@@ -1352,13 +1353,22 @@ export const deleteAccount = async (userId: string, reauth: ReauthProof): Promis
         ],
       },
     }),
+    // A seller's sale the buyer hasn't paid for yet.
+    prisma.order.count({
+      where: { sellerId: userId, paymentStatus: 'pending', NOT: { fulfillmentStatus: 'cancelled' } },
+    }),
+    // A sale on its way, delivered but not confirmed, or being returned (same as closing the store).
     prisma.order.count({
       where: {
         sellerId: userId,
         paymentStatus: 'paid',
-        OR: [{ fulfillmentStatus: { notIn: ['delivered', 'cancelled'] } }, { payoutStatus: { in: ['ready', 'held'] } }],
+        NOT: { fulfillmentStatus: 'cancelled' },
+        buyerConfirmedAt: null,
+        OR: [{ payoutStatus: null }, { payoutStatus: { notIn: ['ready', 'sending', 'held', 'paid'] } }],
       },
     }),
+    // Money still owed to the seller: the payout account is wiped with the account, so it's paid first.
+    prisma.order.count({ where: { sellerId: userId, payoutStatus: { in: ['ready', 'sending', 'held'] } } }),
     prisma.dispute.count({
       where: {
         status: { in: ['open', 'investigating'] },
@@ -1370,23 +1380,88 @@ export const deleteAccount = async (userId: string, reauth: ReauthProof): Promis
     prisma.auction.count({ where: { sellerId: userId, status: { in: ['active', 'scheduled'] } } }),
   ]);
 
-  if (unpaid) throw new Error('You have an order waiting for payment. Pay for it or let it lapse first.');
-  if (inFlight || sellerInFlight) throw new Error("You have an order that isn't finished yet. You can delete your account once it's done.");
-  if (openDisputes) throw new Error("You have a problem report that's still open. We'll need to close it first.");
-  if (liveBids) throw new Error("You've bid on an auction that's still live. You can delete your account after it ends.");
-  if (liveListings) throw new Error('You have a listing that is live or coming up. End it first.');
-  const balance = Number(user.wallet?.balance ?? 0);
-  if (balance > 0) {
-    throw new Error(`Withdraw the ₦${Math.round(balance).toLocaleString('en-NG')} in your wallet first.`);
+  if (unpaid) {
+    return {
+      key: 'unpaid_order',
+      you: 'You have an order waiting for payment. Pay for it or let it lapse first.',
+      they: 'They have an order waiting for payment.',
+    };
   }
+  if (saleUnpaid) {
+    return {
+      key: 'unpaid_sale',
+      you: 'A buyer still has to pay for one of your sales. You can delete your account once it’s paid or lapses.',
+      they: 'A buyer still has to pay for one of their sales.',
+    };
+  }
+  if (inFlight || saleInFlight) {
+    return {
+      key: 'order_in_progress',
+      you: "You have an order that isn't finished yet. You can delete your account once it's done.",
+      they: 'They have an order that isn’t finished yet.',
+    };
+  }
+  if (openDisputes) {
+    return {
+      key: 'open_case',
+      you: "You have a problem report that's still open. We'll need to close it first.",
+      they: 'They have a case that’s still open.',
+    };
+  }
+  if (liveBids) {
+    return {
+      key: 'live_bid',
+      you: "You've bid on an auction that's still live. You can delete your account after it ends.",
+      they: 'They’ve bid on an auction that’s still live.',
+    };
+  }
+  if (liveListings) {
+    return {
+      key: 'live_listing',
+      you: 'You have a listing that is live or coming up. End it first.',
+      they: 'They have a listing that’s live or coming up.',
+    };
+  }
+  if (payoutOwed) {
+    return {
+      key: 'payout_owed',
+      you: 'Money from a sale is still waiting to be paid to you. You can delete your account after it’s paid.',
+      they: 'Money from one of their sales is still waiting to be paid out.',
+    };
+  }
+  if (walletBalance > 0) {
+    const amount = `₦${Math.round(walletBalance).toLocaleString('en-NG')}`;
+    return {
+      key: 'wallet_balance',
+      you: `Withdraw the ${amount} in your wallet first.`,
+      they: `They still have ${amount} in their wallet. They need to withdraw it first.`,
+    };
+  }
+  return null;
+};
 
+/**
+ * Wipes the account's personal data and keeps the row (orders, payouts and cases point at it).
+ * A seller's store goes with it: listings waiting for our check are withdrawn, store staff are taken
+ * off the team (their sign-in stops), followers lose the store, and verification documents are deleted.
+ */
+export const eraseAccount = async (userId: string): Promise<{ staff_removed: number; listings_withdrawn: number }> => {
   const phone = await makeSyntheticPhone();
   // A seller's verification documents are private: they go with the account.
   const application = await prisma.sellerApplication.findUnique({ where: { userId }, select: { documents: true } });
   const documentFiles = Object.values((application?.documents ?? {}) as Record<string, { file?: string }>)
     .map(d => d?.file)
     .filter((f): f is string => !!f);
-  await prisma.$transaction([
+  const staff = await prisma.storeStaff.findMany({ where: { sellerId: userId }, select: { userId: true } });
+  const staffAccounts = staff.map(s => s.userId).filter((u): u is string => !!u);
+  const now = new Date();
+
+  const [withdrawn] = await prisma.$transaction([
+    // Listings waiting for our check won't go live for a deleted store.
+    prisma.gadget.updateMany({
+      where: { sellerId: userId, status: 'pending' },
+      data: { status: 'rejected', rejectionReason: 'The seller deleted their account.', updatedAt: now },
+    }),
     prisma.user.update({
       where: { id: userId },
       data: {
@@ -1412,8 +1487,8 @@ export const deleteAccount = async (userId: string, reauth: ReauthProof): Promis
         personalisedPicks: true,
         usageStats: true,
         isActive: false,
-        deletedAt: new Date(),
-        updatedAt: new Date(),
+        deletedAt: now,
+        updatedAt: now,
       },
     }),
     prisma.refreshToken.updateMany({ where: { userId }, data: { isRevoked: true } }),
@@ -1428,11 +1503,43 @@ export const deleteAccount = async (userId: string, reauth: ReauthProof): Promis
     // A pending "Download my data" request holds the old email; nothing is left to send.
     prisma.dataRequest.deleteMany({ where: { userId } }),
     prisma.sellerApplication.deleteMany({ where: { userId } }),
+    prisma.follow.deleteMany({ where: { OR: [{ followerId: userId }, { sellerId: userId }] } }),
+    // Store staff: off the team (name, phone, email and ID type go with the row), signed out.
+    prisma.storeStaff.deleteMany({ where: { sellerId: userId } }),
+    prisma.refreshToken.deleteMany({ where: { userId: { in: staffAccounts } } }),
   ]);
+
   if (documentFiles.length) {
     const { deletePrivateFile } = await import('../seller/privateFiles.service');
     await Promise.all(documentFiles.map(f => deletePrivateFile(f)));
   }
+  if (staffAccounts.length) {
+    const { disconnectUser } = await import('../socket/socket.service');
+    staffAccounts.forEach(disconnectUser);
+  }
+  return { staff_removed: staff.length, listings_withdrawn: withdrawn.count };
+};
+
+/** Needs a "Confirm it's you" token (password, plus the 2-step code when it's on). */
+export const deleteAccount = async (userId: string, reauth: ReauthProof): Promise<{ deleted: true }> => {
+  await requireReauth(userId, reauth, 'Update the app to delete your account.');
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, deletedAt: true, wallet: { select: { balance: true } } },
+  });
+  if (!user || user.deletedAt) throw new Error('Account not found');
+
+  const blocker = await accountDeletionBlocker(userId, Number(user.wallet?.balance ?? 0));
+  if (blocker) throw new Error(blocker.you);
+
+  const erased = await eraseAccount(userId);
+  recordAuditEventSafe({
+    userId,
+    action: 'account_deleted',
+    resourceType: 'user',
+    resourceId: userId,
+    changes: { by: 'self', ...erased },
+  });
   logger.info(`Account deleted (anonymised): ${userId}`);
   return { deleted: true };
 };
