@@ -51,4 +51,14 @@ Questions? Email support@gadgetsbidding.com or use in-app support.
 | --- | --- | --- |
 | App icon | `design/play-store/icon-512.png` | 512 × 512 PNG |
 | Feature graphic | `design/play-store/feature-graphic-1024x500.png` | 1024 × 500 PNG |
-| Phone screenshots | not made yet | 2–8, PNG or JPEG, 9:16 (e.g. 1080 × 1920); 4+ at 1080 px or more to be eligible for promotion |
+| Phone screenshots | `design/play-store/screenshots/01-home.png` … `04-bid.png` (upload in that order) | 4 × 1080 × 1920 PNG (9:16), under 8 MB each |
+
+### Retaking the screenshots
+
+Taken 2026-12-02 on the iOS Simulator (iPhone 17 Pro) against the local backend, signed in as the QA buyer.
+
+1. `psql -d gadget_bidding_dev -f design/play-store/demo-seed.sql` adds six demo auctions (marked `specifications->>'demo' = 'store'`; photos are files in `packages/backend/uploads`, local only). They end before the QA listings, so they come first.
+2. `xcrun simctl status_bar <udid> override --time "9:41" --batteryState discharging --batteryLevel 100 --wifiBars 3 --cellularBars 4`.
+3. Capture with `xcrun simctl io <udid> screenshot …`: Home; Explore scrolled so the grid fills the screen (tap another category and back to reload); the iPhone 12 Pro auction; its Place a bid screen with the box ticked (never submit).
+4. Frame: crop the top 165 px (status bar), caption in Sora 500 70 px (#0B1220, second line #3366FF), screen card at 44 px radius on the brand gradient, rendered at 1080 × 1920 with headless Chrome.
+5. `psql -d gadget_bidding_dev -f design/play-store/demo-clean.sql` and `xcrun simctl status_bar <udid> clear`.
