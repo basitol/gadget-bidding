@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useState, type MouseEvent } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Search, Users } from 'lucide-react';
 import { toast } from 'sonner';
@@ -17,7 +18,6 @@ import {
   EmptyRows,
   LoadingStatus,
   PersonCell,
-  SegmentedTabs,
   StatCard,
   dayLabel,
   errorText,
@@ -314,7 +314,7 @@ export function TeamPage() {
         </div>
       )}
 
-      <SegmentedTabs
+      <TabBar
         label="Team"
         active={tab}
         items={TABS.map(t => ({ key: t.key, label: t.label, count: counts[t.key], to: t.key === 'active' ? '/settings/team' : `/settings/team?tab=${t.key}` }))}

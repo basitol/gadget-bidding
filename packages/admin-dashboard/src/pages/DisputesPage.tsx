@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { Briefcase, Scale } from 'lucide-react';
 import { toast } from 'sonner';
@@ -15,7 +16,7 @@ import { ago, money } from '@/lib/format';
 import { caseApi, type CaseRow, type CaseTab } from '@/lib/caseApi';
 import { cn } from '@/lib/utils';
 import { Card, ItemThumb, ToneChip, errText, useLoad } from '@/pages/hub/shared';
-import { LinkButton, PagedRowsState, SegmentedTabs, primary, rowSecondary, td, th } from '@/pages/people/shared';
+import { LinkButton, PagedRowsState, primary, rowSecondary, td, th } from '@/pages/people/shared';
 import { EvidenceTiles, evidenceTiles } from './DisputeCasePage';
 
 /**
@@ -65,7 +66,7 @@ function DisputesDesk() {
   return (
     <div className="flex flex-col gap-5 pb-16">
       <Seo title="Disputes" path="/disputes" noindex />
-      <SegmentedTabs
+      <TabBar
         label="Cases"
         active={tab}
         items={TABS.map(t => ({ ...t, count: counts ? counts[t.key] : null, to: t.key === 'open' ? '/disputes' : `/disputes?tab=${t.key}` }))}

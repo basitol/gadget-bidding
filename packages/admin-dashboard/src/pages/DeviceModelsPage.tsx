@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Smartphone } from 'lucide-react';
 import { toast } from 'sonner';
 import { DEVICE_PROFILES, LISTING_CATEGORIES, profileByKey } from '@gadget-bidding/shared';
@@ -245,27 +246,17 @@ export function DeviceModelsPage() {
         }}
       />
 
+      <TabBar
+        label="Show models"
+        className="mb-4"
+        active={filter}
+        onSelect={key => {
+          setFilter(key);
+          paged.resetPage();
+        }}
+        items={[...FILTERS]}
+      />
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div role="tablist" aria-label="Show models" className="flex flex-wrap gap-2">
-          {FILTERS.map(f => (
-            <button
-              key={f.key}
-              type="button"
-              role="tab"
-              aria-selected={filter === f.key}
-              onClick={() => {
-                setFilter(f.key);
-                paged.resetPage();
-              }}
-              className={cn(
-                'h-9 rounded-full px-4 text-[14px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-                filter === f.key ? 'bg-ink text-white' : 'bg-white text-slate ring-1 ring-line hover:text-ink'
-              )}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
         <Select
           value={category}
           onValueChange={v => {

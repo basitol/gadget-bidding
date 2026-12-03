@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { AlertCircle } from 'lucide-react';
 import { adminApi, type AttentionItem, type ReviewQueue } from '@/api';
 import { AttentionTable, SectionCard } from '@/components/attention';
 import { TablePager, usePageOf } from '@/components/TablePager';
 import { ErrorAlert, PageHeader } from '@/components/shared';
 import { Skeleton } from '@/components/ui/skeleton';
-import { cn } from '@/lib/utils';
 
 const FILTERS: { key: 'all' | AttentionItem['kind']; label: string }[] = [
   { key: 'all', label: 'All' },
@@ -56,24 +56,13 @@ export function TasksPage() {
         path="/tasks"
       />
       <ErrorAlert>{error}</ErrorAlert>
-      <div role="tablist" aria-label="Filter tasks" className="mb-4 flex flex-wrap gap-2">
-        {FILTERS.map(f => (
-          <button
-            key={f.key}
-            type="button"
-            role="tab"
-            aria-selected={filter === f.key}
-            onClick={() => setFilter(f.key)}
-            className={cn(
-              'h-9 rounded-full px-4 text-[14px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-              filter === f.key ? 'bg-ink text-white' : 'bg-white text-slate ring-1 ring-line hover:text-ink'
-            )}
-          >
-            {f.label}
-            {items ? <span className="ml-1.5 tabular-nums opacity-70">{countOf(f.key)}</span> : null}
-          </button>
-        ))}
-      </div>
+      <TabBar
+        label="Filter tasks"
+        className="mb-4"
+        active={filter}
+        onSelect={setFilter}
+        items={FILTERS.map(f => ({ ...f, count: items ? countOf(f.key) : null }))}
+      />
       <SectionCard
         icon={<AlertCircle className="size-[18px] text-[#DB7A2E]" />}
         title="Needs attention"

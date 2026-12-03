@@ -2,8 +2,9 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-03 (email buttons open their screen; Explore reloads; Android build 7 for the closed test)_
+_Last updated: 2026-12-03 (admin: one tab bar everywhere; Support chats page rebuilt to the design guide)_
 
+- **2026-12-03, admin UI (owner: support chat "doesn't follow our ui guide"; "tab bar should be one ui across"):** every in-page tab bar is now `TabBar` (`components/tabs.tsx`, underlined); Support chats rebuilt (tabs with counts, section cards, guide chips, bubbles, labelled reply box, Ctrl/⌘+Enter). Checked: admin type-check, headless screenshots of 16 pages at 1440 and Support at 390 (signed in as the local QA admin), Close chat confirm (cancelled). Not done: sending a real reply (it would push/email the QA buyer). See DECISIONS › Admin.
 - **2026-12-03, for build 7:** email buttons now open the right screen (order, pay, case, second chance, report, My bids, Explore; seller: sale, case, payouts, payout account, listings needing changes, list a gadget, application) — `emails/links.ts` + app `navigation/appLinks.ts` (see DECISIONS › Emails). Explore no longer sticks on "0 auctions" after a failed load (Try again card, pull to refresh, reload on focus). Checked: backend type-check + lint + jest (814 + 22 new link tests), mobile type-check; simulator on the local backend: a link opened signed out waited and opened My bids after sign-in; auction, order and Explore links; the failure card (forced) and recovery. Not checked: links from a real email on a phone (needs the deploy + build 7). Local test buyer `link-test@example.com` was added to `gadget_bidding_dev` for the walk (the simulator is signed in as it).
 
 ## Launch status (2026-12-02, owner: "go live and fix all the bugs")

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
@@ -59,23 +60,7 @@ export function ReportsPage() {
         path="/reports"
       />
       <ErrorAlert>{error}</ErrorAlert>
-      <div role="tablist" aria-label="Filter reports" className="mb-4 flex flex-wrap gap-2">
-        {FILTERS.map(f => (
-          <button
-            key={f.key}
-            type="button"
-            role="tab"
-            aria-selected={filter === f.key}
-            onClick={() => setFilter(f.key)}
-            className={cn(
-              'h-9 rounded-full px-4 text-[14px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-              filter === f.key ? 'bg-ink text-white' : 'bg-white text-slate ring-1 ring-line hover:text-ink'
-            )}
-          >
-            {f.label}
-          </button>
-        ))}
-      </div>
+      <TabBar label="Filter reports" className="mb-4" active={filter} onSelect={setFilter} items={[...FILTERS]} />
       <SectionCard
         icon={<ShieldAlert className="size-[18px] text-[#D9536A]" />}
         title="Reports"

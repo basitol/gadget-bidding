@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { RotateCcw, Search } from 'lucide-react';
 import { SectionCard } from '@/components/attention';
@@ -11,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import { compactMoney, money } from '@/lib/format';
 import { moneyApi, type RefundRow, type RefundTab, type RefundsPage as RefundsData } from '@/lib/moneyApi';
 import { cn } from '@/lib/utils';
-import { LinkButton, PagedRowsState, SegmentedTabs, StatCard, plural } from '@/pages/people/shared';
+import { LinkButton, PagedRowsState, StatCard, plural } from '@/pages/people/shared';
 import { IconTile, MoneyChip, REFUND_STATUS, num, shortWhen, td, th } from './shared';
 
 /**
@@ -88,7 +89,7 @@ export function RefundsPage() {
         </div>
       )}
 
-      <SegmentedTabs
+      <TabBar
         label="Refunds"
         active={tab}
         items={TABS.map(t => ({ ...t, to: t.key === 'waiting' ? '/refunds' : `/refunds?tab=${t.key}`, count: meta ? meta.counts[t.key] : null }))}

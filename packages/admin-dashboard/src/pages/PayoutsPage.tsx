@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Landmark, Search, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
@@ -16,7 +17,7 @@ import { useAccess } from '@/lib/access';
 import { compactMoney, money } from '@/lib/format';
 import { moneyApi, type PayoutRow, type PayoutTab, type PayoutsSummary } from '@/lib/moneyApi';
 import { cn } from '@/lib/utils';
-import { LinkButton, LoadingStatus, PagedRowsState, SegmentedTabs, StatCard, plural, rowPrimary, rowSecondary } from '@/pages/people/shared';
+import { LinkButton, LoadingStatus, PagedRowsState, StatCard, plural, rowPrimary, rowSecondary } from '@/pages/people/shared';
 import { IconTile, MoneyChip, NeedsDecision, minus, num, runWhen, td, th, useLoad, type ChipTone } from './money/shared';
 
 /**
@@ -93,7 +94,7 @@ export function PayoutsPage() {
 
       <Stats s={s} />
 
-      <SegmentedTabs
+      <TabBar
         label="Payouts"
         active={tab}
         items={TABS.map(t => ({ ...t, to: t.key === 'due' ? '/payouts' : `/payouts?tab=${t.key}`, count: s ? s.counts[t.key] : null }))}

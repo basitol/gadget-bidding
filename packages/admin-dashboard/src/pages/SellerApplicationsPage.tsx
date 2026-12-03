@@ -11,7 +11,7 @@ import {
 import { BusinessInitials, STATUS_CHIP, SellerApplicationPanel } from '@/components/SellerApplicationPanel';
 import { Icon3d } from '@/components/shell/Icon3d';
 import { PageLoadError, usePageStatus } from '@/components/states';
-import { UnderlineIndicator, useTabIndicator } from '@/components/tabs';
+import { TabBar } from '@/components/tabs';
 import { ErrorAlert, PageHeader, Pagination } from '@/components/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -300,8 +300,6 @@ export function SellerApplicationsPage() {
   usePageStatus(rows === null && !failure ? 'Loading' : null);
 
   const tab = TABS.find(t => t.key === status)!;
-  const tabBarRef = useRef<HTMLDivElement>(null);
-  useTabIndicator(tabBarRef, status, 'kyb-status');
   const n = tabCount(counts, status);
 
   if (failure && !counts) {
@@ -332,43 +330,13 @@ export function SellerApplicationsPage() {
         />
         <ErrorAlert>{error}</ErrorAlert>
 
-        <div
-          ref={tabBarRef}
-          role="tablist"
-          aria-label="Applications by status"
-          className="relative mb-6 flex flex-wrap gap-x-8 gap-y-2 border-b border-line"
-        >
-          <UnderlineIndicator />
-          {TABS.map(t => {
-            const count = tabCount(counts, t.key);
-            const on = t.key === status;
-            return (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={on}
-                onClick={() => patch({ status: t.key === 'in_review' ? null : t.key, page: null, application: null })}
-                className={cn(
-                  '-mb-px flex h-11 items-center gap-2 border-b-2 border-transparent text-[15px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-                  on ? 'text-ink' : 'text-hint hover:text-ink'
-                )}
-              >
-                {t.label}
-                {count != null ? (
-                  <span
-                    className={cn(
-                      'rounded-[8px] px-1.5 text-[13px] leading-5 tabular-nums',
-                      on ? 'bg-blue-tint text-blue-press' : 'bg-fill text-slate'
-                    )}
-                  >
-                    {count}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
+        <TabBar
+          label="Applications by status"
+          className="mb-6"
+          active={status}
+          onSelect={key => patch({ status: key === 'in_review' ? null : key, page: null, application: null })}
+          items={TABS.map(t => ({ key: t.key, label: t.label, count: tabCount(counts, t.key) }))}
+        />
       </div>
 
       <div

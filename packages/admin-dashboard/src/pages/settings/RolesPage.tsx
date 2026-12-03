@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { KeyRound, Plus, ShieldCheck, Users } from 'lucide-react';
 import { toast } from 'sonner';
@@ -21,7 +22,6 @@ import {
   LoadingStatus,
   PersonCell,
   RowsError,
-  SegmentedTabs,
   dayLabel,
   errorText,
   num,
@@ -97,7 +97,7 @@ export function RolesPage() {
       <h1 className="sr-only">Roles & permissions</h1>
       {!roles ? <LoadingStatus /> : null}
 
-      <SegmentedTabs
+      <TabBar
         label="Roles & permissions"
         active={tab}
         items={[

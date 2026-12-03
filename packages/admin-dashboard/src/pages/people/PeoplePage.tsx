@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type MouseEvent } from 'react';
+import { TabBar } from '@/components/tabs';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Search, Users } from 'lucide-react';
 import { toast } from 'sonner';
@@ -18,7 +19,6 @@ import {
   LoadingStatus,
   PersonCell,
   RowsError,
-  SegmentedTabs,
   StatCard,
   StatusChip,
   dayMonth,
@@ -401,7 +401,7 @@ export function PeoplePage({ tab }: { tab: PeopleTab }) {
         </div>
       )}
 
-      <SegmentedTabs
+      <TabBar
         label="Users"
         active={tab}
         items={ORDER.map(k => ({ key: k, label: TABS[k].label, to: TABS[k].path, count: stats?.tabs[k] ?? null }))}
