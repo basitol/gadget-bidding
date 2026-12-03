@@ -454,7 +454,7 @@ function Conversation({
         ref={scroller}
         role="log"
         aria-label={`Messages with ${name}`}
-        className="flex h-[clamp(300px,calc(100vh-680px),560px)] flex-col gap-4 overflow-y-auto px-6 py-5"
+        className="flex h-[clamp(300px,calc(100vh-680px),560px)] flex-col gap-4 overflow-y-auto overscroll-contain px-6 py-5"
       >
         {error ? (
           <Note tone="danger" title="The messages didn’t load.">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { RefreshCcw } from 'lucide-react';
 import { toast } from 'sonner';
@@ -8,6 +8,9 @@ import { Badge, ErrorAlert } from '@/components/shared';
 import { Seo } from '@/components/Seo';
 import { usePageCrumb } from '@/components/states';
 import { HubNav } from '@/pages/hub/shared';
+import { PagedRowsState } from '@/pages/people/shared';
+import { usePagedRows } from '@/components/TablePager';
+import { TabBar } from '@/components/tabs';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -25,7 +28,11 @@ import { hubApi, type OrderHub } from '@/lib/hubApi';
 
 type QueueStatus = 'sent_to_backoffice' | 'received_by_backoffice' | 'shipped' | 'delivered';
 
+/** The page's tabs (the server's `hub_queue`). */
+type HubQueue = 'coming_in' | 'at_hub' | 'out' | 'delivered';
+
 type Queue = {
+  key: HubQueue;
   status: QueueStatus;
   title: string;
   description: (checks: number) => string;
@@ -36,14 +43,16 @@ type Queue = {
 
 const queues: Queue[] = [
   {
+    key: 'coming_in',
     status: 'sent_to_backoffice',
-    title: 'Coming to the hub',
+    title: 'Coming in',
     description: () => 'Drop-offs and rider pickups on the way. Scan the code and check it in once it’s here.',
     icon: 'box',
     tint: 'amber',
     empty: 'Nothing on its way to the hub.',
   },
   {
+    key: 'at_hub',
     status: 'received_by_backoffice',
     title: 'At the hub',
     description: n =>
@@ -53,6 +62,7 @@ const queues: Queue[] = [
     empty: 'Nothing waiting for the check.',
   },
   {
+    key: 'out',
     status: 'shipped',
     title: 'Out for delivery',
     description: () => 'On its way to the buyer, or waiting at the hub for pickup.',
@@ -61,6 +71,7 @@ const queues: Queue[] = [
     empty: 'Nothing out for delivery.',
   },
   {
+    key: 'delivered',
     status: 'delivered',
     title: 'Delivered',
     description: () => 'Delivered or collected. The payout follows once the buyer confirms.',
@@ -112,77 +123,73 @@ const nextMove = (order: any, checks: InspectionCheck[]): Move | null => {
   }
 };
 
+/** Orders per page in a tab: the cards are tall, so ten at a time. */
+const PAGE_SIZE = 10;
+
 export function BackofficePage() {
   usePageCrumb('Inspection queue');
-  const [ordersByStatus, setOrdersByStatus] = useState<Record<string, any[]>>({});
+  const [params, setParams] = useSearchParams();
+  const tab = queues.find(q => q.key === params.get('tab'))?.key ?? 'at_hub';
+  const queue = queues.find(q => q.key === tab)!;
+  const focusId = params.get('order');
   const [checks, setChecks] = useState<InspectionCheck[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [counts, setCounts] = useState<Record<HubQueue, number> | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [params] = useSearchParams();
-  const focusId = params.get('order');
-  const { counts } = useQueues();
-  const hubHours = counts?.targets?.hub;
+  const [refresh, setRefresh] = useState(0);
   const [now, setNow] = useState(Date.now());
+  const { counts: queueCounts } = useQueues();
+  const hubHours = queueCounts?.targets?.hub;
+  const listTop = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async () => {
-    setError('');
-    try {
-      const [results, expected, returning] = await Promise.all([
-        Promise.all(
-          queues.map(queue =>
-            adminApi.orders({ payment_status: 'paid', fulfillment_status: queue.status, page: 1, limit: 50 })
-          )
-        ),
-        // Paid, the seller chose drop-off or booked a rider: on its way in.
-        adminApi.orders({ payment_status: 'paid', fulfillment_status: 'processing', hub_method: 'set', page: 1, limit: 50 }),
-        // Failed the check and refunded: still at the hub until it goes back to the seller.
-        adminApi.orders({ payment_status: 'refunded', fulfillment_status: 'received_by_backoffice', page: 1, limit: 50 }),
-      ]);
-      setOrdersByStatus(
-        queues.reduce<Record<string, any[]>>((next, queue, index) => {
-          const own = results[index]?.data || [];
-          next[queue.status] =
-            queue.status === 'sent_to_backoffice'
-              ? [...(expected?.data || []), ...own]
-              : queue.status === 'received_by_backoffice'
-                ? [...own, ...(returning?.data || [])]
-                : own;
-          return next;
-        }, {})
-      );
-      setNow(Date.now());
-    } catch (err: any) {
-      setError(err.message || "Couldn't load the hub queues");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  // Each tab's real total from the server, so the numbers stay right however long the queue gets.
+  useEffect(() => {
+    let live = true;
+    Promise.all(queues.map(q => adminApi.orders({ hub_queue: q.key, page: 1, limit: 1 })))
+      .then(res => {
+        if (!live) return;
+        setCounts(Object.fromEntries(queues.map((q, i) => [q.key, res[i].pagination?.total ?? 0])) as Record<HubQueue, number>);
+      })
+      .catch(err => live && setError(err.message || "Couldn't load the hub counts"));
+    return () => {
+      live = false;
+    };
+  }, [refresh]);
+
+  const rows = usePagedRows<any>(
+    page =>
+      adminApi.orders({ hub_queue: tab, page, limit: PAGE_SIZE }).then(r => {
+        setNow(Date.now());
+        return r;
+      }),
+    tab,
+    String(refresh)
+  );
 
   useEffect(() => {
-    load();
     adminApi
       .inspectionChecks()
       .then(r => setChecks(r.data))
       .catch(err => setError(err.message || "Couldn't load the hub checklist"));
-  }, [load]);
+  }, []);
 
-  // Opened from Overview / Tasks: bring that order into view.
+  // Opened from a link with ?order=: bring that order into view once it's on screen.
   useEffect(() => {
-    if (!loading && focusId) document.getElementById(`order-${focusId}`)?.scrollIntoView({ block: 'center' });
-  }, [loading, focusId]);
+    if (rows.rows && focusId) document.getElementById(`order-${focusId}`)?.scrollIntoView({ block: 'center' });
+  }, [rows.rows, focusId]);
 
-  const totals = useMemo(
-    () =>
-      queues.reduce<Record<string, number>>((next, queue) => {
-        next[queue.status] = ordersByStatus[queue.status]?.length || 0;
-        return next;
-      }, {}),
-    [ordersByStatus]
-  );
-  /** At the hub and not checked yet: how many, and how many are past the hub check target. */
-  const toCheck = (ordersByStatus.received_by_backoffice ?? []).filter(o => o.hub_check);
-  const lateChecks = toCheck.filter(o => o.hub_check.overdue).length;
+  // A new page of cards starts at the top of the list, not where the pager was.
+  const shownPage = useRef(rows.page);
+  useEffect(() => {
+    if (shownPage.current === rows.page) return;
+    shownPage.current = rows.page;
+    listTop.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [rows.page]);
+
+  const reload = () => {
+    setRefresh(r => r + 1);
+    refreshQueues();
+  };
 
   const move = async (order: any, step: Move, trackingNumber?: string) => {
     if (step.tracking && !trackingNumber?.trim()) {
@@ -195,8 +202,7 @@ export function BackofficePage() {
         fulfillment_status: step.next,
         ...(step.tracking ? { tracking_number: trackingNumber!.trim() } : {}),
       });
-      await load();
-      refreshQueues();
+      reload();
       toast.success(`${order.order_number} moved on`);
     } catch (err: any) {
       toast.error(err.message || "Couldn't update the order");
@@ -204,6 +210,9 @@ export function BackofficePage() {
       setBusyId(null);
     }
   };
+
+  const toCheck = queueCounts?.inspection_hub ?? null;
+  const lateChecks = queueCounts?.overdue?.inspection_hub ?? 0;
 
   return (
     <div className="pb-16">
@@ -214,7 +223,7 @@ export function BackofficePage() {
           Every item comes through our Computer Village hub. Receive it, check it against the listing, then send it to the
           buyer or hand it over at pickup. Open an order for its full page.
         </p>
-        <Button variant="secondary" onClick={load} disabled={loading}>
+        <Button variant="secondary" onClick={reload} disabled={rows.loading}>
           <RefreshCcw className="size-4" />
           Refresh
         </Button>
@@ -222,66 +231,87 @@ export function BackofficePage() {
 
       <ErrorAlert>{error}</ErrorAlert>
 
-      <div className="mb-8 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {queues.map(queue => (
-          <div key={queue.status} className="gb-elev rounded-[24px] border border-white/80 bg-white/90 p-4">
+      <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {queues.map(q => (
+          <div key={q.key} className="gb-elev rounded-[24px] border border-white/80 bg-white/90 p-4">
             <div className="flex items-center gap-3">
-              <span className="grid size-10 place-items-center rounded-[12px]" style={{ backgroundColor: TINTS[queue.tint].bg }}>
-                <Icon3d name={queue.icon} size={26} />
+              <span className="grid size-10 place-items-center rounded-[12px]" style={{ backgroundColor: TINTS[q.tint].bg }}>
+                <Icon3d name={q.icon} size={26} />
               </span>
-              <span className="text-[14px] font-medium text-slate">{queue.title}</span>
+              <span className="text-[14px] font-medium text-slate">{q.title}</span>
             </div>
             <div className="mt-3 text-[32px] font-medium leading-none tracking-[-0.02em] text-ink tabular-nums">
-              {loading ? '–' : totals[queue.status] || 0}
+              {counts ? counts[q.key].toLocaleString('en-NG') : '–'}
             </div>
-            {queue.status === 'received_by_backoffice' && !loading && toCheck.length ? (
+            {q.key === 'at_hub' && toCheck ? (
               <div className={cn('mt-2 text-[13px]', lateChecks ? 'text-[#D9536A]' : 'text-slate')}>
                 {lateChecks
-                  ? `${lateChecks} of ${toCheck.length} past the ${hubHours ? `${hubHours}-hour check` : 'check target'}`
-                  : `${toCheck.length} to check · on time`}
+                  ? `${lateChecks} of ${toCheck} past the ${hubHours ? `${hubHours}-hour check` : 'check target'}`
+                  : `${toCheck} to check · on time`}
               </div>
             ) : (
-              <div className="mt-2 text-[13px] text-hint">Orders at this step</div>
+              <div className="mt-2 text-[13px] text-hint">{q.key === 'delivered' ? 'All time' : 'Orders at this step'}</div>
             )}
           </div>
         ))}
       </div>
 
-      <div className="grid items-start gap-4 lg:grid-cols-2 2xl:grid-cols-4">
-        {queues.map(queue => {
-          const orders = ordersByStatus[queue.status] || [];
-          return (
-            <SectionCard
-              key={queue.status}
-              icon={<Icon3d name={queue.icon} size={26} />}
-              title={queue.title}
-              meta={loading ? undefined : String(orders.length)}
-            >
-              <p className="px-6 pt-4 text-[13px] text-slate">{queue.description(checks.length)}</p>
-              <div className="space-y-3 p-4">
-                {loading ? (
-                  <Skeleton className="h-40 rounded-[18px]" />
-                ) : orders.length === 0 ? (
-                  <p className="px-2 py-6 text-center text-[14px] text-slate">{queue.empty}</p>
-                ) : (
-                  orders.map(order => (
-                    <OrderCard
-                      key={order.id}
-                      order={order}
-                      now={now}
-                      checks={checks}
-                      focused={order.id === focusId}
-                      busy={busyId === order.id}
-                      onMove={(step, tracking) => move(order, step, tracking)}
-                      onInspected={load}
-                    />
-                  ))
-                )}
+      <TabBar
+        label="Inspection queue"
+        className="mb-6"
+        active={tab}
+        items={queues.map(q => ({
+          key: q.key,
+          label: q.title,
+          count: counts ? counts[q.key] : null,
+          to: q.key === 'at_hub' ? '/backoffice/queue' : `/backoffice/queue?tab=${q.key}`,
+        }))}
+      />
+
+      <div ref={listTop} className="scroll-mt-4">
+        <SectionCard
+          icon={<Icon3d name={queue.icon} size={26} />}
+          title={queue.title}
+          meta={counts ? counts[tab].toLocaleString('en-NG') : undefined}
+          description={`${queue.description(checks.length)} ${tab === 'delivered' ? 'Newest first.' : 'Longest wait first.'}`}
+        >
+          <PagedRowsState state={rows} what="the orders" empty={queue.empty}>
+            {list => (
+              <div className="grid gap-3 p-4 xl:grid-cols-2">
+                {list.map(order => (
+                  <OrderCard
+                    key={order.id}
+                    order={order}
+                    now={now}
+                    checks={checks}
+                    focused={order.id === focusId}
+                    busy={busyId === order.id}
+                    onMove={(step, tracking) => move(order, step, tracking)}
+                    onInspected={reload}
+                  />
+                ))}
               </div>
-            </SectionCard>
-          );
-        })}
+            )}
+          </PagedRowsState>
+        </SectionCard>
       </div>
+      {/* An order asked for in the address (?order=) that isn't on this page: say so. */}
+      {focusId && !rows.rows?.some(r => r.id === focusId) && rows.rows ? (
+        <p className="mt-3 text-[13px] text-slate">
+          That order isn’t on this page.{' '}
+          <button
+            type="button"
+            className="font-medium text-blue-press hover:underline"
+            onClick={() => {
+              const next = new URLSearchParams(params);
+              next.delete('order');
+              setParams(next, { replace: true });
+            }}
+          >
+            Clear it
+          </button>
+        </p>
+      ) : null}
     </div>
   );
 }

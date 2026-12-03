@@ -19,6 +19,7 @@ import { hubAdminSummary } from '../../services/seller/hub.service';
 import { hasOpenChargeback } from '../../services/payment/paystackDisputes.service';
 import * as auctionCancel from '../../services/admin/auctionCancel.service';
 import { hubCheckWaitingSince, reviewTiming } from '../../services/admin/reviewTargets';
+import { hubQueueOrder, hubQueueWhere, isHubQueue } from '../../services/admin/hubDesk.logic';
 
 const toNumber = (value: unknown): number => {
   if (value == null) return 0;
@@ -586,6 +587,9 @@ export const getAllOrders = async (req: Request, res: Response) => {
     if (req.query.hub_method === 'set') {
       where.hubMethod = { not: null };
     }
+    // Inspection queue tabs (coming in, at the hub, out, delivered), each paged on the server.
+    const hubQueue = isHubQueue(req.query.hub_queue) ? req.query.hub_queue : null;
+    if (hubQueue) where.AND = [hubQueueWhere(hubQueue) as Prisma.OrderWhereInput];
     if (search) {
       where.OR = [
         { orderNumber: { contains: search, mode: 'insensitive' } },
@@ -651,7 +655,7 @@ export const getAllOrders = async (req: Request, res: Response) => {
             take: 1,
           },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: hubQueue ? hubQueueOrder(hubQueue) : { createdAt: 'desc' },
         skip,
         take: limit,
       }),

@@ -368,7 +368,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   return (
     <div className="gb-canvas flex min-h-svh gap-3 p-3">
       <Rail active={active} />
-      <aside className="sticky top-3 hidden h-[calc(100svh-24px)] w-[240px] shrink-0 overflow-y-auto px-1 py-1 lg:block">
+      <aside className="gb-scroll-quiet sticky top-3 hidden h-[calc(100svh-24px)] w-[240px] shrink-0 overflow-y-auto overscroll-contain px-1 py-1 lg:block">
         <SidebarBody active={active} />
       </aside>
 

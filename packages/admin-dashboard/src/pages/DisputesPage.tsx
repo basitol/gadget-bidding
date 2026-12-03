@@ -115,11 +115,11 @@ function DisputesDesk() {
                     const on = r.id === current;
                     return (
                       <tr key={r.id} className={cn('border-b border-line last:border-0', on && 'bg-blue-tint/40')}>
-                        <td className={cn(td, 'pl-6')}>
+                        <td className={cn(td, 'whitespace-nowrap pl-6')}>
                           <div className="text-[15px] font-medium text-ink">{r.case_number}</div>
                           <div className="text-[13px] text-slate">{r.order_number ?? '—'}</div>
                         </td>
-                        <td className={td}>
+                        <td className={cn(td, 'max-w-[250px]')}>
                           <div className="flex min-w-0 items-center gap-3">
                             <ItemThumb src={r.item.image} alt="" size={40} />
                             <div className="min-w-0">
@@ -130,7 +130,7 @@ function DisputesDesk() {
                             </div>
                           </div>
                         </td>
-                        <td className={cn(td, 'max-w-[260px]')}>
+                        <td className={cn(td, 'max-w-[240px]')}>
                           <div className="text-[14px] text-ink">{r.reason}</div>
                           <div className="truncate text-[13px] text-slate" title={r.description}>
                             {r.description}

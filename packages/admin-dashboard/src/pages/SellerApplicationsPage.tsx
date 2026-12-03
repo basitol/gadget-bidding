@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import {
@@ -58,39 +58,6 @@ const TONE_TEXT = {
 const DUE_TEXT = { red: 'text-[#D9536A]', amber: 'text-[#DB7A2E]', ink: 'text-slate' } as const;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-/** Space under the page inside the shell: its bottom padding (32), the panel border (1) and the outer gap (12). */
-const SHELL_BOTTOM = 45;
-/** Below this the workspace stops shrinking and the window scrolls a little instead. */
-const MIN_WORKSPACE = 560;
-
-/**
- * On wide screens the queue and the application sit in a workspace that fills the rest of the
- * window and never changes size: each side scrolls on its own, so opening another application,
- * loading, or a preview arriving never makes the page grow or shrink. Null on narrow screens,
- * where the two stack and the page scrolls as usual.
- */
-function useWorkspaceHeight(top: React.RefObject<HTMLElement | null>, workspace: React.RefObject<HTMLElement | null>) {
-  const [height, setHeight] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const measure = () => {
-      const el = workspace.current;
-      if (!el || window.innerWidth < 1024) return setHeight(null);
-      const offset = el.getBoundingClientRect().top + window.scrollY;
-      setHeight(Math.max(MIN_WORKSPACE, Math.floor(window.innerHeight - offset - SHELL_BOTTOM)));
-    };
-    measure();
-    window.addEventListener('resize', measure);
-    // The header above can change height (an error showing, the description wrapping).
-    const ro = typeof ResizeObserver !== 'undefined' && top.current ? new ResizeObserver(measure) : null;
-    if (ro && top.current) ro.observe(top.current);
-    return () => {
-      window.removeEventListener('resize', measure);
-      ro?.disconnect();
-    };
-  }, [top, workspace]);
-  return height;
-}
 
 /** "All 5 checks passed" (green), "3 checks need a look" (amber), "1 check failed · 2 need a look" (red). */
 function checkLine(r: SellerApplicationRow): { text: string; tone: keyof typeof TONE_TEXT } {
@@ -204,9 +171,6 @@ export function SellerApplicationsPage() {
   const [failure, setFailure] = useState<unknown>(null);
   const [now, setNow] = useState(Date.now());
   const detailRef = useRef<HTMLDivElement>(null);
-  const topRef = useRef<HTMLDivElement>(null);
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  const workspaceHeight = useWorkspaceHeight(topRef, workspaceRef);
 
   const patch = useCallback(
     (changes: Record<string, string | null>, replace = false) => {
@@ -287,15 +251,13 @@ export function SellerApplicationsPage() {
 
   const open = (id: string) => {
     patch({ application: id });
-    // Stacked on narrow screens: bring the application into view.
-    if (window.innerWidth < 1024)
-      window.setTimeout(() => detailRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+    // The page scrolls as one: if you'd scrolled down an application, the next one starts at its top.
+    window.setTimeout(() => {
+      const el = detailRef.current;
+      if (el && el.getBoundingClientRect().top < 0) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      else if (el && window.innerWidth < 1024) el.scrollIntoView({ behavior: 'smooth' });
+    }, 50);
   };
-
-  // Another application: start at its top.
-  useEffect(() => {
-    if (workspaceHeight != null) detailRef.current?.scrollTo({ top: 0 });
-  }, [openId, workspaceHeight]);
 
   usePageStatus(rows === null && !failure ? 'Loading' : null);
 
@@ -321,8 +283,8 @@ export function SellerApplicationsPage() {
   const meta = search ? `${paging.total} found for “${search}”` : n != null ? tab.meta(n) : '';
 
   return (
-    <div className="pb-16 lg:pb-0">
-      <div ref={topRef}>
+    <div className="pb-16">
+      <div>
         <PageHeader
           title="Seller applications"
           description="Businesses that want to sell. Look up the RC or BN number on the CAC register and check each document, then approve, send it back for a fix, or turn it down."
@@ -339,13 +301,13 @@ export function SellerApplicationsPage() {
         />
       </div>
 
-      <div
-        ref={workspaceRef}
-        style={workspaceHeight != null ? { height: workspaceHeight } : undefined}
-        className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)] lg:grid-rows-1"
-      >
+      {/* The page scrolls as one; on wide screens the queue stays in view beside the application. */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
         {/* The queue */}
-        <aside aria-label={tab.label} className="flex min-h-0 flex-col gap-3 lg:-ml-1 lg:-mt-1 lg:overflow-y-auto lg:pb-2 lg:pl-1 lg:pr-1 lg:pt-1">
+        <aside
+          aria-label={tab.label}
+          className="gb-scroll-quiet flex flex-col gap-3 lg:sticky lg:top-3 lg:-ml-1 lg:-mt-1 lg:max-h-[calc(100svh-24px)] lg:overflow-y-auto lg:overscroll-contain lg:pb-2 lg:pl-1 lg:pr-1 lg:pt-1"
+        >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={searchId} className="text-[14px] text-ink">
               Search
@@ -413,7 +375,7 @@ export function SellerApplicationsPage() {
         </aside>
 
         {/* The application */}
-        <div ref={detailRef} className="min-h-0 min-w-0 scroll-mt-3 lg:overflow-y-auto lg:pb-2">
+        <div ref={detailRef} className="min-w-0 scroll-mt-3">
           {openId ? (
             <SellerApplicationPanel
               applicationId={openId}
