@@ -2,7 +2,9 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-03 (designed emails merged into `feat/buyer-app-revamp`; Play internal release 6 up)_
+_Last updated: 2026-12-03 (email buttons open their screen; Explore reloads; Android build 7 for the closed test)_
+
+- **2026-12-03, for build 7:** email buttons now open the right screen (order, pay, case, second chance, report, My bids, Explore; seller: sale, case, payouts, payout account, listings needing changes, list a gadget, application) — `emails/links.ts` + app `navigation/appLinks.ts` (see DECISIONS › Emails). Explore no longer sticks on "0 auctions" after a failed load (Try again card, pull to refresh, reload on focus). Checked: backend type-check + lint + jest (814 + 22 new link tests), mobile type-check; simulator on the local backend: a link opened signed out waited and opened My bids after sign-in; auction, order and Explore links; the failure card (forced) and recovery. Not checked: links from a real email on a phone (needs the deploy + build 7). Local test buyer `link-test@example.com` was added to `gadget_bidding_dev` for the walk (the simulator is signed in as it).
 
 ## Launch status (2026-12-02, owner: "go live and fix all the bugs")
 

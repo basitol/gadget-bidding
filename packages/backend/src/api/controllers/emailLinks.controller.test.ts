@@ -38,6 +38,46 @@ describe('GET /open/<path>', () => {
     expect(r.body).toContain('href="gadgetbid://"');
     expect(r.body).not.toContain('javascript:');
   });
+
+  it.each([
+    `order/${ID}`,
+    `case/${ID}`,
+    `pay/${ID}`,
+    `second-chance/${ID}`,
+    `report/${ID}`,
+    'listings/changes',
+    'bids',
+    'explore',
+    'payouts',
+    'payout-account',
+    'listings',
+    'list-gadget',
+    'application',
+    'documents',
+    'notifications',
+  ])('hands %s to the app', async path => {
+    const r = await call(openInApp, { params: { 0: path } as never });
+    expect(r.body).toContain(`href="gadgetbid://${path}"`);
+  });
+
+  it.each([`order/${ID}/../../x`, 'order/', `wallet/${ID}`, 'listings/live', `order/${ID}?x=1`, 'bids/extra'])(
+    'refuses %s and just opens the app',
+    async path => {
+      const r = await call(openInApp, { params: { 0: path } as never });
+      expect(r.body).toContain('href="gadgetbid://"');
+    }
+  );
+});
+
+describe('email buttons', () => {
+  const { links } = jest.requireActual('../../services/notification/emails/links');
+  it('point at the screen when there is an id, and just open the app when there is not', () => {
+    expect(links.order(ID)).toMatch(new RegExp(`/open/order/${ID}$`));
+    expect(links.pay(ID)).toMatch(new RegExp(`/open/pay/${ID}$`));
+    expect(links.case(ID)).toMatch(new RegExp(`/open/case/${ID}$`));
+    expect(links.order(null)).toMatch(/\/open$/);
+    expect(links.app('nowhere')).toMatch(/\/open$/);
+  });
 });
 
 describe('/email/unsubscribe', () => {

@@ -264,7 +264,7 @@ export const dailyBidsEmail = (i: { bids: DailyBid[]; unsubscribeUrl: string | n
     body: [
       p("Here's where you stand. We group these into one email so we don't fill your inbox.", 16),
       statusList(rows),
-      button('Open My bids', links.app()),
+      button('Open My bids', links.app('bids')),
       small('Sent at 8:00 am when you have live bids. Turn it off in Notification settings.'),
     ],
     footer: { kind: 'bids', line: "You're getting this because you have live bids. You can change bid alerts in Notification settings.", unsubscribeUrl: i.unsubscribeUrl },
@@ -282,6 +282,7 @@ const missedPaymentLine = (unpaid: Unpaid) =>
   }.`;
 
 export interface WonInput extends Item {
+  orderId?: string | null;
   orderNumber: string;
   winningBid: number;
   deliveryFee: number;
@@ -308,13 +309,14 @@ export const wonEmail = (i: WonInput): RenderedEmail =>
         ['Pay by', when(i.payBy, i.now)],
       ]),
       note(`**Pay within 24 hours.** If you don't, ${missedPaymentLine(i.unpaid)}`, 'amber'),
-      button('Pay now', links.app()),
+      button('Pay now', links.pay(i.orderId)),
       small('Your money is held safely until you confirm the item arrived. Every item is checked at our Computer Village hub first.'),
     ],
     footer: { kind: 'alerts', what: 'bid and order' },
   });
 
 export interface PayReminderInput extends Item {
+  orderId?: string | null;
   orderNumber: string;
   winningBid: number;
   deliveryFee: number;
@@ -340,7 +342,7 @@ export const payReminderEmail = (i: PayReminderInput): RenderedEmail => {
         ['Delivery', i.deliveryFee ? naira(i.deliveryFee) : 'Chosen at checkout'],
         ['Total', naira(i.total), { strong: true }],
       ]),
-      button('Pay now', links.app()),
+      button('Pay now', links.pay(i.orderId)),
       note(
         `Pay from your wallet, by card, bank transfer or USSD. If you don't pay by **${whenInline(i.payBy, i.now)}**, ${missedPaymentLine(i.unpaid)}`,
         'amber'
@@ -351,6 +353,7 @@ export const payReminderEmail = (i: PayReminderInput): RenderedEmail => {
 };
 
 export interface SecondChanceInput extends Item {
+  orderId?: string | null;
   yourBid: number;
   offerEndsAt: Date;
   now?: Date;
@@ -367,7 +370,7 @@ export const secondChanceEmail = (i: SecondChanceInput): RenderedEmail => {
     body: [
       p("The winner didn't pay, so we're offering it to you at your highest bid.", 16),
       product({ title: i.title, imageUrl: i.imageUrl, line: `Your bid: ${naira(i.yourBid)}` }),
-      button('Accept and pay', links.app()),
+      button('Accept and pay', links.secondChance(i.orderId)),
       p(`Not interested anymore? Do nothing — the offer ends in ${left} and nothing is charged. If you accept, you have 24 hours to pay.`),
       small('Same protection as always: checked at our hub, money held in escrow until you confirm.'),
     ],
@@ -377,6 +380,7 @@ export const secondChanceEmail = (i: SecondChanceInput): RenderedEmail => {
 
 export interface ReceiptInput {
   firstName?: string | null;
+  orderId?: string | null;
   orderNumber: string;
   itemTitle: string;
   itemAmount: number;
@@ -413,7 +417,7 @@ export const receiptEmail = (r: ReceiptInput, footer: FooterKind = { kind: 'acco
           ])
         : null,
       note('Your money is in escrow. The seller is paid only after you confirm the item arrived okay.', 'green'),
-      button('Track my order', links.app()),
+      button('Track my order', links.order(r.orderId)),
     ],
     footer,
   });
@@ -421,6 +425,7 @@ export const receiptEmail = (r: ReceiptInput, footer: FooterKind = { kind: 'acco
 /* ---------------- Delivery ---------------- */
 
 export interface OnTheWayInput extends Item {
+  orderId?: string | null;
   orderNumber: string;
   checksPassed: number;
   /** "Today · 2:00–4:00 pm". Riders' names stay with our team (staff names never reach buyers). */
@@ -446,13 +451,14 @@ export const onTheWayEmail = (i: OnTheWayInput): RenderedEmail =>
             i.address ? ['To', i.address] : null,
           ])
         : null,
-      button('Track delivery', links.app()),
+      button('Track delivery', links.order(i.orderId)),
       note("Check it in front of the rider if you can. You'll have 48 hours after delivery to report a problem.", 'grey'),
     ],
     footer: { kind: 'alerts', what: 'delivery update' },
   });
 
 export interface DeliveredInput extends Item {
+  orderId?: string | null;
   orderNumber: string;
   deliveredAt: Date;
   now?: Date;
@@ -469,7 +475,7 @@ export const deliveredConfirmEmail = (i: DeliveredInput): RenderedEmail =>
       p(
         `Your ${i.title} was delivered ${/^(today|yesterday)/.test(whenInline(i.deliveredAt, i.now)) ? '' : 'on '}${whenInline(i.deliveredAt, i.now)}. Please confirm it matches the listing.`
       ),
-      buttons({ label: 'Yes, all good', href: links.app() }, { label: 'Report a problem', href: links.app(), danger: true }),
+      buttons({ label: 'Yes, all good', href: links.order(i.orderId) }, { label: 'Report a problem', href: links.report(i.orderId), danger: true }),
       p("If we don't hear from you in **48 hours**, we'll confirm it for you and pay the seller."),
       small('Confirming also lets you rate the seller.'),
     ],
@@ -487,6 +493,7 @@ const refundWhere = (r: RefundTo) => (r.card ? r.card : 'Your Gadgets Bidding wa
 const refundWhen = (r: RefundTo) => (r.card ? '3–5 working days' : 'Straight away');
 
 export interface CaseRefundInput extends Item {
+  disputeId?: string | null;
   caseLabel: string;
   orderNumber: string;
   reportedAt: Date;
@@ -515,7 +522,7 @@ export const caseRefundEmail = (i: CaseRefundInput): RenderedEmail =>
         ['When', `Once the item is back at our hub${i.refund.card ? `, then ${refundWhen(i.refund)}` : ''}`],
       ]),
       i.finding ? note(`**What we found:** ${i.finding}`, 'grey') : null,
-      button('View case', links.app()),
+      button('View case', links.case(i.disputeId)),
       note(`**Send it back within ${plural(i.returnDays, 'day')}.** Drop it at our hub or book a rider from the case in the app. We refund you as soon as it arrives.`, 'amber'),
     ],
     footer: { kind: 'alerts', what: 'case update' },
@@ -637,7 +644,7 @@ export const backEmail = (i: { firstName: string; reason: 'served' | 'mistake' |
     heading: "You're back",
     body: [
       p(`Hi ${i.firstName}, ${lead.charAt(0).toLowerCase()}${lead.slice(1)}`),
-      button('Explore auctions', links.app()),
+      button('Explore auctions', links.app('explore')),
       note(
         `Just so you know: a bid is a promise to buy. A missed payment keeps your ${naira(BID_COMMITMENT)} commitment and costs a ${naira(MISSED_PAYMENT_FEE)} fee, and ${MISSED.limit} in ${MISSED.lookbackDays} days pause bidding for ${MISSED.pauseDays} days.`,
         'grey'

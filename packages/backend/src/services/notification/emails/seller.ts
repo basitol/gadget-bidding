@@ -46,6 +46,7 @@ export const feeRulesLine = (): string => {
 /* ---------------- Sales ---------------- */
 
 export interface SoldInput {
+  orderId?: string | null;
   title: string;
   imageUrl?: string | null;
   orderNumber: string;
@@ -82,7 +83,7 @@ export const soldEmail = (i: SoldInput): RenderedEmail => {
         `**Drop it at our hub by ${by}.** ${SELLER_POLICY.hubAddress} · ${i.hubHours}. Show code ${i.orderNumber}.`,
         'amber'
       ),
-      button('Get drop-off code', links.app()),
+      button('Get drop-off code', links.order(i.orderId)),
       small('Sign out of iCloud or Google, reset the device, and pack everything you listed.'),
     ],
     footer: { kind: 'alerts', what: 'sales' },
@@ -126,7 +127,7 @@ export const payoutSentEmail = (i: PayoutSentInput): RenderedEmail =>
         ['Reference', i.reference],
         ['Date', lagosDateTime(i.paidAt)],
       ]),
-      button('See payouts', links.app()),
+      button('See payouts', links.app('payouts')),
       small(
         i.charges > 0
           ? 'Platform fees are already taken off each order. Charges (hub storage, riders or a refund after payout) come off the total.'
@@ -159,7 +160,7 @@ export const payoutBouncedEmail = (i: PayoutBouncedInput): RenderedEmail =>
         ['Reference', i.reference],
         ['Money is', 'Safe with us'],
       ]),
-      button('Check payout account', links.app()),
+      button('Check payout account', links.app('payout-account')),
       small(
         `We try again in the next 6:00 pm run. If the account details are wrong, change them in the app — a new payout account pauses payouts for ${plural(SELLER_POLICY.payoutHoldDaysAfterAccountChange, 'day')} first, to keep your money safe.`
       ),
@@ -196,7 +197,7 @@ export const sellerApprovedEmail = (i: ApprovedInput): RenderedEmail =>
         "Add staff who'll drop off at the hub",
         'List your first gadget — we review listings within 24 hours',
       ]),
-      button('List a gadget', links.app()),
+      button('List a gadget', links.app('list-gadget')),
     ],
     footer: { kind: 'alerts' },
   });
@@ -224,7 +225,7 @@ export const sellerNeedsInfoEmail = (i: NeedsInfoInput): RenderedEmail => {
           )
         : null,
       i.teamNote ? p(i.teamNote) : null,
-      button(i.fixes.some(f => /document|certificate|ID|address/i.test(f.label)) ? 'Upload a new document' : 'Fix it in the app', links.app()),
+      button(i.fixes.some(f => /document|certificate|ID|address/i.test(f.label)) ? 'Upload a new document' : 'Fix it in the app', links.app('application')),
       small('Everything else you sent is approved. We look again within 24 hours of your fix.'),
     ],
     footer: { kind: 'alerts' },
@@ -246,7 +247,7 @@ export const sellerRejectedEmail = (i: RejectedInput): RenderedEmail =>
     body: [
       p(i.reason, 16),
       note(`You can apply again from **${lagosDay(i.reapplyFrom)}**.`, 'grey'),
-      button('See your application', links.app()),
+      button('See your application', links.app('application')),
       small('Think we got it wrong? Reply to this email and a person will look again.'),
     ],
     footer: { kind: 'alerts' },
@@ -310,7 +311,7 @@ export const listingFixesEmail = (i: ListingFixesInput): RenderedEmail => {
     body: [
       product({ title: i.title, imageUrl: i.imageUrl, line: 'Not live yet' }),
       note(i.fixes.length ? i.fixes : ['Open the listing in the app to see what to change.'], 'amber'),
-      button('Fix and resubmit', links.app()),
+      button('Fix and resubmit', links.app('listings/changes')),
       small('We look at fixed listings again within 24 hours.'),
     ],
     footer: { kind: 'alerts' },
@@ -320,6 +321,7 @@ export const listingFixesEmail = (i: ListingFixesInput): RenderedEmail => {
 /* ---------------- Cases and the hub ---------------- */
 
 export interface CaseOpenedInput {
+  disputeId?: string | null;
   caseLabel: string;
   orderNumber: string;
   title: string;
@@ -344,13 +346,14 @@ export const caseOpenedSellerEmail = (i: CaseOpenedInput): RenderedEmail =>
         ['Payout on hold', naira(i.payoutOnHold)],
         ['Reply by', lagosDateTime(i.replyBy)],
       ]),
-      button('See the report and reply', links.app()),
+      button('See the report and reply', links.case(i.disputeId)),
       note('Add photos, screenshots or anything that shows the condition when you listed it. Our team aims to decide within 48 hours.', 'grey'),
     ],
     footer: { kind: 'alerts', what: 'case' },
   });
 
 export interface InspectionFailedInput {
+  orderId?: string | null;
   orderNumber: string;
   title: string;
   imageUrl?: string | null;
@@ -376,7 +379,7 @@ export const inspectionFailedEmail = (i: InspectionFailedInput): RenderedEmail =
         ['At the hub', `Free for ${plural(SELLER_POLICY.freeCollectionDays, 'day')}`],
         ['After that', `${naira(SELLER_POLICY.storageFeePerDay)} a day`],
       ]),
-      button('Choose what happens', links.app()),
+      button('Choose what happens', links.order(i.orderId)),
       small(
         i.again
           ? `Collect it with your code, or have a rider bring it to your shop for ${naira(SELLER_POLICY.returnDeliveryFee)}.`
