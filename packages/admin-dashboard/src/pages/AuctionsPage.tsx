@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Gavel, Search, Zap } from 'lucide-react';
 import { SectionCard } from '@/components/attention';
@@ -15,7 +16,7 @@ import { liveAuctionsApi, type BidActivity, type BoardRow, type BoardStats, type
 import { mediaUrl } from '@/lib/media';
 import { connectAdminSocket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
-import { Avatar, EmptyRows, SegmentedTabs, StatCard, Thumb, errorText, num, td, th } from './people/shared';
+import { Avatar, EmptyRows, StatCard, Thumb, errorText, num, td, th } from './people/shared';
 import { NEEDS_DECISION, PhaseChip, endingSoon, timeLeft, useNow } from './live-auctions/parts';
 
 const TABS: { key: BoardTab; label: string; empty: string }[] = [
@@ -198,7 +199,7 @@ export function AuctionsPage() {
         )}
       </div>
 
-      <SegmentedTabs
+      <TabBar
         label="Auctions by status"
         active={tab}
         items={TABS.map(t => ({

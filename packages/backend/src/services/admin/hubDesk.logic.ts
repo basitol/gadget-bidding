@@ -280,3 +280,37 @@ export const stockStage = (o: StockOrder): StockStage | null => {
 
 /** "Today", "1 day", "9 days" */
 export const atHubLabel = (days: number) => (days <= 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`);
+
+/* ---------------- Inspection queue tabs ---------------- */
+
+/** The Inspection queue's tabs (admin › Inspection hub › Inspection queue). */
+export const HUB_QUEUES = ['coming_in', 'at_hub', 'out', 'delivered'] as const;
+export type HubQueue = (typeof HUB_QUEUES)[number];
+
+export const isHubQueue = (v: unknown): v is HubQueue => typeof v === 'string' && (HUB_QUEUES as readonly string[]).includes(v);
+
+/**
+ * Which orders sit in a tab (a Prisma `where` for orders):
+ * - coming in: paid, and sent to us or the seller chose drop-off / booked a rider;
+ * - at the hub: checked in, paid or refunded (a failed check waits here to go back to the seller);
+ * - out: paid and on its way to the buyer or ready to collect;
+ * - delivered: paid and handed over.
+ */
+export const hubQueueWhere = (queue: HubQueue) => {
+  switch (queue) {
+    case 'coming_in':
+      return {
+        paymentStatus: 'paid',
+        OR: [{ fulfillmentStatus: 'sent_to_backoffice' }, { fulfillmentStatus: 'processing', hubMethod: { not: null } }],
+      };
+    case 'at_hub':
+      return { fulfillmentStatus: 'received_by_backoffice', paymentStatus: { in: ['paid', 'refunded'] } };
+    case 'out':
+      return { paymentStatus: 'paid', fulfillmentStatus: 'shipped' };
+    case 'delivered':
+      return { paymentStatus: 'paid', fulfillmentStatus: 'delivered' };
+  }
+};
+
+/** Work tabs show the longest-waiting order first; Delivered is history, newest first. */
+export const hubQueueOrder = (queue: HubQueue) => ({ createdAt: queue === 'delivered' ? ('desc' as const) : ('asc' as const) });

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { List, Search } from 'lucide-react';
 import { toast } from 'sonner';
@@ -12,7 +13,7 @@ import { Input } from '@/components/ui/input';
 import { money } from '@/lib/format';
 import { moneyApi, type LedgerEntry, type LedgerFilter, type LedgerKind, type LedgerPage as LedgerData } from '@/lib/moneyApi';
 import { cn } from '@/lib/utils';
-import { PagedRowsState, SegmentedTabs, StatCard, plural } from '@/pages/people/shared';
+import { PagedRowsState, StatCard, plural } from '@/pages/people/shared';
 import { IconTile, MoneyChip, minus, num, shortWhen, td, th, type ChipTone } from './shared';
 
 /**
@@ -98,7 +99,7 @@ export function LedgerPage() {
         </div>
       )}
 
-      <SegmentedTabs
+      <TabBar
         label="Ledger entries"
         active={filter}
         items={FILTERS.map(f => ({

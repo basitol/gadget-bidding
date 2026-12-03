@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { toast } from 'sonner';
@@ -13,7 +14,7 @@ import { refreshQueues } from '@/hooks/useQueues';
 import { hubApi, type StockFilter, type StockRow } from '@/lib/hubApi';
 import { cn } from '@/lib/utils';
 import { EmptyRows, LinkButton, RowsError, StatCard, rowPrimary, rowSecondary, td, th } from '@/pages/people/shared';
-import { Card, HubNav, ItemThumb, LocalTabs, ToneChip, errText, useLoad } from './shared';
+import { Card, ItemThumb, ToneChip, errText, useLoad } from './shared';
 
 /**
  * /backoffice/stock — what's on our shelves (design: Hub & riders › Hub stock): items at the hub,
@@ -80,7 +81,6 @@ export function HubStockPage() {
   return (
     <div className="pb-16">
       <Seo title="Hub stock" path="/backoffice/stock" noindex />
-      <HubNav />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {!s ? (
@@ -106,7 +106,7 @@ export function HubStockPage() {
       </div>
 
       <div className="mb-5">
-        <LocalTabs
+        <TabBar
           label="Stage"
           items={FILTERS.map(f => ({ ...f, count: stock.data ? stock.data.counts[f.key] : undefined }))}
           active={filter}

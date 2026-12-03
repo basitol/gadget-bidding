@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, ChevronDown, ChevronRight, LogOut, Menu, Search, SearchX, Settings, Users } from 'lucide-react';
 import { getStoredUser, logOut } from '@/api';
@@ -310,11 +310,12 @@ function SubNav({ pathname, search }: { pathname: string; search: string }) {
   );
   if (items.length < 2) return null;
   return (
-    <nav aria-label="Pages in this area" className="mb-6 flex flex-wrap gap-2">
+    <nav aria-label="Pages in this area" className="flex flex-wrap gap-2">
       {items.map(i => (
         <NavLink
           key={i.to}
           to={i.to}
+          end={i.end}
           className={({ isActive }) =>
             cn(
               'h-9 rounded-full px-4 text-[14px] font-medium leading-9 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
@@ -353,6 +354,24 @@ export function AdminShell({ children }: { children: ReactNode }) {
         ...(status ? [status] : []),
       ];
   const ActiveIcon = active?.icon;
+  // The page scrolls inside the panel, under a header that stays put.
+  const pageScroll = useRef<HTMLDivElement>(null);
+  /** The scroll area's height, as --gb-page-h, for things sized to what's visible (a sticky side list). */
+  const [pageHeight, setPageHeight] = useState<number | null>(null);
+  useEffect(() => {
+    const el = pageScroll.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setPageHeight(el.clientHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  /** Scrolled down: a Line border under the header marks where the page goes under it. */
+  const [scrolled, setScrolled] = useState(false);
+  // A new page starts at its top (tabs that only change ?tab= keep their place).
+  useEffect(() => {
+    pageScroll.current?.scrollTo({ top: 0 });
+    setScrolled(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -366,61 +385,79 @@ export function AdminShell({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <div className="gb-canvas flex min-h-svh gap-3 p-3">
+    <div className="gb-canvas flex h-svh gap-3 overflow-hidden p-3">
       <Rail active={active} />
-      <aside className="sticky top-3 hidden h-[calc(100svh-24px)] w-[240px] shrink-0 overflow-y-auto px-1 py-1 lg:block">
+      <aside className="gb-scroll-quiet sticky top-3 hidden h-[calc(100svh-24px)] w-[240px] shrink-0 overflow-y-auto overscroll-contain px-1 py-1 lg:block">
         <SidebarBody active={active} />
       </aside>
 
-      <main className="gb-elev flex min-w-0 flex-1 flex-col rounded-[28px] border border-white/80 bg-white/80 backdrop-blur-xl">
-        <header className="flex h-[76px] shrink-0 items-center gap-3 px-6">
-          <button
-            type="button"
-            onClick={() => setMenuOpen(true)}
-            aria-label="Open menu"
-            className="grid size-10 place-items-center rounded-[12px] text-ink hover:bg-fill lg:hidden"
-          >
-            <Menu className="size-5" />
-          </button>
-          {ActiveIcon ? (
-            <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-blue-brand">
-              <ActiveIcon className="size-4 text-white" strokeWidth={2} />
-            </span>
-          ) : (
-            <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-slate">
-              <SearchX className="size-4 text-white" strokeWidth={2} />
-            </span>
+      <main className="gb-elev flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[28px] border border-white/80 bg-white/80 backdrop-blur-xl">
+        {/* The header, the offline note and the area's page pills stay put; only the page below scrolls. */}
+        <div
+          className={cn(
+            'shrink-0 border-b transition-colors duration-150',
+            scrolled ? 'border-line' : 'border-transparent'
           )}
-          <nav aria-label="Breadcrumb" className="min-w-0">
-            <ol className="flex items-center gap-1.5 text-[18px]">
-              {crumbs.map((c, i) => (
-                <li key={`${c}-${i}`} className="flex min-w-0 items-center gap-1.5">
-                  {i > 0 ? <ChevronRight aria-hidden className="size-4 text-faint" /> : null}
-                  <span
-                    className={cn('truncate', i === crumbs.length - 1 ? 'font-medium text-ink' : 'text-slate')}
-                    aria-current={i === crumbs.length - 1 ? 'page' : undefined}
-                  >
-                    {c}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </nav>
-          <div className="ml-auto flex items-center gap-2">
-            <HeaderButton label="Team" to="/settings/team">
-              <Users className="size-[18px]" strokeWidth={1.8} />
-            </HeaderButton>
-            <HeaderButton label="Settings" to="/settings">
-              <Settings className="size-[18px]" strokeWidth={1.8} />
-            </HeaderButton>
-            <HeaderButton label="Search (⌘K)" onClick={() => setSearchOpen(true)}>
-              <Search className="size-[18px]" strokeWidth={1.8} />
-            </HeaderButton>
+        >
+          <header className="flex h-[76px] items-center gap-3 px-6">
+            <button
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              aria-label="Open menu"
+              className="grid size-10 place-items-center rounded-[12px] text-ink hover:bg-fill lg:hidden"
+            >
+              <Menu className="size-5" />
+            </button>
+            {ActiveIcon ? (
+              <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-blue-brand">
+                <ActiveIcon className="size-4 text-white" strokeWidth={2} />
+              </span>
+            ) : (
+              <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-slate">
+                <SearchX className="size-4 text-white" strokeWidth={2} />
+              </span>
+            )}
+            <nav aria-label="Breadcrumb" className="min-w-0">
+              <ol className="flex items-center gap-1.5 text-[18px]">
+                {crumbs.map((c, i) => (
+                  <li key={`${c}-${i}`} className="flex min-w-0 items-center gap-1.5">
+                    {i > 0 ? <ChevronRight aria-hidden className="size-4 text-faint" /> : null}
+                    <span
+                      className={cn('truncate', i === crumbs.length - 1 ? 'font-medium text-ink' : 'text-slate')}
+                      aria-current={i === crumbs.length - 1 ? 'page' : undefined}
+                    >
+                      {c}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+            <div className="ml-auto flex items-center gap-2">
+              <HeaderButton label="Team" to="/settings/team">
+                <Users className="size-[18px]" strokeWidth={1.8} />
+              </HeaderButton>
+              <HeaderButton label="Settings" to="/settings">
+                <Settings className="size-[18px]" strokeWidth={1.8} />
+              </HeaderButton>
+              <HeaderButton label="Search (⌘K)" onClick={() => setSearchOpen(true)}>
+                <Search className="size-[18px]" strokeWidth={1.8} />
+              </HeaderButton>
+            </div>
+          </header>
+          <div className="px-6 pb-3 empty:hidden">
+            <OfflineBanner onBack={reload} />
+            {notFound ? null : <SubNav pathname={location.pathname} search={location.search} />}
           </div>
-        </header>
-        <div className="flex-1 px-6 pb-8">
-          <OfflineBanner onBack={reload} />
-          {notFound ? null : <SubNav pathname={location.pathname} search={location.search} />}
+        </div>
+        <div
+          ref={pageScroll}
+          onScroll={e => {
+            const down = e.currentTarget.scrollTop > 0;
+            if (down !== scrolled) setScrolled(down);
+          }}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-8 pl-6 pr-3.5 pt-3 [scrollbar-gutter:stable]"
+          style={pageHeight ? ({ '--gb-page-h': `${pageHeight}px` } as React.CSSProperties) : undefined}
+        >
           <PageStatusProvider value={setPageStatus}>
             <PageCrumbProvider value={setPageCrumb}>
               <Fragment key={reloadKey}>{children}</Fragment>

@@ -84,6 +84,8 @@ export type SubNavItem = {
   also?: string[];
   area?: AdminArea | AdminArea[];
   need?: 'view' | 'manage';
+  /** Lit only on this exact address (the hub's /backoffice, which every hub page starts with). */
+  end?: boolean;
 };
 
 /** Sibling pages reached with pills under the header (design guide: Money and Team areas). */
@@ -97,6 +99,15 @@ export const SUB_NAV: { match: string[]; items: SubNavItem[] }[] = [
       { label: 'Escrow ledger', to: '/escrow-ledger', area: 'payouts' },
       { label: 'Reconciliation', to: '/reconciliation', area: 'payouts' },
       { label: 'Payment settings', to: '/payment-settings', area: 'payouts' },
+    ],
+  },
+  {
+    match: ['/backoffice'],
+    items: [
+      { label: 'Check in / out', to: '/backoffice', area: 'inspections', end: true },
+      { label: 'Hub stock', to: '/backoffice/stock', area: 'inspections' },
+      { label: 'Riders & deliveries', to: '/backoffice/riders', area: 'inspections' },
+      { label: 'Inspection queue', to: '/backoffice/queue', area: 'inspections' },
     ],
   },
   {

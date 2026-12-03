@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { useParams } from 'react-router-dom';
 import { Flag, Gavel, NotebookPen, Package } from 'lucide-react';
 import { toast } from 'sonner';
@@ -26,7 +27,6 @@ import {
   StatusChip,
   Thumb,
   TintChip,
-  UnderlineTabs,
   dayLabel,
   dayMonth,
   endsLabel,
@@ -193,7 +193,7 @@ function BuyerView({ id }: { id: string }) {
         }
       />
 
-      <UnderlineTabs
+      <TabBar
         label={`${b.name}’s activity`}
         idBase={ids}
         active={tab}

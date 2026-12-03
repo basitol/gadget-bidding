@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Activity, KeyRound, ListChecks, MonitorSmartphone, Users } from 'lucide-react';
 import { toast } from 'sonner';
@@ -26,7 +27,6 @@ import {
   PagedRowsState,
   PersonHeader,
   RowsError,
-  UnderlineTabs,
   errorText,
   monthYear,
   num,
@@ -194,7 +194,7 @@ export function MemberPage() {
         }
       />
 
-      <UnderlineTabs
+      <TabBar
         label={`${member.name}`}
         idBase={ids}
         active={tab}

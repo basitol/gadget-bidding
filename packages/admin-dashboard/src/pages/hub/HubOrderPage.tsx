@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, ClipboardList, Clock, Hash, Receipt, Truck } from 'lucide-react';
 import { toast } from 'sonner';
@@ -16,7 +17,7 @@ import { formatAddress, friendlyTime, money } from '@/lib/format';
 import { hubApi, type HubOrder } from '@/lib/hubApi';
 import { cn } from '@/lib/utils';
 import { DetailSkeleton, LinkButton, primary, td, th } from '@/pages/people/shared';
-import { Card, InfoCard, ItemThumb, LocalTabs, ToneChip, dayOnly, errText, shortWhen, useLoad } from './shared';
+import { Card, InfoCard, ItemThumb, ToneChip, dayOnly, errText, shortWhen, useLoad } from './shared';
 
 /**
  * /backoffice/orders/:id — one order at the hub (design: Inspection hub › GV-20972): who's who,
@@ -142,7 +143,7 @@ export function HubOrderPage() {
         />
       </div>
 
-      <LocalTabs
+      <TabBar
         label="Order"
         items={[
           { key: 'overview' as Tab, label: 'Overview' },

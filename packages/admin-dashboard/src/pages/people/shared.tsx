@@ -7,7 +7,6 @@ import { Badge, type Tone } from '@/components/shared';
 import { TablePager, type PagedRows } from '@/components/TablePager';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
 import { Bone, RowsSkeleton, SkeletonCard, TableSkeleton, usePageStatus } from '@/components/states';
-import { PillIndicator, UnderlineIndicator, useTabIndicator } from '@/components/tabs';
 import { thumbUrl } from '@/lib/media';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -244,130 +243,6 @@ export function StatCard({
     >
       {body}
     </button>
-  );
-}
-
-/* ---------------- Tabs ---------------- */
-
-export type TabItem<K extends string> = { key: K; label: string; count?: number | null; to?: string };
-
-/** Underlined tabs (design guide › Tabs): Blue 500 underline and Ink text on the active one, a count when it helps. */
-export function UnderlineTabs<K extends string>({
-  label,
-  items,
-  active,
-  onSelect,
-  idBase,
-}: {
-  label: string;
-  items: TabItem<K>[];
-  active: K;
-  onSelect?: (key: K) => void;
-  /** Set when the tabs control panels on this page (ids for aria-controls). */
-  idBase?: string;
-}) {
-  const bar = useRef<HTMLDivElement>(null);
-  useTabIndicator(bar, active, `underline:${label}`);
-  return (
-    <div ref={bar} role="tablist" aria-label={label} className="relative flex flex-wrap gap-x-8 gap-y-2 border-b border-line">
-      <UnderlineIndicator />
-      {items.map(t => {
-        const on = t.key === active;
-        // The blue line is drawn by UnderlineIndicator so it can slide; each tab keeps a clear border for spacing.
-        const cls = cn(
-          '-mb-px flex h-11 items-center gap-2 border-b-2 border-transparent text-[15px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-          on ? 'text-ink' : 'text-hint hover:text-ink'
-        );
-        const inner = (
-          <>
-            {t.label}
-            {t.count != null ? (
-              <span
-                className={cn(
-                  'rounded-[8px] px-1.5 text-[13px] leading-5 tabular-nums transition-colors duration-150',
-                  on ? 'bg-blue-tint text-blue-press' : 'bg-fill text-slate'
-                )}
-              >
-                {num(t.count)}
-              </span>
-            ) : null}
-          </>
-        );
-        return t.to ? (
-          <Link key={t.key} to={t.to} role="tab" aria-selected={on} className={cls}>
-            {inner}
-          </Link>
-        ) : (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            id={idBase ? `${idBase}-tab-${t.key}` : undefined}
-            aria-controls={idBase && on ? `${idBase}-panel-${t.key}` : undefined}
-            aria-selected={on}
-            onClick={() => onSelect?.(t.key)}
-            className={cls}
-          >
-            {inner}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/**
- * Segmented tabs (Users list): a quiet Fill tray with one white pill for the open tab. Its count sits in a
- * solid blue badge; the others are grey. Each tab is a link to its own address.
- */
-export function SegmentedTabs<K extends string>({
-  label,
-  items,
-  active,
-}: {
-  label: string;
-  items: (TabItem<K> & { to: string })[];
-  active: K;
-}) {
-  const bar = useRef<HTMLDivElement>(null);
-  useTabIndicator(bar, active, `segmented:${label}`);
-  return (
-    <div
-      ref={bar}
-      role="tablist"
-      aria-label={label}
-      className="relative inline-flex max-w-full flex-wrap gap-1 self-start rounded-[18px] border border-line bg-fill p-1"
-    >
-      {/* The white pill slides between tabs. */}
-      <PillIndicator />
-      {items.map(t => {
-        const on = t.key === active;
-        return (
-          <Link
-            key={t.key}
-            to={t.to}
-            role="tab"
-            aria-selected={on}
-            className={cn(
-              'relative flex h-10 items-center gap-2 rounded-[14px] px-4 text-[15px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-              on ? 'text-ink' : 'text-slate hover:text-ink'
-            )}
-          >
-            {t.label}
-            {t.count != null ? (
-              <span
-                className={cn(
-                  'grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[13px] leading-none tabular-nums transition-colors duration-150',
-                  on ? 'bg-blue-brand text-white' : 'bg-line text-slate'
-                )}
-              >
-                {num(t.count)}
-              </span>
-            ) : null}
-          </Link>
-        );
-      })}
-    </div>
   );
 }
 

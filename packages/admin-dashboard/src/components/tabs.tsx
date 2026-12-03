@@ -1,11 +1,15 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { Link } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 
 /*
- * The moving part of a tab bar: a white pill (segmented tabs) or a blue underline that slides to the
- * selected tab (design guide › Motion: tabs, 250ms, ease-out to enter). Tab bars that change the address
+ * The one tab bar in the admin (design guide › Chips, toggles & tabs): underlined, Blue 500 line and Ink
+ * text on the open tab, Muted on the rest, a count when it helps. The line slides to the selected tab
+ * (design guide › Motion: tabs, 250ms, ease-out to enter). Tab bars that change the address
  * (Users › Buyers / Sellers / Suspended) are built again on every switch, so the last position is kept
- * by name and the indicator glides on from there. With reduce motion on it simply moves.
+ * by name and the line glides on from there. With reduce motion on it simply moves.
+ *
+ * Pages in the same area (Money, Team, Hub) are a different thing: the pill sub-nav in the shell.
  */
 
 /** Where the indicator itself sits inside the bar. */
@@ -107,18 +111,92 @@ export function useTabIndicator(bar: RefObject<HTMLElement | null>, active: stri
   }, [bar, active, remember]);
 }
 
-/** The white pill behind the selected segmented tab. */
-export function PillIndicator({ className }: { className?: string }) {
-  return (
-    <span
-      aria-hidden
-      data-tab-indicator="pill"
-      className={cn('pointer-events-none absolute left-0 top-0', className ?? 'gb-elev rounded-[14px] bg-white')}
-    />
-  );
+/** The 2px Blue 500 line under the selected tab. */
+function UnderlineIndicator() {
+  return <span aria-hidden data-tab-indicator="line" className="pointer-events-none absolute left-0 top-0 bg-blue-brand" />;
 }
 
-/** The 2px Blue 500 line under the selected underlined tab. */
-export function UnderlineIndicator() {
-  return <span aria-hidden data-tab-indicator="line" className="pointer-events-none absolute left-0 top-0 bg-blue-brand" />;
+export type TabItem<K extends string> = {
+  key: K;
+  label: string;
+  /** Shown in a small chip after the label; null while it loads. */
+  count?: number | null;
+  /** Set when the tab has its own address (it becomes a link). */
+  to?: string;
+};
+
+/**
+ * The admin tab bar. Tabs with `to` are links (the tab lives in the address); the rest call `onSelect`.
+ * `right` sits at the end of the bar on the same line (a search box, say).
+ */
+export function TabBar<K extends string>({
+  label,
+  items,
+  active,
+  onSelect,
+  idBase,
+  right,
+  className,
+}: {
+  /** Read out for the tab list ("Listings by status"). */
+  label: string;
+  items: TabItem<K>[];
+  active: K;
+  onSelect?: (key: K) => void;
+  /** Set when the tabs control panels on this page (ids for aria-controls). */
+  idBase?: string;
+  right?: ReactNode;
+  className?: string;
+}) {
+  const bar = useRef<HTMLDivElement>(null);
+  useTabIndicator(bar, active, `tabs:${label}`);
+  return (
+    <div className={cn('flex flex-wrap items-end gap-x-6 gap-y-3 border-b border-line', className)}>
+      <div ref={bar} role="tablist" aria-label={label} className="relative -mb-px flex min-w-0 flex-wrap gap-x-8">
+        <UnderlineIndicator />
+        {items.map(t => {
+          const on = t.key === active;
+          // The blue line is drawn by UnderlineIndicator so it can slide; each tab keeps a clear border for spacing.
+          const cls = cn(
+            'flex h-11 items-center gap-2 border-b-2 border-transparent text-[16px] font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
+            on ? 'text-ink' : 'text-hint hover:text-ink'
+          );
+          const inner = (
+            <>
+              {t.label}
+              {t.count != null ? (
+                <span
+                  className={cn(
+                    'rounded-[8px] px-1.5 text-[13px] leading-5 tabular-nums transition-colors duration-150',
+                    on ? 'bg-blue-tint text-blue-press' : 'bg-fill text-slate'
+                  )}
+                >
+                  {Number(t.count).toLocaleString('en-NG')}
+                </span>
+              ) : null}
+            </>
+          );
+          return t.to ? (
+            <Link key={t.key} to={t.to} role="tab" aria-selected={on} className={cls}>
+              {inner}
+            </Link>
+          ) : (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              id={idBase ? `${idBase}-tab-${t.key}` : undefined}
+              aria-controls={idBase && on ? `${idBase}-panel-${t.key}` : undefined}
+              aria-selected={on}
+              onClick={() => onSelect?.(t.key)}
+              className={cls}
+            >
+              {inner}
+            </button>
+          );
+        })}
+      </div>
+      {right ? <div className="ml-auto pb-2">{right}</div> : null}
+    </div>
+  );
 }

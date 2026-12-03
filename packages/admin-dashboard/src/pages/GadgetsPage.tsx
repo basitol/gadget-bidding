@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Columns2, ListChecks, Search } from 'lucide-react';
 import { REVIEW_CHECKLIST } from '@gadget-bidding/shared';
@@ -18,7 +19,7 @@ import { ago } from '@/lib/format';
 import { listingReviewApi, type QueueRow, type QueueSummary, type QueueTab, type ReviewListing } from '@/lib/listingReviewApi';
 import { mediaUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
-import { SegmentedTabs, Thumb, errorText, num, primary } from './people/shared';
+import { Thumb, errorText, num, primary } from './people/shared';
 import {
   CHECK_TEXT,
   CompareTable,
@@ -234,34 +235,34 @@ export function GadgetsPage() {
       <ErrorAlert>{error}</ErrorAlert>
       <ListingAdditionsCard />
 
-      <div className="flex flex-wrap items-center gap-3">
-        <SegmentedTabs
-          label="Listings by status"
-          active={status}
-          items={[
-            ...TABS.map(t => ({
-              key: t.key as QueueTab,
-              label: t.label,
-              count: counts ? counts[t.key] : null,
-              to: `/gadgets?status=${t.key}${search ? `&search=${encodeURIComponent(search)}` : ''}`,
-            })),
-            ...(status === 'all' ? [{ key: 'all' as QueueTab, label: 'All results', to: `/gadgets?status=all&search=${encodeURIComponent(search)}` }] : []),
-          ]}
-        />
-        <div className="relative ml-auto w-full sm:w-72">
-          <Label htmlFor={searchId} className="sr-only">
-            Search listings
-          </Label>
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" aria-hidden />
-          <Input
-            id={searchId}
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder="Search item, seller or IMEI"
-            className="h-10 rounded-[12px] border-line bg-white pl-9 text-[14px] placeholder:text-faint"
-          />
-        </div>
-      </div>
+      <TabBar
+        label="Listings by status"
+        active={status}
+        items={[
+          ...TABS.map(t => ({
+            key: t.key as QueueTab,
+            label: t.label,
+            count: counts ? counts[t.key] : null,
+            to: `/gadgets?status=${t.key}${search ? `&search=${encodeURIComponent(search)}` : ''}`,
+          })),
+          ...(status === 'all' ? [{ key: 'all' as QueueTab, label: 'All results', to: `/gadgets?status=all&search=${encodeURIComponent(search)}` }] : []),
+        ]}
+        right={
+          <div className="relative w-full sm:w-72">
+            <Label htmlFor={searchId} className="sr-only">
+              Search listings
+            </Label>
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" aria-hidden />
+            <Input
+              id={searchId}
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="Search item, seller or IMEI"
+              className="h-10 rounded-[12px] border-line bg-white pl-9 text-[14px] placeholder:text-faint"
+            />
+          </div>
+        }
+      />
 
       <div className="grid items-start gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
         <div className="flex flex-col gap-3">

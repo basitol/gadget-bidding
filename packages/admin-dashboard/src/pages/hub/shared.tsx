@@ -1,42 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
 import { Chip } from '@/components/SellerApplicationPanel';
 import { TintChip } from '@/pages/people/shared';
-import { PillIndicator, useTabIndicator } from '@/components/tabs';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
 import { thumbUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 import type { HubTone } from '@/lib/hubApi';
-
-/** The hub's pages, as the pill sub-nav (design guide › Layout: pill sub-nav between sibling pages). */
-const HUB_PAGES = [
-  { to: '/backoffice', label: 'Check in / out' },
-  { to: '/backoffice/stock', label: 'Hub stock' },
-  { to: '/backoffice/riders', label: 'Riders & deliveries' },
-  { to: '/backoffice/queue', label: 'Inspection queue' },
-];
-
-export function HubNav() {
-  return (
-    <nav aria-label="Inspection hub pages" className="mb-6 flex flex-wrap gap-2">
-      {HUB_PAGES.map(p => (
-        <NavLink
-          key={p.to}
-          to={p.to}
-          end
-          className={({ isActive }) =>
-            cn(
-              'h-9 rounded-full px-4 text-[14px] font-medium leading-9 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-              isActive ? 'bg-ink text-white' : 'bg-white text-slate ring-1 ring-line hover:text-ink'
-            )
-          }
-        >
-          {p.label}
-        </NavLink>
-      ))}
-    </nav>
-  );
-}
 
 /** A status chip in the hub's tones (violet = refunds / seller). */
 export function ToneChip({ tone, children }: { tone: HubTone; children: ReactNode }) {
@@ -116,60 +84,6 @@ export function InfoCard({
       </span>
       <span className="mt-4 truncate text-[26px] font-medium leading-tight tracking-[-0.02em] text-ink tabular-nums">{value}</span>
       <span className="mt-1.5 truncate text-[13px] text-slate">{caption}</span>
-    </div>
-  );
-}
-
-/** Segmented tabs held in the page (a Fill tray, one white pill that slides). */
-export function LocalTabs<K extends string>({
-  label,
-  items,
-  active,
-  onSelect,
-}: {
-  label: string;
-  items: { key: K; label: string; count?: number }[];
-  active: K;
-  onSelect: (key: K) => void;
-}) {
-  const bar = useRef<HTMLDivElement>(null);
-  useTabIndicator(bar, active, `local:${label}`);
-  return (
-    <div
-      ref={bar}
-      role="tablist"
-      aria-label={label}
-      className="relative inline-flex max-w-full flex-wrap gap-1 self-start rounded-[18px] border border-line bg-fill p-1"
-    >
-      <PillIndicator />
-      {items.map(t => {
-        const on = t.key === active;
-        return (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={on}
-            onClick={() => onSelect(t.key)}
-            className={cn(
-              'relative flex h-10 items-center gap-2 rounded-[14px] px-4 text-[15px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-              on ? 'text-ink' : 'text-slate hover:text-ink'
-            )}
-          >
-            {t.label}
-            {t.count != null ? (
-              <span
-                className={cn(
-                  'grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[13px] leading-none tabular-nums',
-                  on ? 'bg-blue-brand text-white' : 'bg-line text-slate'
-                )}
-              >
-                {t.count}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
     </div>
   );
 }

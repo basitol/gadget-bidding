@@ -305,7 +305,7 @@ export function AuditPage() {
                       {l.resource_id?.slice(0, 8) || ''}
                     </TableCell>
                     <TableCell>
-                      <pre className="max-w-xs overflow-x-auto rounded-md border border-primary/10 bg-primary/5 p-2 text-xs">
+                      <pre className="w-[320px] whitespace-pre-wrap rounded-md border border-primary/10 bg-primary/5 p-2 text-xs [overflow-wrap:anywhere]">
                         {l.changes ? JSON.stringify(l.changes, null, 2) : '—'}
                       </pre>
                     </TableCell>

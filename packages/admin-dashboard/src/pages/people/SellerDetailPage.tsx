@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Link, useParams } from 'react-router-dom';
 import { Gavel, IdCard, NotebookPen, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
@@ -29,7 +30,6 @@ import {
   StatusChip,
   Thumb,
   TintChip,
-  UnderlineTabs,
   dayMonth,
   errorText,
   num,
@@ -213,7 +213,7 @@ function SellerView({ id }: { id: string }) {
         }
       />
 
-      <UnderlineTabs
+      <TabBar
         label={`${sl.name}’s store`}
         idBase={ids}
         active={tab}

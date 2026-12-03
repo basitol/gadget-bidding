@@ -16,7 +16,7 @@ import { hubApi, type CounterMatch, type CounterMode, type CounterPerson } from 
 import { TINTS } from '@/lib/nav';
 import { cn } from '@/lib/utils';
 import { primary } from '@/pages/people/shared';
-import { Card, HubNav, ItemThumb, ToneChip, dayOnly } from './shared';
+import { Card, ItemThumb, ToneChip, dayOnly } from './shared';
 
 /**
  * /backoffice — Check in / out at the hub counter (design: Hub & riders › Check in / out).
@@ -157,7 +157,6 @@ function CheckInOutPage() {
   return (
     <div className="pb-16">
       <Seo title="Check in / out" path="/backoffice" noindex />
-      <HubNav />
 
       <div className="mb-5 flex flex-wrap gap-2" role="radiogroup" aria-label="At the counter">
         {MODES.map(m => (

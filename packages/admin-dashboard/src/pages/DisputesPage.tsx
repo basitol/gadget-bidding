@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { TabBar } from '@/components/tabs';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { Briefcase, Scale } from 'lucide-react';
 import { toast } from 'sonner';
@@ -15,7 +16,7 @@ import { ago, money } from '@/lib/format';
 import { caseApi, type CaseRow, type CaseTab } from '@/lib/caseApi';
 import { cn } from '@/lib/utils';
 import { Card, ItemThumb, ToneChip, errText, useLoad } from '@/pages/hub/shared';
-import { LinkButton, PagedRowsState, SegmentedTabs, primary, rowSecondary, td, th } from '@/pages/people/shared';
+import { LinkButton, PagedRowsState, primary, rowSecondary, td, th } from '@/pages/people/shared';
 import { EvidenceTiles, evidenceTiles } from './DisputeCasePage';
 
 /**
@@ -65,7 +66,7 @@ function DisputesDesk() {
   return (
     <div className="flex flex-col gap-5 pb-16">
       <Seo title="Disputes" path="/disputes" noindex />
-      <SegmentedTabs
+      <TabBar
         label="Cases"
         active={tab}
         items={TABS.map(t => ({ ...t, count: counts ? counts[t.key] : null, to: t.key === 'open' ? '/disputes' : `/disputes?tab=${t.key}` }))}
@@ -114,11 +115,11 @@ function DisputesDesk() {
                     const on = r.id === current;
                     return (
                       <tr key={r.id} className={cn('border-b border-line last:border-0', on && 'bg-blue-tint/40')}>
-                        <td className={cn(td, 'pl-6')}>
+                        <td className={cn(td, 'whitespace-nowrap pl-6')}>
                           <div className="text-[15px] font-medium text-ink">{r.case_number}</div>
                           <div className="text-[13px] text-slate">{r.order_number ?? '—'}</div>
                         </td>
-                        <td className={td}>
+                        <td className={cn(td, 'max-w-[250px]')}>
                           <div className="flex min-w-0 items-center gap-3">
                             <ItemThumb src={r.item.image} alt="" size={40} />
                             <div className="min-w-0">
@@ -129,7 +130,7 @@ function DisputesDesk() {
                             </div>
                           </div>
                         </td>
-                        <td className={cn(td, 'max-w-[260px]')}>
+                        <td className={cn(td, 'max-w-[240px]')}>
                           <div className="text-[14px] text-ink">{r.reason}</div>
                           <div className="truncate text-[13px] text-slate" title={r.description}>
                             {r.description}

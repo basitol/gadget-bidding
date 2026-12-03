@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, Check, Circle, Hash, TrendingUp } from 'lucide-react';
 import {
@@ -21,7 +21,7 @@ import { AttentionTable, QueueChip, SectionCard } from '@/components/attention';
 import { SalesChart } from '@/components/SalesChart';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Bone, PageLoadError, SkeletonCard, StatCardSkeleton, usePageStatus } from '@/components/states';
-import { UnderlineIndicator, useTabIndicator } from '@/components/tabs';
+import { TabBar } from '@/components/tabs';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -494,8 +494,6 @@ export function OverviewPage() {
   /** Kept so the error card can show the reference (status code). */
   const [failure, setFailure] = useState<unknown>(null);
   const [tab, setTab] = useState<Tab>('overview');
-  const tabBar = useRef<HTMLDivElement>(null);
-  useTabIndicator(tabBar, tab);
   const now = useTick();
 
   const load = useCallback(() => {
@@ -623,30 +621,17 @@ export function OverviewPage() {
         )}
       </div>
 
-      <div ref={tabBar} role="tablist" aria-label="Overview sections" className="relative mt-2 flex gap-8 border-b border-line">
-        <UnderlineIndicator />
-        {(
-          [
-            ['overview', 'Overview'],
-            ['verification', 'Verification'],
-            ['payments', 'Payments'],
-          ] as [Tab, string][]
-        ).map(([key, text]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={tab === key}
-            onClick={() => setTab(key)}
-            className={cn(
-              '-mb-px border-b-2 border-transparent pb-3 text-[16px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-              tab === key ? 'text-ink' : 'text-hint hover:text-ink'
-            )}
-          >
-            {text}
-          </button>
-        ))}
-      </div>
+      <TabBar
+        label="Overview sections"
+        className="mt-2"
+        active={tab}
+        onSelect={setTab}
+        items={[
+          { key: 'overview', label: 'Overview' },
+          { key: 'verification', label: 'Verification' },
+          { key: 'payments', label: 'Payments' },
+        ]}
+      />
 
       {tab === 'overview' ? (
         data ? (

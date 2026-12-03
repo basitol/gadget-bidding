@@ -155,6 +155,60 @@
     @apply font-sans;
     font-feature-settings: 'tnum' 1;
   }
+  /*
+   * A table is the box for anything positioned inside it (the hidden "Action" header label, say). Without
+   * this, those labels sit outside the table's scroll box and drag the whole page sideways.
+   */
+  table {
+    position: relative;
+  }
+}
+
+/*
+ * Our scrollbar (one for the page and every scroll area): no track, a 6px Faint thumb with round ends
+ * (radius 8, the chip corner), Muted on hover, Blue 500 while dragged. Firefox gets the thin built-in one
+ * in the same colours. Add .gb-scroll-quiet where the thumb should only show on hover (the sidebar).
+ */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: #a9aebb;
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  min-height: 40px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: #7c8293;
+}
+::-webkit-scrollbar-thumb:active {
+  background-color: #4f7bff;
+}
+.gb-scroll-quiet::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+.gb-scroll-quiet:hover::-webkit-scrollbar-thumb,
+.gb-scroll-quiet:focus-within::-webkit-scrollbar-thumb {
+  background-color: #a9aebb;
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #a9aebb transparent;
+  }
+  .gb-scroll-quiet {
+    scrollbar-color: transparent transparent;
+  }
+  .gb-scroll-quiet:hover,
+  .gb-scroll-quiet:focus-within {
+    scrollbar-color: #a9aebb transparent;
+  }
 }
 
 /* Page background: canvas with four soft blobs (blue, violet, teal, amber). */
