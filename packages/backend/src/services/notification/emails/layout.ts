@@ -381,6 +381,14 @@ export interface RenderedEmail {
   unsubscribeUrl?: string;
 }
 
+/**
+ * The wordmark on its own white rounded tile (10px either side, 6px above and below, built into the
+ * PNG). Dark-mode mail apps (Gmail, Outlook) darken the card but never touch images, so a logo on a
+ * transparent background turned dark-on-dark; on the light card the tile is invisible. The header's
+ * left padding is 10px less so the letters still line up with the body text.
+ */
+const LOGO_IMG = `<img src="${links.assets}/email/logo-on-white@2x.png" width="150" height="40" alt="Gadgets Bidding" style="display:block;width:150px;height:40px;border:0;font-family:${FONT};font-size:17px;font-weight:500;color:${C.ink};">`;
+
 /** Keeps the body text out of the inbox preview after the preheader. */
 const PREHEADER_PAD = '&#8199;&#847; '.repeat(40);
 
@@ -410,9 +418,9 @@ export const renderEmail = (spec: EmailSpec): RenderedEmail => {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${C.canvas};">
 <tr><td align="center" style="padding:32px 12px;">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:${C.white};border:1px solid ${C.line};border-radius:18px;border-collapse:separate;">
-<tr><td style="padding:20px 32px;border-bottom:1px solid ${C.line};">
+<tr><td style="padding:14px 32px 14px 22px;border-bottom:1px solid ${C.line};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
-<td valign="middle"><img src="${links.assets}/email/logo@2x.png" width="130" height="28" alt="Gadgets Bidding" style="display:block;width:130px;height:28px;border:0;font-family:${FONT};font-size:17px;font-weight:500;color:${C.ink};"></td>
+<td valign="middle">${LOGO_IMG}</td>
 <td align="right" valign="middle" style="font-family:${FONT};font-size:13px;line-height:20px;color:${C.slate};text-align:right;">${escapeHtml(spec.label)}</td>
 </tr></table>
 </td></tr>
