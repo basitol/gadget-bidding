@@ -154,8 +154,6 @@
   html {
     @apply font-sans;
     font-feature-settings: 'tnum' 1;
-    /* Room for the scrollbar is kept on short pages too, so switching pages never nudges the layout sideways. */
-    scrollbar-gutter: stable;
   }
   /*
    * A table is the box for anything positioned inside it (the hidden "Action" header label, say). Without

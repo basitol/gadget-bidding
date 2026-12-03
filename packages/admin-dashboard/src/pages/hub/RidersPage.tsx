@@ -16,7 +16,7 @@ import { refreshQueues } from '@/hooks/useQueues';
 import { hubApi, type HubDeliveries, type RiderJobRow, type RiderRow } from '@/lib/hubApi';
 import { cn } from '@/lib/utils';
 import { Avatar, EmptyRows, RowsError, StatCard, primary, rowSecondary, td, th } from '@/pages/people/shared';
-import { Card, HubNav, ToneChip, errText, useLoad } from './shared';
+import { Card, ToneChip, errText, useLoad } from './shared';
 
 /**
  * /backoffice/riders — Riders & deliveries (design: Hub & riders › Riders & deliveries). Today's
@@ -61,7 +61,6 @@ export function RidersPage() {
   return (
     <div className="pb-16">
       <Seo title="Riders & deliveries" path="/backoffice/riders" noindex />
-      <HubNav />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {!s || !onTime ? (

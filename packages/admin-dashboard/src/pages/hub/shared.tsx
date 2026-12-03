@@ -1,41 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
 import { Chip } from '@/components/SellerApplicationPanel';
 import { TintChip } from '@/pages/people/shared';
 import { Icon3d, type Icon3dName } from '@/components/shell/Icon3d';
 import { thumbUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 import type { HubTone } from '@/lib/hubApi';
-
-/** The hub's pages, as the pill sub-nav (design guide › Layout: pill sub-nav between sibling pages). */
-const HUB_PAGES = [
-  { to: '/backoffice', label: 'Check in / out' },
-  { to: '/backoffice/stock', label: 'Hub stock' },
-  { to: '/backoffice/riders', label: 'Riders & deliveries' },
-  { to: '/backoffice/queue', label: 'Inspection queue' },
-];
-
-export function HubNav() {
-  return (
-    <nav aria-label="Inspection hub pages" className="mb-6 flex flex-wrap gap-2">
-      {HUB_PAGES.map(p => (
-        <NavLink
-          key={p.to}
-          to={p.to}
-          end
-          className={({ isActive }) =>
-            cn(
-              'h-9 rounded-full px-4 text-[14px] font-medium leading-9 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-brand',
-              isActive ? 'bg-ink text-white' : 'bg-white text-slate ring-1 ring-line hover:text-ink'
-            )
-          }
-        >
-          {p.label}
-        </NavLink>
-      ))}
-    </nav>
-  );
-}
 
 /** A status chip in the hub's tones (violet = refunds / seller). */
 export function ToneChip({ tone, children }: { tone: HubTone; children: ReactNode }) {

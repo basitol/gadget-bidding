@@ -7,7 +7,6 @@ import { SectionCard } from '@/components/attention';
 import { Badge, ErrorAlert } from '@/components/shared';
 import { Seo } from '@/components/Seo';
 import { usePageCrumb } from '@/components/states';
-import { HubNav } from '@/pages/hub/shared';
 import { PagedRowsState } from '@/pages/people/shared';
 import { usePagedRows } from '@/components/TablePager';
 import { TabBar } from '@/components/tabs';
@@ -217,7 +216,6 @@ export function BackofficePage() {
   return (
     <div className="pb-16">
       <Seo title="Inspection queue" path="/backoffice/queue" noindex />
-      <HubNav />
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="max-w-2xl text-[15px] leading-6 text-slate">
           Every item comes through our Computer Village hub. Receive it, check it against the listing, then send it to the

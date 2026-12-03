@@ -306,7 +306,7 @@ export function SellerApplicationsPage() {
         {/* The queue */}
         <aside
           aria-label={tab.label}
-          className="gb-scroll-quiet flex flex-col gap-3 lg:sticky lg:top-3 lg:-ml-1 lg:-mt-1 lg:max-h-[calc(100svh-24px)] lg:overflow-y-auto lg:overscroll-contain lg:pb-2 lg:pl-1 lg:pr-1 lg:pt-1"
+          className="gb-scroll-quiet flex flex-col gap-3 lg:sticky lg:top-3 lg:-ml-1 lg:-mt-1 lg:max-h-[calc(var(--gb-page-h,100svh)-24px)] lg:overflow-y-auto lg:overscroll-contain lg:pb-2 lg:pl-1 lg:pr-1 lg:pt-1"
         >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={searchId} className="text-[14px] text-ink">
