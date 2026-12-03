@@ -16,7 +16,13 @@ import config from '../../config';
 import logger from '../../utils/logger';
 import { comparePassword, hashPassword } from '../../utils/password';
 import { recordAuditEvent } from '../audit/audit.service';
-import { buildTeamInviteEmail, sendBuiltEmail } from '../notification/email.service';
+import {
+  buildTeamInviteEmail,
+  sendBuiltEmail,
+  sendTeamRoleChangedEmail,
+  sendTeamSuspendedEmail,
+  sendTeamTwoStepResetEmail,
+} from '../notification/email.service';
 import { issueTokensForUser, pauseDetailsFor, toPublicUser } from '../auth/auth.service';
 import { backupCodesLeft, clearBackupCodes, makeBackupCodes } from '../auth/backupCodes';
 import { forgetTrustedDevices } from '../auth/trustedDevices';
@@ -541,6 +547,16 @@ export const changeMemberRole = async (req: Request, id: string, roleId: unknown
   }
   await prisma.user.update({ where: { id }, data: { adminRoleId: role.id } });
   await audit(req, 'team_role_changed', 'user', id, { from: target.adminRole?.name ?? null, to: role.name });
+  if (target.email) {
+    const by = await actorFirstName(req);
+    sendTeamRoleChangedEmail(target.email, {
+      by,
+      from: target.adminRole?.name ?? null,
+      to: role.name,
+      ...accessChange(target.adminRole, role),
+      at: new Date(),
+    }).catch(err => logger.error('Role change email failed:', err));
+  }
   return memberDetail(id);
 };
 
@@ -561,6 +577,12 @@ export const suspendMember = async (req: Request, id: string, rawReason: unknown
   ]);
   // The sign-in page reads the reason from this entry (pauseDetailsFor).
   await audit(req, 'user_update', 'user', id, { is_active: false, reason, team: 'suspended' });
+  if (target.email) {
+    const by = await actorFirstName(req);
+    sendTeamSuspendedEmail(target.email, { by, at: new Date(), email: target.email, reason }).catch(err =>
+      logger.error('Team suspension email failed:', err)
+    );
+  }
   return memberDetail(id);
 };
 
@@ -624,6 +646,12 @@ export const resetTwoStep = async (req: Request, id: string) => {
     await tx.refreshToken.updateMany({ where: { userId: id, isRevoked: false }, data: { isRevoked: true } });
   });
   await audit(req, 'team_two_step_reset', 'user', id, {});
+  if (target.email) {
+    const by = await actorFirstName(req);
+    sendTeamTwoStepResetEmail(target.email, { by, at: new Date() }).catch(err =>
+      logger.error('Team 2-step reset email failed:', err)
+    );
+  }
   return memberDetail(id);
 };
 
@@ -655,8 +683,45 @@ const canList = (role: RoleRow) => {
   return ADMIN_AREAS.filter(a => accessFor({ is_super: role.isSuper, permissions }, a.key) === 'manage').map(a => a.description);
 };
 
-const inviteEmail = (role: RoleRow, inviter: string, link: string) =>
-  buildTeamInviteEmail({ inviter: firstName(inviter), role: role.name, can: role.isSuper ? ['Everything, including team, fees and roles'] : canList(role), link, hours: TEAM_INVITE_HOURS });
+const inviteEmail = (
+  role: RoleRow,
+  inviter: string,
+  link: string,
+  to?: { email: string; fullName?: string | null; expiresAt?: Date | null }
+) =>
+  buildTeamInviteEmail({
+    inviter: firstName(inviter),
+    name: to?.fullName ?? null,
+    role: role.name,
+    can: role.isSuper ? ['Everything, including team, fees and roles'] : canList(role),
+    link,
+    hours: TEAM_INVITE_HOURS,
+    email: to?.email ?? null,
+    expiresAt: to?.expiresAt ?? null,
+  });
+
+/** "Abdulbasit": the admin doing it, as the email names them. */
+const actorFirstName = async (req: Request) => {
+  const me = await prisma.user.findUnique({ where: { id: req.user!.user_id }, select: { fullName: true } });
+  return me?.fullName ? firstName(me.fullName) : 'A Super admin';
+};
+
+const LEVEL = { none: 0, view: 1, manage: 2 } as const;
+
+/** What a role change gives and takes away, in the invite email's words ("Check new listings before they go live"). */
+const accessChange = (from: RoleRow | null | undefined, to: RoleRow) => {
+  const level = (r: RoleRow | null | undefined, key: (typeof ADMIN_AREAS)[number]['key']) =>
+    r ? accessFor({ is_super: r.isSuper, permissions: cleanPermissions(r.permissions) }, key) : 'none';
+  const canNow: string[] = [];
+  const canNoLonger: string[] = [];
+  for (const a of ADMIN_AREAS) {
+    const before = level(from, a.key);
+    const after = level(to, a.key);
+    if (LEVEL[after] > LEVEL[before]) canNow.push(after === 'manage' ? a.description : `See ${a.label}`);
+    else if (LEVEL[after] < LEVEL[before]) canNoLonger.push(after === 'view' ? a.description : `Open ${a.label}`);
+  }
+  return { canNow, canNoLonger };
+};
 
 /** Invite › Email preview (the real email, with "#" for the link). */
 export const invitePreview = async (req: Request, roleId: unknown) => {
@@ -667,11 +732,17 @@ export const invitePreview = async (req: Request, roleId: unknown) => {
   return inviteEmail(role, me?.fullName ?? 'Our team', '#');
 };
 
-const sendInvite = async (req: Request, invite: { email: string }, role: RoleRow, token: string) => {
+const sendInvite = async (
+  req: Request,
+  invite: { email: string; fullName?: string | null },
+  role: RoleRow,
+  token: string,
+  expiresAt: Date
+) => {
   const me = await prisma.user.findUnique({ where: { id: req.user!.user_id }, select: { fullName: true } });
   const link = `${config.frontendUrl.replace(/\/+$/, '')}/invite/${token}`;
   if (config.nodeEnv === 'development') logger.info(`[DEV] Team invite link for ${invite.email}: ${link}`);
-  return sendBuiltEmail(invite.email, inviteEmail(role, me?.fullName ?? 'Our team', link));
+  return sendBuiltEmail(invite.email, inviteEmail(role, me?.fullName ?? 'Our team', link, { ...invite, expiresAt }));
 };
 
 const newToken = () => {
@@ -713,10 +784,10 @@ export const createInvite = async (req: Request, body: { full_name?: unknown; em
     if (open) await tx.adminInvite.update({ where: { id: open.id }, data: { revokedAt: new Date() } });
     return tx.adminInvite.create({
       data: { email, fullName, roleId: role.id, tokenHash, invitedBy: actor.id, expiresAt },
-      select: { id: true, email: true },
+      select: { id: true, email: true, fullName: true },
     });
   });
-  const sent = await sendInvite(req, invite, role, token);
+  const sent = await sendInvite(req, invite, role, token, expiresAt);
   await audit(req, 'team_invite_sent', 'admin_invite', invite.id, { email, role: role.name, email_sent: sent });
   return { id: invite.id, email, email_sent: sent, expires_at: expiresAt.toISOString() };
 };
@@ -729,7 +800,7 @@ export const resendInvite = async (req: Request, id: string) => {
   if (invite.role.isSuper && !actor.isSuper) throw new TeamError('Only a Super admin can invite a Super admin.');
   const { token, tokenHash, expiresAt } = newToken();
   await prisma.adminInvite.update({ where: { id }, data: { tokenHash, expiresAt, sentAt: new Date() } });
-  const sent = await sendInvite(req, invite, invite.role, token);
+  const sent = await sendInvite(req, invite, invite.role, token, expiresAt);
   await audit(req, 'team_invite_resent', 'admin_invite', id, { email: invite.email, email_sent: sent });
   return { id, email: invite.email, email_sent: sent, expires_at: expiresAt.toISOString() };
 };

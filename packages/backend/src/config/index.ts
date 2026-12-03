@@ -102,6 +102,8 @@ interface Config {
   email: {
     resendApiKey: string;
     from: string;
+    /** Where replies go ("reply to this email" in suspensions, refunds, KYB). Empty = no Reply-To. */
+    replyTo: string;
   };
 
   // Cloudinary
@@ -240,6 +242,7 @@ const config: Config = {
   email: {
     resendApiKey: process.env.RESEND_API_KEY || '',
     from: process.env.EMAIL_FROM || 'Gadgets Bidding <noreply@gadgetsbidding.com>',
+    replyTo: process.env.EMAIL_REPLY_TO || '',
   },
 
   // Cloudinary

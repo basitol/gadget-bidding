@@ -74,6 +74,7 @@ Where real values live: local `.env` files (gitignored), Render dashboard (backe
 | --- | --- |
 | `RESEND_API_KEY` | Sends email (codes, receipts, alerts). |
 | `EMAIL_FROM` | Sender; must be a Resend-verified domain in production. |
+| `EMAIL_REPLY_TO` | Optional. A monitored inbox for replies (appeals, refunds, seller applications say "reply to this email"). Unset = replies go to `EMAIL_FROM`. |
 | `TERMII_API_KEY`, `TERMII_SENDER_ID`, `TERMII_API_URL` | SMS. **The local key is live** — dev code paths avoid texting real numbers. |
 | `EXPO_ACCESS_TOKEN` | Optional bearer for the Expo push API. |
 | `PUSH_NOTIFICATIONS_DISABLED` | `true` skips phone push (in-app + socket still work). |

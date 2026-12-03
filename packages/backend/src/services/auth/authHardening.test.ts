@@ -46,6 +46,10 @@ jest.mock('../notification/email.service', () => ({
     return true;
   },
   sendEmail: async () => true,
+  sendRendered: async () => true,
+  sendTeamRoleChangedEmail: async () => true,
+  sendTeamSuspendedEmail: async () => true,
+  sendTeamTwoStepResetEmail: async () => true,
   buildTeamInviteEmail: () => ({}),
   sendBuiltEmail: async () => true,
 }));

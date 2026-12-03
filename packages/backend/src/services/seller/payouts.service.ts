@@ -7,6 +7,7 @@ import * as walletService from '../wallet/wallet.service';
 import { createNotification } from '../notification/notification.service';
 import { sellerCode } from '../buyer/sellerSummary.service';
 import { sendEmail } from '../notification/email.service';
+import { payoutStatementEmail } from '../notification/emails/seller';
 import { namesMatch } from './payoutAccount.service';
 import {
   LAGOS_UTC_OFFSET_HOURS,
@@ -807,73 +808,21 @@ const STATUS_WORD: Record<SellerPayoutDetail['status'], string> = {
 };
 
 /** A plain statement: design guide emails (680 wide, one heading, plain money tables, no glass). */
-const statementHtml = (d: SellerPayoutDetail, business: string | null) => {
-  const INK = '#1C1F2A';
-  const SLATE = '#5C6273';
-  const MUTED = '#7C8293';
-  const LINE = '#EDEFF4';
-  const row = (label: string, value: string, opts: { strong?: boolean; sub?: string } = {}) => `
-    <tr>
-      <td style="padding:12px 0;border-bottom:1px solid ${LINE};color:${opts.strong ? INK : SLATE};font-size:14px;">
-        ${label}${opts.sub ? `<div style="color:${MUTED};font-size:12px;margin-top:2px;">${opts.sub}</div>` : ''}
-      </td>
-      <td style="padding:12px 0;border-bottom:1px solid ${LINE};color:${INK};font-size:${opts.strong ? 16 : 14}px;font-weight:${opts.strong ? 600 : 500};text-align:right;white-space:nowrap;">${value}</td>
-    </tr>`;
-  const table = (rows: string) =>
-    `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin:0 0 20px;">${rows}</table>`;
-  const to = [d.to.bank_name, d.to.account_last4 ? `••••${d.to.account_last4}` : null].filter(Boolean).join(' · ');
-  const when = d.sent_at ? `Sent ${lagosDateTime(new Date(d.sent_at))}` : `Made ${lagosDateTime(new Date(d.scheduled_for))}`;
-
-  const facts = table(
-    [
-      row('Status', STATUS_WORD[d.status]),
-      to ? row('To', escapeHtml(to)) : '',
-      d.to.account_name ? row('Account name', escapeHtml(d.to.account_name)) : '',
-      row('Reference', escapeHtml(d.reference)),
-      d.bank_reference ? row('Bank reference', escapeHtml(d.bank_reference)) : '',
-    ].join('')
-  );
-  const orders = d.orders.length
-    ? `<div style="color:${MUTED};font-size:12px;letter-spacing:.04em;text-transform:uppercase;margin:8px 0 4px;">Orders in this payout</div>` +
-      table(
-        d.orders
-          .map(o =>
-            row(
-              escapeHtml(o.title),
-              naira(o.payout),
-              { sub: `${escapeHtml(o.order_number)} · Sold ${naira(o.sold_for)} · fee −${naira(o.platform_fee)}` }
-            )
-          )
-          .join('')
-      )
-    : '';
-  const charges = d.charges.length
-    ? `<div style="color:${MUTED};font-size:12px;letter-spacing:.04em;text-transform:uppercase;margin:8px 0 4px;">Charges</div>` +
-      table(d.charges.map(c => row(escapeHtml(c.reason), `−${naira(c.amount)}`, { sub: c.order_number ? escapeHtml(c.order_number) : undefined })).join(''))
-    : '';
-  const totals = table(
-    [
-      d.orders.length ? row('Sales', naira(d.totals.sales)) : '',
-      d.orders.length ? row('Platform fees', `−${naira(d.totals.platform_fees)}`) : '',
-      d.totals.charges > 0 ? row('Charges', `−${naira(d.totals.charges)}`) : '',
-      row(d.status === 'paid' ? 'Paid to you' : 'Amount', naira(d.totals.paid_to_you), { strong: true }),
-    ].join('')
-  );
-
-  return `
-  <div style="background:#F6F7FA;padding:32px 0;">
-    <div style="font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;max-width:680px;margin:0 auto;background:#FFFFFF;border-radius:18px;padding:32px;">
-      <div style="font-size:17px;font-weight:600;color:${INK};margin-bottom:24px;">Gadgets Bidding</div>
-      <h1 style="font-size:22px;font-weight:600;color:${INK};margin:0 0 8px;">Payout ${escapeHtml(d.reference)}: ${naira(d.amount)}</h1>
-      <p style="color:${SLATE};font-size:15px;line-height:1.6;margin:0 0 20px;">${when}${business ? ` · ${escapeHtml(business)}` : ''}</p>
-      ${facts}${orders}${charges}${totals}
-      <p style="color:${SLATE};font-size:14px;line-height:1.6;margin:0;">Not showing in your bank after 24 hours? Give your bank the reference above.</p>
-      <p style="color:${MUTED};font-size:12px;line-height:1.6;margin:28px 0 0;border-top:1px solid ${LINE};padding-top:16px;">
-        You're getting this because you asked for a statement of this payout in the Gadgets Bidding seller app. We'll never ask for your password or PIN by email.
-      </p>
-    </div>
-  </div>`;
-};
+/** The statement email for one payout (emails/seller.ts › payoutStatementEmail). */
+const statementEmail = (d: SellerPayoutDetail, business: string | null) =>
+  payoutStatementEmail({
+    reference: d.reference,
+    status: STATUS_WORD[d.status],
+    when: d.sent_at ? `Sent ${lagosDateTime(new Date(d.sent_at))}` : `Made ${lagosDateTime(new Date(d.scheduled_for))}`,
+    business,
+    to: [d.to.bank_name, d.to.account_last4 ? `····${d.to.account_last4}` : null].filter(Boolean).join(' ') || null,
+    accountName: d.to.account_name,
+    bankReference: d.bank_reference,
+    orders: d.orders.map(o => ({ title: o.title, orderNumber: o.order_number, soldFor: o.sold_for, fee: o.platform_fee, payout: o.payout })),
+    charges: d.charges.map(c => ({ reason: c.reason, orderNumber: c.order_number, amount: c.amount })),
+    totals: { sales: d.totals.sales, fees: d.totals.platform_fees, charges: d.totals.charges, paid: d.totals.paid_to_you },
+    paid: d.status === 'paid',
+  });
 
 /** Email the seller a plain statement of one payout, to their account email. */
 export const emailStatement = async (sellerId: string, id: string): Promise<{ sent_to: string }> => {
@@ -893,11 +842,8 @@ export const emailStatement = async (sellerId: string, id: string): Promise<{ se
   lastStatement.set(key, Date.now());
 
   const business = user?.sellerApplication?.businessName?.trim() || user?.businessName?.trim() || null;
-  const ok = await sendEmail({
-    to,
-    subject: `Payout ${detail.reference} statement: ${naira(detail.amount)}`,
-    html: statementHtml(detail, business),
-  });
+  const statement = statementEmail(detail, business);
+  const ok = await sendEmail({ to, subject: statement.subject, html: statement.html, text: statement.text });
   if (!ok) {
     lastStatement.delete(key);
     throw new PayoutError("We couldn't send the email just now. Try again in a few minutes.", 502, 'EMAIL_FAILED');
