@@ -88,6 +88,7 @@ export const sendOTPEmail = async (email: string, otp: string, purpose: CodePurp
 
 export interface OrderReceipt {
   firstName?: string | null;
+  orderId?: string | null;
   orderNumber: string;
   itemTitle: string;
   itemAmount: number;

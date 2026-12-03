@@ -2432,6 +2432,7 @@ export const emailReceipt = async (orderId: string, buyerId: string): Promise<{ 
   }
 
   const sent = await emailService.sendOrderReceiptEmail(email, {
+    orderId: order.id,
     orderNumber: order.orderNumber,
     itemTitle: order.auction?.gadget?.title ?? 'Your gadget',
     itemAmount: toNumber(order.totalAmount) - toNumber(order.deliveryFee),

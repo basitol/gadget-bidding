@@ -159,6 +159,7 @@ const won = async (c: AlertContext): Promise<RenderedEmail | undefined> => {
   if (c.data.secondChance) {
     return buyer.secondChanceEmail({
       ...item,
+      orderId: o.id,
       yourBid: num(c.data.amount) || price,
       offerEndsAt: o.offerExpiresAt ?? new Date((c.now ?? new Date()).getTime() + 12 * HOUR),
       now: c.now,
@@ -167,6 +168,7 @@ const won = async (c: AlertContext): Promise<RenderedEmail | undefined> => {
   const boughtNow = await boughtNowOf(o.auctionId);
   return buyer.wonEmail({
     ...item,
+    orderId: o.id,
     orderNumber: o.orderNumber,
     winningBid: price,
     deliveryFee: num(o.deliveryFee),
@@ -183,6 +185,7 @@ const payReminder = async (c: AlertContext): Promise<RenderedEmail | undefined> 
   const boughtNow = await boughtNowOf(o.auctionId);
   return buyer.payReminderEmail({
     ...itemOf(o),
+    orderId: o.id,
     orderNumber: o.orderNumber,
     winningBid: num(o.totalAmount) - num(o.deliveryFee),
     deliveryFee: num(o.deliveryFee),
@@ -211,6 +214,7 @@ const receipt = async (c: AlertContext): Promise<RenderedEmail | undefined> => {
   return buyer.receiptEmail(
     {
       firstName: user?.fullName?.split(' ')[0] || null,
+      orderId: o.id,
       orderNumber: o.orderNumber,
       itemTitle: itemOf(o).title,
       itemAmount: num(o.totalAmount) - num(o.deliveryFee),
@@ -246,6 +250,7 @@ const onTheWay = async (c: AlertContext): Promise<RenderedEmail | undefined> => 
     job?.windowStart && job.windowEnd ? `${when(job.windowStart, c.now).split(' · ')[0]} · ${timeRange(job.windowStart, job.windowEnd)}` : null;
   return buyer.onTheWayEmail({
     ...itemOf(o),
+    orderId: o.id,
     orderNumber: o.orderNumber,
     checksPassed: typeof insp.total === 'number' && insp.total > 0 ? insp.total : 7,
     arriving,
@@ -257,7 +262,7 @@ const delivered = async (c: AlertContext): Promise<RenderedEmail | undefined> =>
   if (c.data.action !== 'confirm_delivery') return undefined;
   const o = c.data.orderId ? await orderForEmail(c.data.orderId) : null;
   if (!o) return undefined;
-  return buyer.deliveredConfirmEmail({ ...itemOf(o), orderNumber: o.orderNumber, deliveredAt: c.now ?? new Date(), now: c.now });
+  return buyer.deliveredConfirmEmail({ ...itemOf(o), orderId: o.id, orderNumber: o.orderNumber, deliveredAt: c.now ?? new Date(), now: c.now });
 };
 
 const caseUpdate = async (c: AlertContext): Promise<RenderedEmail | undefined> => {
@@ -275,6 +280,7 @@ const caseUpdate = async (c: AlertContext): Promise<RenderedEmail | undefined> =
   if (c.data.kind === 'refund_decided') {
     return buyer.caseRefundEmail({
       ...itemOf(o),
+      disputeId: c.data.disputeId,
       caseLabel: label,
       orderNumber: o.orderNumber,
       reportedAt: d.createdAt ?? new Date(),
@@ -333,6 +339,7 @@ const sold = async (c: AlertContext): Promise<RenderedEmail | undefined> => {
   const fee = o.platformFee != null ? num(o.platformFee) : platformFeeFor(price);
   return seller.soldEmail({
     ...itemOf(o),
+    orderId: o.id,
     orderNumber: o.orderNumber,
     bidCount: o.auction?.totalBids ?? 0,
     boughtNow: await boughtNowOf(o.auctionId),
@@ -431,6 +438,7 @@ const caseOpened = async (c: AlertContext): Promise<RenderedEmail | undefined> =
   const { caseLabel, PROBLEM_LABEL } = await import('../../buyer/case.service');
   return seller.caseOpenedSellerEmail({
     ...itemOf(o),
+    disputeId: c.data.disputeId,
     caseLabel: caseLabel(d.caseNumber),
     orderNumber: o.orderNumber,
     price: num(o.totalAmount) - num(o.deliveryFee),
@@ -451,7 +459,7 @@ const hubFailed = async (c: AlertContext): Promise<RenderedEmail | undefined> =>
     .map(ch => (ch.key && FAILED_CHECK[ch.key]) || ch.label)
     .filter(Boolean) as string[];
   const found = [failed.join('; '), insp.note?.trim()].filter(Boolean).join('. ') || "It doesn't match the listing.";
-  return seller.inspectionFailedEmail({ ...itemOf(o), orderNumber: o.orderNumber, found, again: c.data.reminder === 'hub_failed_again' });
+  return seller.inspectionFailedEmail({ ...itemOf(o), orderId: o.id, orderNumber: o.orderNumber, found, again: c.data.reminder === 'hub_failed_again' });
 };
 
 const listingLive = async (c: AlertContext): Promise<RenderedEmail | undefined> => {
@@ -554,9 +562,13 @@ export const genericFor = (c: AlertContext): RenderedEmail => {
     title: c.title,
     message: c.message,
     label: labelFor(c),
-    button: c.data.auctionId && c.role !== 'seller'
-      ? { label: 'View auction', href: links.auction(c.data.auctionId) }
-      : { label: 'Open the app', href: links.app() },
+    button: c.data.disputeId
+      ? { label: 'View case', href: links.case(c.data.disputeId) }
+      : c.data.orderId
+        ? { label: c.role === 'seller' ? 'View sale' : 'View order', href: links.order(c.data.orderId) }
+        : c.data.auctionId && c.role !== 'seller'
+          ? { label: 'View auction', href: links.auction(c.data.auctionId) }
+          : { label: 'Open the app', href: links.app() },
     footer,
   });
 };

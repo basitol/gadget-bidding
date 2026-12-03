@@ -8,8 +8,10 @@ import {
   StyleSheet,
   ActivityIndicator,
   Image,
+  RefreshControl,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   G,
@@ -76,9 +78,21 @@ export const ExploreScreen: React.FC<{ navigation: any; route: any }> = ({ navig
     });
   }, []);
 
+  // A failed load used to leave "0 auctions" until the search or category changed. Now it says so, with
+  // Try again; pull to refresh works; and coming back to the tab reloads after a failure or a minute away.
+  const [failed, setFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const quietNext = useRef(false); // keep what's on screen while reloading (pull, tab focus)
+  const loadedAt = useRef(0);
+  const failedRef = useRef(false);
+
   // Debounced search
   useEffect(() => {
-    setLoading(true);
+    const quiet = quietNext.current;
+    quietNext.current = false;
+    let live = true; // a slower, older response must not overwrite a newer one
+    if (!quiet) setLoading(true);
     setAlertSaved(false);
     const t = setTimeout(async () => {
       try {
@@ -91,17 +105,49 @@ export const ExploreScreen: React.FC<{ navigation: any; route: any }> = ({ navig
           1,
           40
         );
+        if (!live) return;
         setResults(res.data ?? []);
         setTotal((res as any).pagination?.total ?? res.data?.length ?? 0);
+        failedRef.current = false;
+        setFailed(false);
+        loadedAt.current = Date.now();
       } catch {
-        setResults([]);
-        setTotal(0);
+        if (!live) return;
+        if (!quiet) {
+          setResults([]);
+          setTotal(0);
+        }
+        failedRef.current = true;
+        setFailed(true);
       } finally {
-        setLoading(false);
+        if (live) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    }, 300);
-    return () => clearTimeout(t);
-  }, [query, category, sort]);
+    }, quiet ? 0 : 300);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [query, category, sort, reloadKey]);
+
+  const reload = useCallback((quiet: boolean) => {
+    quietNext.current = quiet;
+    setReloadKey(k => k + 1);
+  }, []);
+
+  const pullToRefresh = useCallback(() => {
+    setRefreshing(true);
+    reload(true);
+  }, [reload]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!loadedAt.current && !failedRef.current) return; // first load is already running
+      if (failedRef.current || Date.now() - loadedAt.current > 60_000) reload(true);
+    }, [reload])
+  );
 
   const saveAlert = async () => {
     try {
@@ -158,7 +204,11 @@ export const ExploreScreen: React.FC<{ navigation: any; route: any }> = ({ navig
       ) : null}
 
       <Text style={styles.count}>
-        {loading ? 'Searching…' : `${total} auction${total === 1 ? '' : 's'}`}
+        {loading
+          ? 'Searching…'
+          : failed && !results.length
+            ? 'Couldn’t load auctions'
+            : `${total} auction${total === 1 ? '' : 's'}`}
         {sort !== 'ending_soon' ? ` · ${SORTS.find(s => s.key === sort)?.label}` : ''}
       </Text>
     </View>
@@ -177,6 +227,7 @@ export const ExploreScreen: React.FC<{ navigation: any; route: any }> = ({ navig
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} tintColor={G.blue} />}
         onScrollBeginDrag={() => remember(query)}
         renderItem={({ item }) => (
           <AuctionTile
@@ -195,6 +246,13 @@ export const ExploreScreen: React.FC<{ navigation: any; route: any }> = ({ navig
         ListEmptyComponent={
           loading ? (
             <ActivityIndicator color={G.blue} style={styles.loader} />
+          ) : failed ? (
+            <GlassCard style={styles.empty}>
+              <Ionicons name="cloud-offline-outline" size={36} color={G.muted} />
+              <Text style={styles.emptyTitle}>We couldn’t load auctions</Text>
+              <Text style={styles.emptyText}>Check your connection and try again.</Text>
+              <PrimaryButton label="Try again" onPress={() => reload(false)} style={styles.emptyButton} />
+            </GlassCard>
           ) : (
             <GlassCard style={styles.empty}>
               <Image source={require('../../../assets/icons/bell.png')} style={styles.emptyIcon} />
