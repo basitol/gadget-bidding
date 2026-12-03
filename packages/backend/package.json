@@ -24,7 +24,8 @@
     "env:audit": "pnpm build && node scripts/env-audit.js",
     "webhook:replay:paystack": "node scripts/paystack-webhook-replay.js",
     "seed:staging": "ts-node src/scripts/seed-staging.ts",
-    "bootstrap:admin": "ts-node --transpile-only src/scripts/bootstrap-admin.ts"
+    "bootstrap:admin": "ts-node --transpile-only src/scripts/bootstrap-admin.ts",
+    "email:preview": "ts-node --transpile-only src/scripts/email-previews.ts"
   },
   "dependencies": {
     "@gadget-bidding/shared": "workspace:*",

@@ -289,7 +289,7 @@ describe('2-step account signing in with Google', () => {
     });
     expectNoTokens();
     // The code went by email (mocked) and the challenge remembers this phone, so passing trusts it.
-    expect(mockSendOTPEmail).toHaveBeenCalledWith('ada@example.com', expect.stringMatching(/^\d{6}$/));
+    expect(mockSendOTPEmail).toHaveBeenCalledWith('ada@example.com', expect.stringMatching(/^\d{6}$/), 'signin');
     expect(mockDb.userVerification.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         userId: 'user-1',

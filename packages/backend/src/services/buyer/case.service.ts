@@ -47,7 +47,7 @@ const SELLER_VIDEO_MAX = 1;
 export const SELLER_FILE_MAX_MB = 10;
 const POSITION_LABEL: Record<string, string> = { matched: 'It matched my listing', partly: 'Partly right' };
 
-const PROBLEM_LABEL: Record<string, string> = {
+export const PROBLEM_LABEL: Record<string, string> = {
   item_not_as_described: 'Not as described',
   not_working: "It doesn't work properly",
   missing_parts: 'Missing parts',
@@ -650,7 +650,8 @@ const applyDecision = async (
         outcome === 'refund'
           ? `Send the item back to the hub within ${RETURN_WINDOW_DAYS} days and we'll refund you as soon as it arrives.`
           : 'Our hub re-tested the item and found it matched the listing. See what we found.',
-        { disputeId: d.id, orderId: d.orderId },
+        // kind picks the email: "Good news — you'll get a full refund" (emails/alerts.ts).
+        { disputeId: d.id, orderId: d.orderId, ...(outcome === 'refund' ? { kind: 'refund_decided' } : {}) },
         ['push', 'email']
       )
       .catch(() => {});
@@ -798,7 +799,7 @@ export const markReturnReceived = async (disputeId: string) => {
         destination === 'card'
           ? `We got the item back. ₦${amount.toLocaleString()} is going back to your card; banks usually take 3–5 working days.`
           : `We got the item back. ₦${amount.toLocaleString()} is in your wallet now.`,
-        { disputeId, orderId: order.id },
+        { disputeId, orderId: order.id, kind: 'refund_sent', amount, destination, reference },
         ['push', 'email']
       )
       .catch(() => {});

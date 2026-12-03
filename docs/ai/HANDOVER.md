@@ -2,7 +2,7 @@
 
 Living state of the work. **Read at the start of every session; update before you stop.** Keep it short — replace stale lines, don't append a diary. Long-term reasoning goes in [DECISIONS.md](DECISIONS.md); cross-session detail is also in Context Engine memory (`session_recall("<topic>")`).
 
-_Last updated: 2026-12-02 (launch)_
+_Last updated: 2026-12-03 (designed emails merged into `feat/buyer-app-revamp`; Play internal release 6 up)_
 
 ## Launch status (2026-12-02, owner: "go live and fix all the bugs")
 
@@ -15,7 +15,18 @@ _Last updated: 2026-12-02 (launch)_
 - Open items: `docs/ai/BUGS.md` › Open (no dispose action after 30 days, fraud bid ceiling, a few copy leftovers, lost-chargeback outcomes are automatic now).
 
 - **Google Play listing (2026-12-02):** content rating, target audience (18+ only) and Data safety answered with the owner. Website page `packages/web/src/pages/delete-account/index.astro` (`https://www.gadgetsbidding.com/delete-account/`, the Play "Delete account URL"), linked from privacy, footer, sitemap, llms.txt; live once the web deploy picks it up.
+- **Google Play release (2026-12-03):** app name fixed to "Gadgets Bidding"; EAS production build versionCode 6 (1.0.0, remote version source) is live on Internal testing. Owner made a buyer reviewer account on the live server (2-step off) for App content › App access; next: save App access, then Send app for review. Owner still to register the Play **app signing** SHA-1 as an Android OAuth client (`com.gadgetbid.app`) in Google Cloud, or native Google sign-in fails on Play installs. Store graphics and text: `design/play-store/`.
 - **Account deletion for sellers and by our team (2026-12-02, owner: "add both"):** Store › Delete my account (owner only; staff see it greyed) and admin buyer/seller pages › Delete account (Super admin, reason + Confirm it's you, emails them). Shared check/wipe in `auth.service`; a seller's store staff accounts are deleted with the store (owner, "Yes, delete them"); deleted sessions get 401 `ACCOUNT_DELETED`. See DECISIONS › Auth. Checked: backend type-check + lint, jest 735 (14 in `services/auth/accountDeletion.test.ts`, 2 in `permissions.test.ts`, 2 in `sessionAuth.test.ts`), payment harness incl. new "Delete my account (seller)" on `gadget_bidding_payment_e2e`, admin + mobile type-check, admin eslint, web build. Not walked: the admin button and the seller Store row in a UI (no Super admin or seller sign-in available to this session; the simulator was signed in as a buyer from another session).
+
+## Just finished: designed emails (made 2026-12-02 on `feat/email-templates`, merged into `feat/buyer-app-revamp` 2026-12-03)
+
+- Why merged: the owner's live sign-up code email still had the old look because the branch was never pushed. Merged 2026-12-03 (only HANDOVER/BUGS conflicted); the account-deleted email added on `main` meanwhile now uses the layout too (`buyer.accountDeletedEmail`, preview `other-17`, 50 previews). Checked on the merge: backend type-check + lint, jest 814, payment harness, previews rendered. Local branch `feat/email-templates` can be deleted.
+- All 33 emails on the owner's email board plus 16 older ones now share one layout: `services/notification/emails/` (`layout.ts`, `buyer.ts`, `seller.ts`, `admin.ts`, `alerts.ts` picks the email for an in-app alert, `generic.ts` for the rest). See DECISIONS › Emails for the rules and the copy changes. Previews: `pnpm --filter @gadget-bidding/backend email:preview` → `packages/backend/email-previews/index.html` (git-ignored; brand images embedded).
+- Wired: codes (sign-up buyer/seller/staff, sign-in, "Confirm it's you", new email), password reset (buyer + admin), account exists, outbid, 1 hour left (not winning only), you won, second chance, pay reminders (12 h, 2 h), receipt (card/transfer/USSD and now wallet payments too), on the way, delivered → confirm, case refund decided, refund sent (case, hub check, card refund on cancel), bidding paused (3rd miss), you're back / suspended (admin), seller sold, payout sent/bounced, KYB approved / needs info / rejected, listing live and listing fixes (both now emailed), case opened (seller), didn't pass inspection, admin invite, role changed, 2-step reset, access suspended, store closed/reopened, staff invite, payout statement, contact changed.
+- Not wired (templates only): daily bids summary, new sign-in (buyer and admin), payout run approval. BUGS › Open.
+- New routes: `GET /open/<path>` (email buttons → app), `GET|POST /email/unsubscribe` (bid alerts). New optional env `EMAIL_REPLY_TO`.
+- **Owner steps:** deploy the landing site so `https://www.gadgetsbidding.com/email/logo@2x.png` exists (until then emails show the alt text "Gadgets Bidding"); set `EMAIL_REPLY_TO` on Render to a monitored inbox.
+- Checked: `pnpm -r type-check`, backend lint, backend jest (new: `emails.test.ts` renders all 49, `alerts.test.ts`, `emailLinks.controller.test.ts`); previews opened in the browser pane. Not checked: a real send through Resend, rendering in Gmail/Outlook/Apple Mail, the routes on a running server.
 
 ## Where things are
 

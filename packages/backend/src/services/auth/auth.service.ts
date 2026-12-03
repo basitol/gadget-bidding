@@ -208,7 +208,7 @@ export const registerUser = async (
 
     // Send OTP via email when available, otherwise SMS (don't block on this)
     if (user.email) {
-      sendOTPEmail(user.email, otp).catch(err => {
+      sendOTPEmail(user.email, otp, 'signup').catch(err => {
         logger.error('Failed to send OTP email:', err);
       });
     } else {
@@ -497,7 +497,7 @@ const startTwoFactorChallenge = async (
   const challenge = { two_factor_required: true as const, method, verification_id: v.id };
 
   if (method === 'email') {
-    sendOTPEmail(user.email!, otp!).catch(err => logger.error('Failed to send sign-in code:', err));
+    sendOTPEmail(user.email!, otp!, 'signin').catch(err => logger.error('Failed to send sign-in code:', err));
     if (config.nodeEnv === 'development') logger.info(`[DEV] Sign-in code for ${user.email}: ${otp}`);
     return { ...challenge, email_hint: maskEmail(user.email!) };
   }
@@ -805,7 +805,7 @@ export const resendOTP = async (
 
     // Send OTP via email when available, otherwise SMS (don't block on this)
     if (user.email) {
-      sendOTPEmail(user.email, otp).catch(err => {
+      sendOTPEmail(user.email, otp, 'signup').catch(err => {
         logger.error('Failed to send OTP email:', err);
       });
     } else {
@@ -1008,10 +1008,12 @@ const emailTaken = async (email: string) =>
  * a password reset for an unknown email) and the inbox gets a note saying to log in instead.
  */
 export const startEmailSignup = async (
-  rawEmail: string
+  rawEmail: string,
+  /** Picks the email's words: a buyer's or a seller's sign-up. */
+  purpose: 'signup' | 'seller_signup' = 'signup'
 ): Promise<{ verification_id: string; email: string; expires_in: number }> => {
   const email = normalizeEmail(rawEmail);
-  return issueSignupCode(email, { taken: await emailTaken(email) });
+  return issueSignupCode(email, { taken: await emailTaken(email), purpose });
 };
 
 /**
@@ -1022,7 +1024,7 @@ export const startEmailSignup = async (
 export const issueSignupCode = async (
   email: string,
   /** taken: the email already has an account, so no code is made; the inbox is told to log in. */
-  opts: { taken?: boolean } = {}
+  opts: { taken?: boolean; purpose?: 'signup' | 'seller_signup' | 'staff_join' } = {}
 ): Promise<{ verification_id: string; email: string; expires_in: number }> => {
   await takeCodeSend('signup', { email });
   const otp = opts.taken ? null : generateOTP();
@@ -1038,7 +1040,7 @@ export const issueSignupCode = async (
   if (!otp) {
     sendAccountExistsEmail(email).catch(err => logger.error('Failed to send account-exists email:', err));
   } else {
-    sendOTPEmail(email, otp).catch(err => logger.error('Failed to send sign-up email code:', err));
+    sendOTPEmail(email, otp, opts.purpose ?? 'signup').catch(err => logger.error('Failed to send sign-up email code:', err));
     if (config.nodeEnv === 'development') {
       logger.info(`[DEV] Sign-up code for ${email}: ${otp}`);
     }
@@ -1101,7 +1103,7 @@ export const resendEmailSignup = async (verification_id: string) => {
   if (!otp) {
     sendAccountExistsEmail(v.target!).catch(err => logger.error('Failed to send account-exists email:', err));
   } else {
-    sendOTPEmail(v.target!, otp).catch(err => logger.error('Failed to resend sign-up email code:', err));
+    sendOTPEmail(v.target!, otp, 'signup').catch(err => logger.error('Failed to resend sign-up email code:', err));
     if (config.nodeEnv === 'development') {
       logger.info(`[DEV] Sign-up code for ${v.target}: ${otp}`);
     }
@@ -1219,7 +1221,7 @@ const findResetVerification = async (verification_id: string) =>
       // unknown email exactly like an account.
       OR: [{ target: RESET_TARGET }, { target: { startsWith: RESET_STAND_IN_PREFIX }, userId: null }],
     },
-    include: { user: { select: { id: true, email: true } } },
+    include: { user: { select: { id: true, email: true, role: true } } },
   });
 
 /** Whose hourly budget a reset row uses: the account, or (a stand-in) the email typed. */
@@ -1232,7 +1234,7 @@ export const startPasswordReset = async (
   const email = normalizeEmail(rawEmail);
   const user = await prisma.user.findFirst({
     where: { email: { equals: email, mode: 'insensitive' } },
-    select: { id: true, email: true },
+    select: { id: true, email: true, role: true },
   });
   const expires_in = config.otpExpiryMinutes * 60;
   if (!user?.email) {
@@ -1262,7 +1264,9 @@ export const startPasswordReset = async (
       expiresAt: getOTPExpiry(config.otpExpiryMinutes),
     },
   });
-  sendPasswordResetEmail(user.email, otp).catch(err => logger.error('Failed to send reset code:', err));
+  sendPasswordResetEmail(user.email, otp, { team: user.role === 'admin' }).catch(err =>
+    logger.error('Failed to send reset code:', err)
+  );
   if (config.nodeEnv === 'development') logger.info(`[DEV] Password reset code for ${user.email}: ${otp}`);
   return { verification_id: v.id, expires_in };
 };
@@ -1300,7 +1304,9 @@ export const resendPasswordReset = async (verification_id: string) => {
   const otp = generateOTP();
   // A new code gets a fresh 5 guesses.
   await prisma.userVerification.update({ where: { id: v.id }, data: { verificationCode: otp, ...fresh } });
-  sendPasswordResetEmail(v.user.email, otp).catch(err => logger.error('Failed to resend reset code:', err));
+  sendPasswordResetEmail(v.user.email, otp, { team: v.user.role === 'admin' }).catch(err =>
+    logger.error('Failed to resend reset code:', err)
+  );
   if (config.nodeEnv === 'development') logger.info(`[DEV] Password reset code for ${v.user.email}: ${otp}`);
   return { verification_id: v.id, expires_in };
 };

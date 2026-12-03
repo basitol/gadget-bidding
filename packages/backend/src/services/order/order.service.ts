@@ -862,6 +862,19 @@ export const confirmPayment = async (orderId: string): Promise<Order> => {
       );
     });
   import('../seller/sellerAlerts').then(a => a.notifySellerSold(updated.id)).catch(() => {});
+  // The buyer's receipt, like a card payment (its email is "Payment received", emails/alerts.ts).
+  if (updated.buyer_id) {
+    notificationService
+      .createNotification(
+        updated.buyer_id,
+        'payment_received',
+        'Payment received',
+        `You paid ₦${Number(updated.total_amount).toLocaleString('en-NG')} for order #${updated.order_number} from your wallet. The seller will send it to our hub soon.`,
+        { orderId: updated.id, orderNumber: updated.order_number, amount: Number(updated.total_amount) },
+        ['push']
+      )
+      .catch(error => logger.error('Failed to send the wallet payment receipt:', error));
+  }
 
   return updated;
 };
@@ -1269,7 +1282,14 @@ const afterCardRefund = (order: Order, reference: string) => {
       'fulfillment_updated',
       'Your order was refunded',
       `₦${Number(order.total_amount).toLocaleString('en-NG')} for order ${order.order_number} is going back to the card or account you paid with. Banks usually take 3–5 working days.`,
-      { orderId: order.id, orderNumber: order.order_number, kind: 'card_refund' },
+      {
+        orderId: order.id,
+        orderNumber: order.order_number,
+        kind: 'card_refund',
+        amount: Number(order.total_amount),
+        destination: 'card',
+        reference,
+      },
       ['push']
     )
     .catch(err => logger.error('Card refund buyer alert failed:', err));
@@ -2167,7 +2187,12 @@ export const expirePendingOrders = async (): Promise<number> => {
           'bid_defaulted',
           'Your time to pay ran out',
           `We didn't get payment for the ${result.gadgetTitle}, ${where}. We kept the ₦${result.forfeitedAmount.toLocaleString()} bid commitment. To bid again, pay the ₦${MISSED_PAYMENT_FEE.toLocaleString()} fee from your wallet.${pauseNote}`,
-          { missedPaymentId: result.missedId, orderNumber: order.orderNumber },
+          {
+            missedPaymentId: result.missedId,
+            orderNumber: order.orderNumber,
+            // Set on the miss that pauses bidding: its email is "Bidding is paused" (emails/alerts.ts).
+            ...(result.pausedUntil ? { pausedUntil: result.pausedUntil.toISOString() } : {}),
+          },
           ['push']
         )
         .catch(error => logger.error('Failed to notify defaulted buyer:', error));

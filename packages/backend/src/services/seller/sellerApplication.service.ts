@@ -104,7 +104,7 @@ export const sellerPasswordProblem = (pw: string): string | null =>
  * Seller sign-up, step 1. Same answer whether or not the email has an account (buyer or seller):
  * startEmailSignup gives a taken email a code-less row and tells that inbox to log in instead.
  */
-export const startSellerSignup = async (rawEmail: string) => startEmailSignup(rawEmail.trim().toLowerCase());
+export const startSellerSignup = async (rawEmail: string) => startEmailSignup(rawEmail.trim().toLowerCase(), 'seller_signup');
 
 export const completeSellerSignup = async (data: { verification_id: string; password: string }) => {
   const problem = sellerPasswordProblem(data.password);

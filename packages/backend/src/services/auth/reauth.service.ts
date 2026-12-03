@@ -110,7 +110,7 @@ const send = (user: ReauthUser, step: Step, code: string | null) => {
   if (step === 'sms') {
     sendOTPSMS(user.twoFactorPhone!, code).catch(err => logger.error('Failed to text confirm-it’s-you code:', err));
   } else {
-    sendOTPEmail(user.email!, code).catch(err => logger.error('Failed to email confirm-it’s-you code:', err));
+    sendOTPEmail(user.email!, code, 'confirm').catch(err => logger.error('Failed to email confirm-it’s-you code:', err));
   }
   if (config.nodeEnv === 'development') logger.info(`[DEV] Confirm-it’s-you code for user ${user.id}: ${code}`);
 };
